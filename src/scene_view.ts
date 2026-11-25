@@ -227,6 +227,9 @@ export class SceneView extends ItemView {
 			zoomCls: "aw-scene-zoom",
 			zoomVar: "--aw-scene-zoom",
 			zoomLabelCls: "aw-dim aw-scene-zoomlbl is-hidden",
+			zoomLabelTitle: "Ctrl|Shift＋滚轮缩放（手机＝画布上双指捏合）/ 普通滚轮滚动 / 左键拖动平移（Alt＋左键或中键＝任意位置平移）；点击＝把视口挪到场景中间（倍率不变）；双击＝恢复 100% 并挪到场景中间",
+			onZoomLabelClick: () => this.centerOnScenes(), // v0.4.13+ 点倍率数字＝视口居中到有效场景（不重置倍率）
+			onZoomLabelDblClick: () => this.centerOnScenes(true), // v0.4.13+ 双击倍率数字＝恢复 100%＋居中到有效场景
 			onResize: () => this.handleCanvasResize(),
 		});
 		// v0.4.9+ 点画布**空白处**＝收起展开的卡片事件列表（用户要求）。
@@ -255,6 +258,13 @@ export class SceneView extends ItemView {
 			menu.addItem((it) => it.setSection("aw-scene-canvas").setTitle("适应全图").setIcon("frame").onClick(() => this.fitAll())); // v0.4.9+ 视图跑偏了（或放大后想退回看全貌）＝一键包住全部场景
 			menu.addItem((it) => it.setSection("aw-scene-canvas").setTitle("刷新").setIcon("refresh").onClick(() => void this.refresh()));
 			menu.showAtPosition({ x: ev.x, y: ev.y });
+		});
+		// v0.4.13+ 画布**空白处双击**＝适应全图（用户要求：视口正好显示有内容的场景区域，与右键「适应全图」同一入口＝fitAll）。
+		// 卡片上的双击＝编辑弹窗（card 自己的 dblclick，这里 closest 判定不重叠）；包含框/网格 pointer-events:none＝都算空白处；
+		// 平移/拖动松手紧随的 dblclick 已由 CanvasPanel 吞掉（捕获阶段）＝拖完不会误触发适应。
+		this.canvas.bodyEl.addEventListener("dblclick", (ev: MouseEvent) => {
+			if ((ev.target as HTMLElement | null)?.closest(".aw-scene-card")) return; // 卡片上＝编辑弹窗的天下
+			this.fitAll();
 		});
 		// v0.4.8+ 角落罗盘徽章（上北下南左西右东）：固定在面板**左上角**（v0.4.9 用户要求，原右上角）、不随缩放/平移——空白画布上给出全局方位感；纯装饰（pointer-events:none）
 		const compass = this.rootEl.createDiv({ cls: "aw-scene-compass" });
@@ -584,9 +594,9 @@ export class SceneView extends ItemView {
 		if (this.needsFit) this.fitAll(true);
 	}
 
-	/** **适应全图**（v0.4.9+）：按当前已渲染卡片的包围盒调 `CanvasPanel.fitToRect`（倍率上限 100%＝只缩小不放大）。
-	 *  首次渲染自动调一次（`auto`＝视口量不出来时把 needsFit 留给下一帧）；空白处右键菜单「适应全图」手动调（不动 needsFit）。无卡片＝不动视图 */
-	private fitAll(auto: boolean = false): void {
+	/** **本次渲染的场景内容包围矩形**（内容坐标）＝已渲染卡片 `posLive` ∪ 各包含框 `f.box`；无卡片/几何无效＝null。
+	 *  fitAll 与「点倍率标签居中」（v0.4.13+）共用这一份底料＝「有内容的场景」口径唯一 */
+	private contentRect(): { x: number; y: number; w: number; h: number } | null {
 		let minX = Infinity;
 		let minY = Infinity;
 		let maxR = -Infinity;
@@ -597,11 +607,8 @@ export class SceneView extends ItemView {
 			if (p.x + p.w > maxR) maxR = p.x + p.w;
 			if (p.y + p.h > maxB) maxB = p.y + p.h;
 		}
-		if (!Number.isFinite(minX) || maxR <= minX || maxB <= minY) {
-			this.needsFit = false; // 没有卡片可包（空态/筛选没命中）＝别每帧白试
-			return;
-		}
-		// v0.4.9+ 各区域框矩形（`f.box`＝applyRegions 现算的）也计入包围盒＝「适应全图」不会把区域切在画面外
+		if (!Number.isFinite(minX) || maxR <= minX || maxB <= minY) return null;
+		// 各区域框矩形（`f.box`＝applyRegions 现算的）也计入包围盒＝画面不会把区域切在外面
 		for (const f of this.frames) {
 			const b = f.box;
 			if (!b || ![b.x, b.y, b.w, b.h].every((v) => Number.isFinite(v))) continue;
@@ -610,7 +617,25 @@ export class SceneView extends ItemView {
 			if (b.x + b.w > maxR) maxR = b.x + b.w;
 			if (b.y + b.h > maxB) maxB = b.y + b.h;
 		}
-		if (this.canvas.fitToRect({ x: minX, y: minY, w: maxR - minX, h: maxB - minY }) == null) {
+		return { x: minX, y: minY, w: maxR - minX, h: maxB - minY };
+	}
+
+	/** v0.4.13+ 点头部**倍率标签**＝把视口挪到有效场景的中间位置（只挪视口、**倍率不动**；＝`CanvasPanel.centerOnRect` 吃滚动余量＋虚拟平移补差）；
+	 *  `resetZoom`＝true（**双击标签**）＝先把倍率恢复 100% 再居中。无内容＝不动视图 */
+	private centerOnScenes(resetZoom: boolean = false): void {
+		const rect = this.contentRect();
+		if (rect) this.canvas.centerOnRect(rect, resetZoom ? 1 : undefined);
+	}
+
+	/** **适应全图**（v0.4.9+）：按当前已渲染卡片的包围盒调 `CanvasPanel.fitToRect`（倍率上限 100%＝只缩小不放大）。
+	 *  首次渲染自动调一次（`auto`＝视口量不出来时把 needsFit 留给下一帧）；空白处右键菜单「适应全图」/空白处双击（v0.4.13+）手动调（不动 needsFit）。无卡片＝不动视图 */
+	private fitAll(auto: boolean = false): void {
+		const rect = this.contentRect();
+		if (!rect) {
+			this.needsFit = false; // 没有卡片可包（空态/筛选没命中）＝别每帧白试
+			return;
+		}
+		if (this.canvas.fitToRect(rect) == null) {
 			this.needsFit = auto; // 视口还没量出来（面板未展开/0 高）＝auto 时把机会留给下一帧（ResizeObserver 会再渲染一次）
 			return;
 		}

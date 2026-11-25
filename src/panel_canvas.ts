@@ -28,6 +28,24 @@ export function fitZoomTo(
 	return { zoom: z, panX: (vw - rect.w * z) / 2 - rect.x * z, panY: (vh - rect.h * z) / 2 - rect.y * z };
 }
 
+/** **保持倍率把内容矩形中心对到视口中心**的纯换算（v0.4.13+，node 可测）：目标位移需求 `need＝c·z − V/2`（c＝矩形中心，反解 m＝pan＋p·z−scroll 取 m＝V/2）；
+ *  通道拆分＝`scroll′＝clamp(need, 0, max)`（DOM 只接受 0..max），差值补进虚拟平移 `pan′＝scroll′ − need`。
+ *  不变量：`pan′ ＋ c·z − scroll′ ≡ V/2`（内容中心恒落视口中心）且 `0 ≤ scroll′ ≤ max` */
+export function centerViewOffsets(
+	rect: { x: number; y: number; w: number; h: number },
+	zoom: number,
+	vw: number,
+	vh: number,
+	maxX: number,
+	maxY: number,
+): { scrollX: number; scrollY: number; panX: number; panY: number } {
+	const needX = (rect.x + rect.w / 2) * zoom - vw / 2;
+	const needY = (rect.y + rect.h / 2) * zoom - vh / 2;
+	const scrollX = clampNum(needX, 0, Math.max(0, maxX));
+	const scrollY = clampNum(needY, 0, Math.max(0, maxY));
+	return { scrollX, scrollY, panX: scrollX - needX, panY: scrollY - needY };
+}
+
 /** **以屏幕点（＝鼠标所在位置）为中心缩放的纯算法**（v0.4.9+，node 可测）
  *  口径：屏幕映射 `m＝pan＋p·z−scroll`，记**虚拟偏移** `v＝pan−scroll`（⇒ `m＝p·z＋v`，与缩放倍率无关）。
  *  锚点＝鼠标下的内容点 `p`（由 `toContentPoint` 换算），鼠标偏移 `m` **钳进视口** `[0,vw]×[0,vh]`（坐标离谱＝以画面边内一点缩放，不把内容甩飞）。
@@ -124,6 +142,10 @@ export interface CanvasPanelOptions {
 	zoomVar: string; // transform 经此 CSS 变量更新（no-static-styles-assignment 合规）
 	zoomLabelCls?: string; // 头部倍率标签类（attachZoomLabel 用）
 	zoomLabelTitle?: string; // 倍率标签悬停提示
+	/** v0.4.13+ 点击倍率标签＝面板自定义动作（场景面板＝视口居中到场景内容，见 centerOnRect）；缺省＝resetView() 复位 100% */
+	onZoomLabelClick?: () => void;
+	/** v0.4.13+ 双击倍率标签＝面板自定义（场景＝恢复 100%＋居中到场景）；缺省＝不做额外动作（双击连带的两次 click 已够＝复位两遍无害） */
+	onZoomLabelDblClick?: () => void;
 	min?: number;
 	max?: number;
 	/** v0.4.3+：画布容器尺寸变化（拖侧栏 / 分屏 / 窗口缩放 / 移动端抽屉）回调——CanvasPanel 已先 apply() 重算画布尺寸，
@@ -177,7 +199,12 @@ export class CanvasPanel {
 		}
 		this.zoomLblHost = container;
 		this.zoomLbl = container.createSpan({ text: "", cls: this.opts.zoomLabelCls ?? "aw-dim aw-panel-zoomlbl", title: this.opts.zoomLabelTitle ?? "Ctrl|Shift＋滚轮缩放（手机＝画布上双指捏合）/ 普通滚轮滚动 / 左键拖动平移（Alt＋左键或中键＝任意位置平移）；点击复位为 100%" });
-		this.zoomLbl.addEventListener("click", () => this.resetView());
+		this.zoomLbl.addEventListener("click", () => {
+			if (this.opts.onZoomLabelClick) this.opts.onZoomLabelClick(); // v0.4.13+ 面板自定义（场景＝居中到场景内容）；缺省仍复位
+			else this.resetView();
+		});
+		// v0.4.13+ 双击标签＝面板自定义（场景＝恢复 100%＋居中）；浏览器会先连发两次 click（场景＝先居中两次）再由这里定稿终态＝终态正确、中途无感
+		if (this.opts.onZoomLabelDblClick) this.zoomLbl.addEventListener("dblclick", () => this.opts.onZoomLabelDblClick?.());
 		this.apply(); // 头部重建后按当前缩放状态恢复倍率标签显示
 	}
 
@@ -232,6 +259,22 @@ export class CanvasPanel {
 		this.bodyEl.scrollTo({ left: 0, top: 0 });
 		this.apply();
 		return fit.zoom;
+	}
+
+	/** **把内容矩形中心对到视口中心**（v0.4.13+ 点倍率标签＝居中；传 `zoomTo`＝先改倍率再居中＝双击标签「恢复 100%＋居中」）。
+	 *  位移先走原生滚动（sizer 滚动范围内），不够再由虚拟平移层补差＝换算 `centerViewOffsets`（node 可测）。
+	 *  倍率/视口几何异常＝直接不动视图 */
+	centerOnRect(rect: { x: number; y: number; w: number; h: number }, zoomTo?: number): void {
+		const z = typeof zoomTo === "number" && Number.isFinite(zoomTo) && zoomTo > 0 ? zoomTo : this.zoomLevel;
+		const vw = this.bodyEl.clientWidth;
+		const vh = this.bodyEl.clientHeight;
+		if (!Number.isFinite(z) || z <= 0 || vw <= 0 || vh <= 0) return;
+		const off = centerViewOffsets(rect, z, vw, vh, this.maxScrollX(), this.maxScrollY());
+		this.zoomLevel = z;
+		this.panX = off.panX;
+		this.panY = off.panY;
+		this.bodyEl.scrollTo({ left: off.scrollX, top: off.scrollY });
+		this.apply();
 	}
 
 	/** 应用画布视图状态：sizer 宽高＝内容×缩放（决定可滚动范围）、transform via CSS var、滚动位置限位、倍率标签 class；构造 / 滚轮缩放 / 点击复位 / 重渲染后共用 */

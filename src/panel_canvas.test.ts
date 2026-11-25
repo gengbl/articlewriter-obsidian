@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { clampNum, fitZoomTo, pinchNextZoom, viewPointToContent, zoomAtPointView } from "./panel_canvas";
+import { clampNum, centerViewOffsets, fitZoomTo, pinchNextZoom, viewPointToContent, zoomAtPointView } from "./panel_canvas";
 
 // v0.4.9+ 「首次打开自动适应全图」与「以鼠标为中心缩放」共用的换算口径（纯算法侧，DOM 侧靠同一函数）
 
@@ -139,4 +139,18 @@ void test("pinchNextZoom：倍率＝当前×两指距离比；夹进上下限（
 	assert.equal(pinchNextZoom(2.8, 4, 0.4, 3), 3); // 拉过头＝钳到上限 300%
 	assert.equal(pinchNextZoom(0.5, 0.1, 0.4, 3), 0.4); // 捏过头＝钳到下限 40%
 	assert.equal(pinchNextZoom(1.5, 1, 0.4, 3), 1.5); // 距离不变＝倍率不动
+});
+
+void test("centerViewOffsets（v0.4.13+ 倍率标签居中）：不变量 pan＋c·z−scroll≡V/2；负需求＝滚动钳 0 平移补正；超上限＝滚动钳顶平移补负", () => {
+	const inv = (r: { x: number; y: number; w: number; h: number }, z: number, vw: number, vh: number, mx: number, my: number): void => {
+		const o = centerViewOffsets(r, z, vw, vh, mx, my);
+		assert.ok(o.scrollX >= 0 && o.scrollX <= Math.max(0, mx) && o.scrollY >= 0 && o.scrollY <= Math.max(0, my), "scroll 恒在限位内");
+		assert.ok(Math.abs(o.panX + (r.x + r.w / 2) * z - o.scrollX - vw / 2) < 1e-9, "X 中心落视口中心");
+		assert.ok(Math.abs(o.panY + (r.y + r.h / 2) * z - o.scrollY - vh / 2) < 1e-9, "Y 中心落视口中心");
+	};
+	inv({ x: -1000, y: -800, w: 2000, h: 1600 }, 1, 800, 600, 0, 0); // 大负坐标＋无滚动余量＝全靠虚拟平移
+	inv({ x: 2000, y: 1500, w: 100, h: 100 }, 2, 800, 600, 3000, 3000); // 需求超滚动上限＝pan 补负差
+	inv({ x: 100, y: 200, w: 400, h: 300 }, 0.5, 900, 700, 5000, 5000); // 缩小时也成立
+	const a = centerViewOffsets({ x: 0, y: 0, w: 100, h: 100 }, 1, 800, 600, 5000, 5000);
+	assert.deepEqual(a, { scrollX: 0, scrollY: 0, panX: 350, panY: 250 }); // 内容中心(50,50)在视口中心(400,300)左上＝滚不动＝平移层整段补 V/2−c
 });
