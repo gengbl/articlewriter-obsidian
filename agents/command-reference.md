@@ -1,5 +1,7 @@
 # 命令速查表
 
+> **v0.4.13+（cli-driver）命令注册收口**：下表全部命令的实现与 id 不变，但**只有 `PALETTE_IDS` 核心 12 条**（`set-work-dir`/`switch-story`/`new-story`/`write-chapter`/`continue-writing`/`auto-book-stop`/`cli`/`llm-chat`/`status-page`/`relationship-panel`/`timeline-panel`/`scene-panel`）仍进 Ctrl+P 命令面板；其余命令只在「**命令行**」面板可达（`main.ts` `awCommands` 表直调回调；候选动词＝命令名「（」前短名＋命令 id 别名，见 [l2-cli-driver.md](./l2-cli-driver.md)）。本表语义/参数/坑位对两条入口同样成立。
+
 | 插件命令 id | 说明 |
 | --- | --- |
 | `set-work-dir` | 选择工作目录；0 本书提示先建书、唯一一本直接加载、多本提示用切换命令 |

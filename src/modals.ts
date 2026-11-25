@@ -1,5 +1,6 @@
 import { App, Modal, Notice, setTooltip, setIcon, SuggestModal, Setting, TFile, TFolder, ToggleComponent } from "obsidian";
 import { PIPELINE_STAGES, type StageId } from "./pipeline"; // v0.3.0+：AutoBookModal 起始节点下拉（pipeline.ts 纯数据、不 import obsidian，无循环依赖）
+import { cliSuggestions, parseCliInput, type CliAction } from "./cli_palette"; // v0.4.13+（cli-driver）命令行面板＝纯口径在 cli_palette.ts
 import {
 	applyCharacterMerge,
 	CHARACTER_FIELDS,
@@ -959,7 +960,41 @@ export class SkillPickerModal extends SuggestModal<string> {
 	}
 }
 
-// ---------- 通用操作菜单（卷/场景/角色/伏笔等管理入口）----------
+// ---------- v0.4.13+（cli-driver）命令行面板＝命令面板同款 SuggestModal（动作表/解析纯口径＝cli_palette.ts） ----------
+
+/** 一次指令调用：命中的动作＋动词之后的剩余参数文本 */
+export interface CliInvocation {
+	action: CliAction;
+	rest: string;
+}
+
+/** 「ArticleWriter: 命令行」调起的输入框：边打字边出候选（动词/别名前缀命中），回车＝解析参数后交 main.ts 分派执行。
+ *  本类只做界面；参数解析与执行通道（chatExecTool / executeCommandById）都在调用方＝口径可单测。 */
+export class CliPaletteModal extends SuggestModal<CliAction> {
+	constructor(app: App, actions: CliAction[], private onRun: (inv: CliInvocation) => void | Promise<void>) {
+		super(app);
+		this.actions = actions; // v0.4.13+ 候选/解析清单＝main.ts 现建（手写动作表＋注册命令派生＝全覆盖）
+		this.inputEl.placeholder = "键入指令：审阅 12、续写、编写 3 要点…（留空浏览全部）";
+		this.setInstructions([{ command: "Enter", purpose: "执行指令" }]); // 核心 Instruction＝{command, purpose}（不是 desc）
+	}
+
+	private actions: CliAction[];
+
+	getSuggestions(query: string): CliAction[] {
+		return cliSuggestions(query, this.actions);
+	}
+
+	renderSuggestion(a: CliAction, el: HTMLElement): void {
+		el.createSpan({ text: a.verb });
+		if (a.alias && a.alias.length > 0) el.createSpan({ text: `（${a.alias.join("、")}）`, cls: "aw-dim" });
+		el.createSpan({ text: ` ${a.hint}`, cls: "aw-dim" });
+	}
+
+	onChooseSuggestion(a: CliAction, _evt: MouseEvent | KeyboardEvent): void {
+		const m = parseCliInput(this.inputEl.value, this.actions);
+		void this.onRun({ action: a, rest: m && m.action === a ? m.rest : "" });
+	}
+}
 
 export interface ActionItem {
 	label: string;

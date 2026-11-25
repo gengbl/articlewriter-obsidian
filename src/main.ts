@@ -1,5 +1,7 @@
-import { App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
-import { ActionItem, ActionMenuModal, AddCharacterModal, RelationshipModal, AwGuideModal, AwModal, AutoBookConfigInput, AutoBookConfigModal, AutoBookInput, AutoBookModal, BookSkillPhaseModal, ChapterListModal, CharacterEditModal, ConfirmModal, ExportPromptsSelectModal, FixRefsReviewModal, FolderPickerModal, InspirationKitModal, MergeCharacterModal, MultiFieldModal, NewFilePickerModal, NewStoryInput, NewStoryModal, PanelLine, SaveReplyModal, SceneEditModal, type SceneEditResult, type SceneRelEdit, SkillEditModal, SkillPickerModal, SkillRangeModal, StoryMetaModal, StoryMetaInput, StoryPickerModal, TextAreaPrompt, TextPanelModal, TextInputModal, VaultFilePickerModal, VolumeBatchCreateModal, ensureParentFolders } from "./modals";
+import { App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type Hotkey, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
+import { ActionItem, ActionMenuModal, AddCharacterModal, RelationshipModal, AwGuideModal, AwModal, AutoBookConfigInput, AutoBookConfigModal, AutoBookInput, AutoBookModal, BookSkillPhaseModal, ChapterListModal, CharacterEditModal, CliPaletteModal, type CliInvocation, ConfirmModal, ExportPromptsSelectModal, FixRefsReviewModal, FolderPickerModal, InspirationKitModal, MergeCharacterModal, MultiFieldModal, NewFilePickerModal, NewStoryInput, NewStoryModal, PanelLine, SaveReplyModal, SceneEditModal, type SceneEditResult, type SceneRelEdit, SkillEditModal, SkillPickerModal, SkillRangeModal, StoryMetaModal, StoryMetaInput, StoryPickerModal, TextAreaPrompt, TextPanelModal, TextInputModal, VaultFilePickerModal, VolumeBatchCreateModal, ensureParentFolders } from "./modals";
+import { buildToolArgs, CLI_ACTIONS, hotkeyToString, mergedCliActions, parseHotkeyString } from "./cli_palette"; // v0.4.13+（cli-driver）命令行面板＝参数解析＋热键串解析纯口径（动作表＋候选合并由 modals.CliPaletteModal 消费，见该文件头注）
+import { errMsg } from "./err"; // v0.4.13+ 命令行执行异常转文本共用件
 import type { AddCharacterResult, RelationshipFormResult, CharacterEditResult, CharacterScopeOption, MergeCharacterResult, MergeCharacterTargetOption, MultiSelGroup, SaveReplyResult, SkillEditResult, SkillLevel } from "./modals";
 import { parseBookSkill, type BookSkillSpec } from "./book_skill"; // v0.4.1+ 旧「案头资料/」建书技能文件解析（仅供一次性迁移；建书配置已并入《故事状态.md》auto_book 块）
 import { LlmChatView } from "./llm_chat_view";
@@ -49,8 +51,12 @@ interface ArticleWriterSettings {
 	includeVolumeSummary?: boolean; // v0.1.4+：是否把整卷《卷摘要》注入写作上下文（含跨卷前卷摘要）；默认关——对齐 Python 原版严格 prev_n 语义，只注入最近 N 章
 	typingSegmentMin?: number; // v0.4.5+：打字（码字）统计的段长（分钟）；缺省/非法/越界回落 10
 	continueTailChars?: number; // v0.4.6+ 修 C9：续写提示词注入的「已有内容末尾窗口」字数（缺省/非法/越界回落 1000；范围 200–20000）
+	cliHotkey?: string; // v0.4.13+（cli-driver）「命令行」默认热键（如 "Ctrl+Shift+A"；留空＝无默认热键，仍可在核心快捷键设置手动绑）。⚠️ 与 data.json 旧数据合并：缺字段＝用内置默认，用户清空＝存 ""
 	llm?: PluginConfig; // LLM 多组模型配置 + 对话引用清单/阶段模型映射（替代 ~/.articlewriter/config.json，存插件数据目录 data.json；v0.4.3+ system_prompt 已删除）
 }
+
+// v0.4.13+ 「命令行」默认热键缺省（核心命令面板只占 Mod+P＝安装包 app.js 实测，Ctrl+Shift+A 空闲可占）
+const DEFAULT_CLI_HOTKEY = "Ctrl+Shift+A";
 
 const DEFAULT_SETTINGS: ArticleWriterSettings = {
 	workDir: "",
@@ -60,6 +66,7 @@ const DEFAULT_SETTINGS: ArticleWriterSettings = {
 	nextChapters: 3,
 	typingSegmentMin: SEGMENT_MIN_DEFAULT,
 	continueTailChars: 1000,
+	cliHotkey: DEFAULT_CLI_HOTKEY,
 };
 
 /** 「添加人物」关系类型下拉的可选值：均能命中 relationship_view.ts 的类型正则（保证图视图边色/图标可识别），空值=未标注 */
@@ -208,6 +215,23 @@ export default class ArticleWriterPlugin extends Plugin {
 		return Number.isFinite(n) && n >= 200 && n <= 20000 ? Math.round(n) : 1000;
 	}
 
+	/** v0.4.13+（cli-driver）命令注册收口：本表＝全部插件命令的唯一事实源（id→name＋回调），
+	 *  「命令行」面板按表直调回调（＝命令是否进 Ctrl+P 不影响命令行可用性）；候选动词派生见 cli_palette.cliActionFromCommand */
+	private awCommands = new Map<string, { name: string; callback: () => unknown }>();
+
+	/** v0.4.13+ 命令面板（Ctrl+P／移动端／快捷键设置里）保留的高频核心名单——其余命令只走「命令行」面板。
+	 *  ⚠️ 从名单移除＝该命令退出核心命令注册（用户既有快捷键会失效），加回＝重新 addCommand */
+	private static readonly PALETTE_IDS = new Set([
+		"set-work-dir", "switch-story", "new-story", "write-chapter", "continue-writing", "auto-book-stop", "cli",
+		"llm-chat", "status-page", "relationship-panel", "timeline-panel", "scene-panel",
+	]);
+
+	/** 统一注册入口：一律进 awCommands 表；仅 PALETTE_IDS 命中的同时 addCommand 进核心命令面板（默认热键另走 applyCliHotkey） */
+	private awCmd(id: string, name: string, callback: () => unknown): void {
+		this.awCommands.set(id, { name, callback });
+		if (ArticleWriterPlugin.PALETTE_IDS.has(id)) this.addCommand({ id, name, callback }); // 默认热键不经 addCommand 传入（obsidianmd/no-default-hotkeys 建议＋eslint-comments 禁定向 disable）＝由 applyCliHotkey 走核心 addDefaultHotkeys 挂
+	}
+
 	async onload(): Promise<void> {
 		await this.loadSettings();
 		this.manager = new StoryManager({
@@ -270,102 +294,104 @@ export default class ArticleWriterPlugin extends Plugin {
 		void this.syncUsageDocOnStartup(); // v0.4.7+ 每次启动比对《使用说明.md》版本戳：缺失/为空/无戳/版本不符（含升级）→ 按当前版本重建并打开；版本一致不动。真·首启无工作目录则等 pickWorkDir 投放
 		void this.guideNewStoryOnStartup(); // v0.4.7+ 启动引导：没有书籍（未设工作目录，或工作目录里一本书都没有）→ 弹「先建一本书」面板（面板内「不再弹出」＋设置项可关）
 
-		this.addCommand({ id: "set-work-dir", name: "选择工作目录（work_dir，对齐 CLI --work_dir）", callback: () => this.pickWorkDir(false) });
-		this.addCommand({ id: "switch-story", name: "切换当前小说（/dir：选书并加载其状态）", callback: () => this.cmdSwitchStory() });
+		this.awCmd("set-work-dir", "选择工作目录（work_dir，对齐 CLI --work_dir）", () => this.pickWorkDir(false));
+		this.awCmd("switch-story", "切换当前小说（/dir：选书并加载其状态）", () => this.cmdSwitchStory());
 
-		this.addCommand({ id: "new-story", name: "创建新小说（建书：小说文件夹+模板文档）", callback: () => this.cmdNewStory() });
-		this.addCommand({ id: "edit-story-meta", name: "修改小说信息（题材/编写类型，下拉来自系统技能目录）", callback: () => this.cmdEditStoryMeta() });
-		this.addCommand({ id: "new-chapter", name: "新建章节（章节目录+正文/大纲等文档）", callback: () => this.cmdNewChapter() });
-		this.addCommand({ id: "insert-chapter", name: "插入章节（在选中章之前/之后新建，后续章节号自动顺延）", callback: () => void this.cmdInsertChapter() });
-		this.addCommand({ id: "list-chapters", name: "章节列表（选择打开正文）", callback: () => this.cmdListChapters() });
-		this.addCommand({ id: "open-outline", name: "打开总大纲 大纲.md", callback: () => this.cmdOpenOutline() });
-		this.addCommand({ id: "open-worldview", name: "打开世界观 世界观.md", callback: () => this.cmdOpenDoc("世界观.md", WORLD_TEMPLATE) });
-		this.addCommand({ id: "open-foreshadow", name: "打开伏笔记录 伏笔.md", callback: () => this.cmdOpenDoc("伏笔.md", FORESHADOW_TEMPLATE) });
-		this.addCommand({ id: "open-notes", name: "打开笔记 笔记.md", callback: () => this.cmdOpenDoc("笔记.md", NOTES_TEMPLATE) });
-		this.addCommand({ id: "next-chapter", name: "下一章（并打开正文）", callback: () => this.cmdNextOrPrev(1) });
-		this.addCommand({ id: "prev-chapter", name: "上一章（并打开正文）", callback: () => this.cmdNextOrPrev(-1) });
-		this.addCommand({ id: "count-current", name: "统计当前章节字数（纯文字）", callback: () => this.cmdCount() });
-		this.addCommand({ id: "count-all", name: "统计全书各章字数与合计", callback: () => this.cmdCountAll() });
-		this.addCommand({ id: "save-current", name: "保存当前章节（编辑器内容强制落盘）", callback: () => this.cmdSave() });
-		this.addCommand({ id: "status", name: "小说状态（标题/类型/当前章节/总字数）", callback: () => this.cmdStatus() });
+		this.awCmd("new-story", "创建新小说（建书：小说文件夹+模板文档）", () => this.cmdNewStory());
+		this.awCmd("edit-story-meta", "修改小说信息（题材/编写类型，下拉来自系统技能目录）", () => this.cmdEditStoryMeta());
+		this.awCmd("new-chapter", "新建章节（章节目录+正文/大纲等文档）", () => this.cmdNewChapter());
+		this.awCmd("insert-chapter", "插入章节（在选中章之前/之后新建，后续章节号自动顺延）", () => void this.cmdInsertChapter());
+		this.awCmd("list-chapters", "章节列表（选择打开正文）", () => this.cmdListChapters());
+		this.awCmd("open-outline", "打开总大纲 大纲.md", () => this.cmdOpenOutline());
+		this.awCmd("open-worldview", "打开世界观 世界观.md", () => this.cmdOpenDoc("世界观.md", WORLD_TEMPLATE));
+		this.awCmd("open-foreshadow", "打开伏笔记录 伏笔.md", () => this.cmdOpenDoc("伏笔.md", FORESHADOW_TEMPLATE));
+		this.awCmd("open-notes", "打开笔记 笔记.md", () => this.cmdOpenDoc("笔记.md", NOTES_TEMPLATE));
+		this.awCmd("next-chapter", "下一章（并打开正文）", () => this.cmdNextOrPrev(1));
+		this.awCmd("prev-chapter", "上一章（并打开正文）", () => this.cmdNextOrPrev(-1));
+		this.awCmd("count-current", "统计当前章节字数（纯文字）", () => this.cmdCount());
+		this.awCmd("count-all", "统计全书各章字数与合计", () => this.cmdCountAll());
+		this.awCmd("save-current", "保存当前章节（编辑器内容强制落盘）", () => this.cmdSave());
+		this.awCmd("status", "小说状态（标题/类型/当前章节/总字数）", () => this.cmdStatus());
 
-		this.addCommand({ id: "volume-list", name: "卷列表（含各卷章节数与当前标记）", callback: () => this.cmdVolumeList() });
-		this.addCommand({ id: "volume-add", name: "新建卷（并设为当前卷，可顺带建章归属）", callback: () => this.cmdVolumeAdd() });
-		this.addCommand({ id: "volume-manage", name: "管理卷（启用/改名/改描述/分配章节/删除）", callback: () => this.cmdVolumeManage() });
-		this.addCommand({ id: "organize-volumes", name: "按卷整理目录（把书根下已归属各卷的章节移入对应卷实体目录；幂等可重复执行）", callback: () => void this.cmdOrganizeVolumes() });
-		this.addCommand({ id: "volume-mode-off", name: "设为无卷模式（/volume off：拍平并删除全部卷，保持纯 书籍→章节 扁平结构；破坏性、需确认）", callback: () => void this.cmdVolumeMode(false) });
-		this.addCommand({ id: "volume-mode-on", name: "启用有卷模式（/volume on：允许建卷/归卷/按卷整理目录）", callback: () => void this.cmdVolumeMode(true) });
+		this.awCmd("volume-list", "卷列表（含各卷章节数与当前标记）", () => this.cmdVolumeList());
+		this.awCmd("volume-add", "新建卷（并设为当前卷，可顺带建章归属）", () => this.cmdVolumeAdd());
+		this.awCmd("volume-manage", "管理卷（启用/改名/改描述/分配章节/删除）", () => this.cmdVolumeManage());
+		this.awCmd("organize-volumes", "按卷整理目录（把书根下已归属各卷的章节移入对应卷实体目录；幂等可重复执行）", () => void this.cmdOrganizeVolumes());
+		this.awCmd("volume-mode-off", "设为无卷模式（/volume off：拍平并删除全部卷，保持纯 书籍→章节 扁平结构；破坏性、需确认）", () => void this.cmdVolumeMode(false));
+		this.awCmd("volume-mode-on", "启用有卷模式（/volume on：允许建卷/归卷/按卷整理目录）", () => void this.cmdVolumeMode(true));
 
-		this.addCommand({ id: "scene-list", name: "场景列表（全部章节+全局未归属）", callback: () => this.cmdSceneList() });
-		this.addCommand({ id: "scene-add", name: "新增场景（ID/简介/角色/正文/归属章节）", callback: () => this.cmdSceneAdd() });
-		this.addCommand({ id: "scene-manage", name: "管理场景（切换/查看/编辑/移动/删除）", callback: () => this.cmdSceneManage() });
+		this.awCmd("scene-list", "场景列表（全部章节+全局未归属）", () => this.cmdSceneList());
+		this.awCmd("scene-add", "新增场景（ID/简介/角色/正文/归属章节）", () => this.cmdSceneAdd());
+		this.awCmd("scene-manage", "管理场景（切换/查看/编辑/移动/删除）", () => this.cmdSceneManage());
 
-		this.addCommand({ id: "character-list", name: "人物列表（全部章节+全局）", callback: () => this.cmdCharacterList() });
-		this.addCommand({ id: "character-add", name: "新增人物（身份/性别/性格/外貌/背景/能力等）", callback: () => this.cmdCharacterAdd() });
-		this.addCommand({ id: "character-manage", name: "管理人员（查看/编辑/移动/改名/删除）", callback: () => this.cmdCharacterManage() });
-		this.addCommand({ id: "character-rename", name: "角色改名（全书 MD 文档同步替换旧名并自动备份）", callback: () => this.cmdCharacterRename() });
-		this.addCommand({ id: "character-merge", name: "合并人物信息（同名人物在多份《人物.md》的登记 → 选最终存储文档）", callback: () => this.cmdCharacterMerge() }); // v0.4.11+
-		this.addCommand({ id: "analyze-cast", name: "分析人物与场景（/analyze-cast：逐章 LLM 深度分析正文，发现新人物/场景、提取字段，按出现范围定层写入三层文档，新关系追加到对应层《人物关系.md》）", callback: () => void this.cmdAnalyzeCast() });
+		this.awCmd("character-list", "人物列表（全部章节+全局）", () => this.cmdCharacterList());
+		this.awCmd("character-add", "新增人物（身份/性别/性格/外貌/背景/能力等）", () => this.cmdCharacterAdd());
+		this.awCmd("character-manage", "管理人员（查看/编辑/移动/改名/删除）", () => this.cmdCharacterManage());
+		this.awCmd("character-rename", "角色改名（全书 MD 文档同步替换旧名并自动备份）", () => this.cmdCharacterRename());
+		this.awCmd("character-merge", "合并人物信息（同名人物在多份《人物.md》的登记 → 选最终存储文档）", () => this.cmdCharacterMerge()); // v0.4.11+
+		this.awCmd("analyze-cast", "分析人物与场景（/analyze-cast：逐章 LLM 深度分析正文，发现新人物/场景、提取字段，按出现范围定层写入三层文档，新关系追加到对应层《人物关系.md》）", () => void this.cmdAnalyzeCast());
 
-		this.addCommand({ id: "foreshadow-list", name: "伏笔列表（全书 伏笔.md，含状态）", callback: () => this.cmdForeshadowList() });
-		this.addCommand({ id: "foreshadow-add", name: "添加伏笔（章节/角色/原因）", callback: () => this.cmdForeshadowAdd() });
-		this.addCommand({ id: "foreshadow-manage", name: "管理伏笔（标记完成/取消/删除）", callback: () => this.cmdForeshadowManage() });
+		this.awCmd("foreshadow-list", "伏笔列表（全书 伏笔.md，含状态）", () => this.cmdForeshadowList());
+		this.awCmd("foreshadow-add", "添加伏笔（章节/角色/原因）", () => this.cmdForeshadowAdd());
+		this.awCmd("foreshadow-manage", "管理伏笔（标记完成/取消/删除）", () => this.cmdForeshadowManage());
 
-		this.addCommand({ id: "world-show", name: "世界观总览（世界/类型/规则/势力/地点/历史/力量体系）", callback: () => this.cmdWorldShow() });
-		this.addCommand({ id: "world-set", name: "设置世界观字段（世界/类型/规则/势力/地点/历史/力量体系）", callback: () => this.cmdWorldSet() });
+		this.awCmd("world-show", "世界观总览（世界/类型/规则/势力/地点/历史/力量体系）", () => this.cmdWorldShow());
+		this.awCmd("world-set", "设置世界观字段（世界/类型/规则/势力/地点/历史/力量体系）", () => this.cmdWorldSet());
 
-		this.addCommand({ id: "outline-append-current", name: "追加当前章大纲（自动去重并提取 [伏] 伏笔）", callback: () => this.cmdOutlineAppendCurrent() });
-		this.addCommand({ id: "open-chapter-outline", name: "打开当前章 章节大纲.md", callback: () => this.cmdOpenChapterOutline() });
-		this.addCommand({ id: "volume-outline-to-chapters", name: "从卷大纲生成章节（/vol-outline-to-chapters：按「第N章」标记拆分卷大纲，缺失章节自动创建并写入各章大纲；无卷模式拆书级《大纲.md》、章节落书根）", callback: () => this.cmdVolumeOutlineToChapters() });
-		this.addCommand({ id: "book-outline-generate", name: "生成书籍大纲（/book-outline-generate：依据全局设定与已有章节 AI 流式生成书级《大纲.md》——平铺模式逐章规划、有卷模式按卷划分事件与情节）", callback: () => this.cmdGenerateBookOutline() });
-		this.addCommand({ id: "vol-outline-generate", name: "自动生成卷大纲（/vol-outline-generate：依据全局设定 AI 流式生成目标卷的 N 章卷大纲；无卷时按书级大纲自动建卷并逐卷生成）", callback: () => this.cmdGenerateVolOutline() });
-		this.addCommand({ id: "vol-outline-sync", name: "同步卷大纲章节（/vol-outline-sync：卷大纲续写后，把新增的「第N章」标记建成新章节）", callback: () => this.cmdSyncVolOutlineChapters() });
-		this.addCommand({ id: "book-outline-to-volumes", name: "从书级大纲生成卷（/book-outline-to-volumes：解析书级《大纲.md》的卷声明，逐卷生成全部卷及其卷大纲——缺失卷自动创建、只补缺失章）", callback: () => this.cmdBookOutlineToVolumes() });
-		this.addCommand({ id: "timeline-generate", name: "生成时间线（/timeline-generate：以书籍信息与世界观为上下文，AI 流式生成书级《案头资料/时间线.md》——策划指南前置时间线的单独生成入口，已有有效条目时先确认后覆盖）", callback: () => this.cmdGenerateTimeline() });
-		this.addCommand({ id: "planning-guide-worldview", name: "生成策划指南·仅世界观（/planning-guide-worldview：早期规划场景——输入仅世界观设定，AI 流式生成书级《策划指南.md》）", callback: () => this.cmdPlanningGuideWorldview() });
-		this.addCommand({ id: "complete-outline-docs", name: "补全大纲资料（检查书根参与大纲生成的资料——大纲/策划指南/世界观/人物关系——缺失者按模板创建，已存在不覆盖）", callback: () => this.cmdCompleteOutlineDocs() });
-		this.addCommand({ id: "worldview-generate", name: "生成世界观（/worldview-generate：以一句话设定为种子 AI 流式生成书级《案头资料/世界观.md》——全自动写书流水线首阶段，亦可单独运行）", callback: () => this.cmdGenerateWorldview() });
-		this.addCommand({ id: "auto-book-stop", name: "停止全自动写书（中断当前生成并停止后续阶段）", callback: () => this.cmdStopAutoBook() });
-		this.addCommand({ id: "auto-book-config", name: "配置全自动建书…（当前书执行范围/规模参数/一句话设定，写入《故事状态.md》auto_book 块；保存后「全自动写书」按配置免交互跑流水线）", callback: () => this.cmdAutoBookConfig() });
-		this.addCommand({ id: "auto-book-run", name: "全自动写书（按当前书《故事状态.md》配置跑流水线：参数齐全弹范围确认，缺参弹窗补填）", callback: () => this.cmdAutoBookRun() });
-		this.addCommand({ id: "skill-new", name: "新建 Skill…（写作技巧技能：名称＋内容预填格式模板，保存位置可选系统级 SKILLS/ 或书籍级 案头资料/Skill/；保存后不进入配置）", callback: () => this.cmdSkillNew() });
-		this.addCommand({ id: "book-skill-phases", name: "书籍 Skill 阶段配置…（当前书五阶段各选用一个或多个 Skill，写入 故事状态.md，注入到系统 Skill 之后）", callback: () => this.cmdBookSkillPhases() });
+		this.awCmd("outline-append-current", "追加当前章大纲（自动去重并提取 [伏] 伏笔）", () => this.cmdOutlineAppendCurrent());
+		this.awCmd("open-chapter-outline", "打开当前章 章节大纲.md", () => this.cmdOpenChapterOutline());
+		this.awCmd("volume-outline-to-chapters", "从卷大纲生成章节（/vol-outline-to-chapters：按「第N章」标记拆分卷大纲，缺失章节自动创建并写入各章大纲；无卷模式拆书级《大纲.md》、章节落书根）", () => this.cmdVolumeOutlineToChapters());
+		this.awCmd("book-outline-generate", "生成书籍大纲（/book-outline-generate：依据全局设定与已有章节 AI 流式生成书级《大纲.md》——平铺模式逐章规划、有卷模式按卷划分事件与情节）", () => this.cmdGenerateBookOutline());
+		this.awCmd("vol-outline-generate", "自动生成卷大纲（/vol-outline-generate：依据全局设定 AI 流式生成目标卷的 N 章卷大纲；无卷时按书级大纲自动建卷并逐卷生成）", () => this.cmdGenerateVolOutline());
+		this.awCmd("vol-outline-sync", "同步卷大纲章节（/vol-outline-sync：卷大纲续写后，把新增的「第N章」标记建成新章节）", () => this.cmdSyncVolOutlineChapters());
+		this.awCmd("book-outline-to-volumes", "从书级大纲生成卷（/book-outline-to-volumes：解析书级《大纲.md》的卷声明，逐卷生成全部卷及其卷大纲——缺失卷自动创建、只补缺失章）", () => this.cmdBookOutlineToVolumes());
+		this.awCmd("timeline-generate", "生成时间线（/timeline-generate：以书籍信息与世界观为上下文，AI 流式生成书级《案头资料/时间线.md》——策划指南前置时间线的单独生成入口，已有有效条目时先确认后覆盖）", () => this.cmdGenerateTimeline());
+		this.awCmd("planning-guide-worldview", "生成策划指南·仅世界观（/planning-guide-worldview：早期规划场景——输入仅世界观设定，AI 流式生成书级《策划指南.md》）", () => this.cmdPlanningGuideWorldview());
+		this.awCmd("complete-outline-docs", "补全大纲资料（检查书根参与大纲生成的资料——大纲/策划指南/世界观/人物关系——缺失者按模板创建，已存在不覆盖）", () => this.cmdCompleteOutlineDocs());
+		this.awCmd("worldview-generate", "生成世界观（/worldview-generate：以一句话设定为种子 AI 流式生成书级《案头资料/世界观.md》——全自动写书流水线首阶段，亦可单独运行）", () => this.cmdGenerateWorldview());
+		this.awCmd("auto-book-stop", "停止全自动写书（中断当前生成并停止后续阶段）", () => this.cmdStopAutoBook());
+		this.awCmd("auto-book-config", "配置全自动建书…（当前书执行范围/规模参数/一句话设定，写入《故事状态.md》auto_book 块；保存后「全自动写书」按配置免交互跑流水线）", () => this.cmdAutoBookConfig());
+		this.awCmd("auto-book-run", "全自动写书（按当前书《故事状态.md》配置跑流水线：参数齐全弹范围确认，缺参弹窗补填）", () => this.cmdAutoBookRun());
+		this.awCmd("skill-new", "新建 Skill…（写作技巧技能：名称＋内容预填格式模板，保存位置可选系统级 SKILLS/ 或书籍级 案头资料/Skill/；保存后不进入配置）", () => this.cmdSkillNew());
+		this.awCmd("book-skill-phases", "书籍 Skill 阶段配置…（当前书五阶段各选用一个或多个 Skill，写入 故事状态.md，注入到系统 Skill 之后）", () => this.cmdBookSkillPhases());
 
-		this.addCommand({ id: "chapter-delete", name: "删除章节（移入回收站并清理元数据）", callback: () => this.cmdChapterDelete() });
-		this.addCommand({ id: "chapter-rename", name: "重命名章节标题（同步目录名与文档引用）", callback: () => this.cmdChapterRename() });
-		this.addCommand({ id: "chapter-renumber", name: "重排全部章节编号为连续序号（含交叉引用改写）", callback: () => this.cmdChapterRenumber() });
-		this.addCommand({ id: "rename-chapter-file", name: "重命名章节文件（将旧格式改为第NN章-章节名格式）", callback: () => this.cmdRenameChapterFile() });
+		this.awCmd("chapter-delete", "删除章节（移入回收站并清理元数据）", () => this.cmdChapterDelete());
+		this.awCmd("chapter-rename", "重命名章节标题（同步目录名与文档引用）", () => this.cmdChapterRename());
+		this.awCmd("chapter-renumber", "重排全部章节编号为连续序号（含交叉引用改写）", () => this.cmdChapterRenumber());
+		this.awCmd("rename-chapter-file", "重命名章节文件（将旧格式改为第NN章-章节名格式）", () => this.cmdRenameChapterFile());
 
-		this.addCommand({ id: "pack-chapters", name: "打包章节合集（/pack：正文合辑单 MD，留空=当前章，支持 all/区间 3-7/列表 1、4、5；输出路径可自定义）", callback: () => this.cmdPackChapters() });
-		this.addCommand({ id: "pack-volume", name: "导出卷合集（该卷全部章节正文合一 MD，默认 <书名>-<卷名>-合集.md；写字台卷节点右键同义入口）", callback: () => this.cmdPackVolume() });
-		this.addCommand({ id: "rescan-story", name: "扫描重建小说状态文档（以磁盘为准）", callback: () => this.cmdRescanStory() });
-		this.addCommand({ id: "update-state-doc", name: "更新故事状态文档（轻量同步：chapters 补缺删多＋刷新字数/卷归属，正文与书级参数不动；补齐缺失文档请用扫描重建）", callback: () => this.cmdUpdateStateDoc() });
-		this.addCommand({ id: "state-complete", name: "补全故事状态可用参数（升级旧故事状态文档：把缺失的书级提示词组装选项补写进 frontmatter）", callback: () => this.cmdCompleteState() });
-		this.addCommand({ id: "set-style", name: "设置编写类型（网文小说/剧本/普通小说/散文随笔…）", callback: () => this.cmdSetStyle() });
-		this.addCommand({ id: "article-to-screenplay", name: "文章转剧本（按当前打开 Markdown 自动生成“原文件名+剧本.md”）", callback: () => this.cmdArticleToScreenplay() });
-		this.addCommand({ id: "set-word-range", name: "设置本章字数区间（写入当前书《故事状态.md》word_range，正文生成提示词的字数要求）", callback: () => this.cmdSetWordRange() });
-		this.addCommand({ id: "generate-usage-doc", name: "生成使用说明（在 work_dir 根建「使用说明.md」；已是当前插件版本则跳过，版本不符/升级则重建）", callback: () => this.cmdGenerateUsageDoc() });
-		this.addCommand({ id: "llm-test", name: "LLM 连接测试（/llm test：GET /models 验证编写文章阶段配置）", callback: () => this.cmdLlmTest() });
+		this.awCmd("pack-chapters", "打包章节合集（/pack：正文合辑单 MD，留空=当前章，支持 all/区间 3-7/列表 1、4、5；输出路径可自定义）", () => this.cmdPackChapters());
+		this.awCmd("pack-volume", "导出卷合集（该卷全部章节正文合一 MD，默认 <书名>-<卷名>-合集.md；写字台卷节点右键同义入口）", () => this.cmdPackVolume());
+		this.awCmd("rescan-story", "扫描重建小说状态文档（以磁盘为准）", () => this.cmdRescanStory());
+		this.awCmd("update-state-doc", "更新故事状态文档（轻量同步：chapters 补缺删多＋刷新字数/卷归属，正文与书级参数不动；补齐缺失文档请用扫描重建）", () => this.cmdUpdateStateDoc());
+		this.awCmd("state-complete", "补全故事状态可用参数（升级旧故事状态文档：把缺失的书级提示词组装选项补写进 frontmatter）", () => this.cmdCompleteState());
+		this.awCmd("set-style", "设置编写类型（网文小说/剧本/普通小说/散文随笔…）", () => this.cmdSetStyle());
+		this.awCmd("article-to-screenplay", "文章转剧本（按当前打开 Markdown 自动生成“原文件名+剧本.md”）", () => this.cmdArticleToScreenplay());
+		this.awCmd("set-word-range", "设置本章字数区间（写入当前书《故事状态.md》word_range，正文生成提示词的字数要求）", () => this.cmdSetWordRange());
+		this.awCmd("generate-usage-doc", "生成使用说明（在 work_dir 根建「使用说明.md」；已是当前插件版本则跳过，版本不符/升级则重建）", () => this.cmdGenerateUsageDoc());
+		this.awCmd("llm-test", "LLM 连接测试（/llm test：GET /models 验证编写文章阶段配置）", () => this.cmdLlmTest());
 
-		this.addCommand({ id: "write-chapter", name: "创作章节（/write：按大纲+指令 LLM 流式生成，自动去AI味后保存）", callback: () => this.cmdWrite() });
-		this.addCommand({ id: "write-chapters-consecutive", name: "连续编写（/write-consecutive：按章节生成，每次只写当前章并停止，待下一次继续）", callback: () => this.cmdWriteConsecutive() });
-		this.addCommand({ id: "continue-writing", name: "续写当前章（/continue：按本卷与本章大纲在正文末尾继续）", callback: () => this.cmdContinueWriting() });
-		this.addCommand({ id: "rewrite-chapter", name: "重写本章（/rewrite：基于大纲与旧文整体重构）", callback: () => this.cmdRewriteChapter() });
-		this.addCommand({ id: "polish-text", name: "润色当前章（/polish：仅优化文字表达不改情节）", callback: () => this.cmdPolishText() });
-		this.addCommand({ id: "deai-clean", name: "去AI味（/deai：含 AI 常用词的句子打回 LLM 重写并原位替换）", callback: () => this.cmdDeaiClean() });
-		this.addCommand({ id: "deai-ledger-resume", name: "补做去AI味（按《AI味清单.md》把连续编写中途停止时没洗完的章接着清洗）", callback: () => this.cmdDeaiLedgerResume() });
-		this.addCommand({ id: "inspiration-kit", name: "灵感工具包（/inspiration：案头资料/灵感/灵感.md 内快速打开、定位到灵感、改名、删除、新增灵感块）", callback: () => this.cmdInspirationKit() });
-		this.addCommand({ id: "fix-chapter-refs", name: "修复章节编号引用（/fix-refs：检测正文「第N章」类元引用，LLM 逐句改写后原位替换；留空=全部章节，填数字=指定章）", callback: () => this.cmdFixChapterRefs() });
-		this.addCommand({ id: "typo-check", name: "错别字检测（/typo-check：LLM 扫描本章错字并加下划线标记，附建议改正）", callback: () => this.cmdTypoCheck() });
-		this.addCommand({ id: "sensitive-check", name: "检测敏感词（零 LLM：按 SKILLS/敏感词清单.md 扫描本章，命中正文标色＋分类汇总；留空=当前章）", callback: () => this.cmdSensitiveCheck() });
-		this.addCommand({ id: "sensitive-scan-all", name: "全书敏感词汇总（零 LLM：逐章扫描，分类汇总追加《案头资料/敏感词报告.md》）", callback: () => this.cmdSensitiveScanAll() });
-		this.addCommand({ id: "review-chapter", name: "审阅本章（/review：全局视角查逻辑/连贯性问题出报告）", callback: () => this.cmdReviewChapter() });
-		this.addCommand({ id: "export-ai-prompts", name: "导出AI提示词（/export-ai-prompts：按当前小说数据实拼各 AI 命令的 system/user 提示词，按功能一文件存入书根《AI提示词/》文件夹，不调用 LLM，供本地模型调试）", callback: () => void this.cmdExportPrompts() });
-		this.addCommand({ id: "llm-chat", name: "打开 LLM 对话窗口（常驻面板：多轮流式聊天，可停靠任意区域、切换已保存的模型配置）", callback: () => void this.openLlmPanel() });
-		this.addCommand({ id: "status-page", name: "打开写字台（当前书/章节/文件一览，点击小说或章节可切换激活）", callback: () => void this.openStatusPanel() });
-		this.addCommand({ id: "relationship-panel", name: "打开人物关系面板（汇总书/卷/章三层关系，按类型·状态带图标展示，点击打开来源文档）", callback: () => void this.openRelationshipPanel() });
-		this.addCommand({ id: "timeline-panel", name: "打开时间线面板（汇总书/卷/章三层《时间线.md》事件流，按时间点数值升序自上而下展示，支持节点增删改与关联跳转）", callback: () => void this.openTimelinePanel() });
-		this.addCommand({ id: "scene-panel", name: "打开场景面板（汇总书/卷/章三层《场景.md》，卡片式展示）", callback: () => void this.openScenePanel() }); // v0.4.7+ 场景面板
+		this.awCmd("write-chapter", "创作章节（/write：按大纲+指令 LLM 流式生成，自动去AI味后保存）", () => this.cmdWrite());
+		this.awCmd("write-chapters-consecutive", "连续编写（/write-consecutive：按章节生成，每次只写当前章并停止，待下一次继续）", () => this.cmdWriteConsecutive());
+		this.awCmd("continue-writing", "续写当前章（/continue：按本卷与本章大纲在正文末尾继续）", () => this.cmdContinueWriting());
+		this.awCmd("rewrite-chapter", "重写本章（/rewrite：基于大纲与旧文整体重构）", () => this.cmdRewriteChapter());
+		this.awCmd("polish-text", "润色当前章（/polish：仅优化文字表达不改情节）", () => this.cmdPolishText());
+		this.awCmd("deai-clean", "去AI味（/deai：含 AI 常用词的句子打回 LLM 重写并原位替换）", () => this.cmdDeaiClean());
+		this.awCmd("deai-ledger-resume", "补做去AI味（按《AI味清单.md》把连续编写中途停止时没洗完的章接着清洗）", () => this.cmdDeaiLedgerResume());
+		this.awCmd("inspiration-kit", "灵感工具包（/inspiration：案头资料/灵感/灵感.md 内快速打开、定位到灵感、改名、删除、新增灵感块）", () => this.cmdInspirationKit());
+		this.awCmd("fix-chapter-refs", "修复章节编号引用（/fix-refs：检测正文「第N章」类元引用，LLM 逐句改写后原位替换；留空=全部章节，填数字=指定章）", () => this.cmdFixChapterRefs());
+		this.awCmd("typo-check", "错别字检测（/typo-check：LLM 扫描本章错字并加下划线标记，附建议改正）", () => this.cmdTypoCheck());
+		this.awCmd("sensitive-check", "检测敏感词（零 LLM：按 SKILLS/敏感词清单.md 扫描本章，命中正文标色＋分类汇总；留空=当前章）", () => this.cmdSensitiveCheck());
+		this.awCmd("sensitive-scan-all", "全书敏感词汇总（零 LLM：逐章扫描，分类汇总追加《案头资料/敏感词报告.md》）", () => this.cmdSensitiveScanAll());
+		this.awCmd("review-chapter", "审阅本章（/review：全局视角查逻辑/连贯性问题出报告）", () => this.cmdReviewChapter());
+		this.awCmd("export-ai-prompts", "导出AI提示词（/export-ai-prompts：按当前小说数据实拼各 AI 命令的 system/user 提示词，按功能一文件存入书根《AI提示词/》文件夹，不调用 LLM，供本地模型调试）", () => void this.cmdExportPrompts());
+		this.awCmd("llm-chat", "打开 LLM 对话窗口（常驻面板：多轮流式聊天，可停靠任意区域、切换已保存的模型配置）", () => void this.openLlmPanel());
+		this.awCmd("status-page", "打开写字台（当前书/章节/文件一览，点击小说或章节可切换激活）", () => void this.openStatusPanel());
+		this.awCmd("relationship-panel", "打开人物关系面板（汇总书/卷/章三层关系，按类型·状态带图标展示，点击打开来源文档）", () => void this.openRelationshipPanel());
+		this.awCmd("timeline-panel", "打开时间线面板（汇总书/卷/章三层《时间线.md》事件流，按时间点数值升序自上而下展示，支持节点增删改与关联跳转）", () => void this.openTimelinePanel());
+		this.awCmd("scene-panel", "打开场景面板（汇总书/卷/章三层《场景.md》，卡片式展示）", () => void this.openScenePanel()); // v0.4.7+ 场景面板
+		this.awCmd("cli", "命令行（键入指令：审阅 12、续写、编写 3 要点…；留空浏览全部动作）", () => this.openCliPalette()); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注
+		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
 
 		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw) => this.collectChatAutoRefBlocks(raw), (name, args) => this.chatExecTool(name, args)));
 		this.registerView(GenProgressView.VIEW_TYPE, (leaf) => new GenProgressView(leaf)); // v0.1.4+：摘要延迟生成的工作过程面板（notifyGenProgress 驱动）
@@ -453,6 +479,79 @@ export default class ArticleWriterPlugin extends Plugin {
 		};
 		activeDocument.addEventListener("pointerup", onUp);
 		return () => activeDocument.removeEventListener("pointerup", onUp);
+	}
+
+	/** v0.4.13+ 「命令行」默认热键＝设置项 `cliHotkey`（缺字段按内置 Ctrl+Shift+A；空/非法＝无默认热键）。
+	 *  解析口径在 cli_palette.parseHotkeyString（纯函数可测），此处只接线 */
+	private cliDefaultHotkeys(): Hotkey[] | undefined {
+		const hk = parseHotkeyString(this.settings.cliHotkey ?? DEFAULT_CLI_HOTKEY);
+		return hk ? [hk] : undefined;
+	}
+
+	/** v0.4.13+ 设置页改热键后即时生效（公开＝ArticleWriterSettingTab 消费）：核心把命令默认热键快照进 hotkeyManager 的
+	 *  `defaultKeys`（baked 缓存），addCommand 之后改设置须走 `app.hotkeyManager.addDefaultHotkeys/removeDefaultHotkeys`
+	 *  重刷＝不重注册命令。⚠️ 方法挂在 hotkeyManager 不在 commands（app.js 实测，首版挂错对象＝运行时 TypeError）；typeof 守卫兜底旧核心 */
+	applyCliHotkey(): void {
+		const hm = this.app.hotkeyManager;
+		if (!hm || typeof hm.removeDefaultHotkeys !== "function" || typeof hm.addDefaultHotkeys !== "function") return; // 旧版本核心缺此对象＝跳过默认热键（用户仍可在核心快捷键设置手动绑「命令行」）
+		const id = `${this.manifest.id}:cli`; // 插件命令＝核心注册时已带 manifest.id 前缀（app.js Plugin.addCommand 实测）
+		hm.removeDefaultHotkeys(id);
+		const hks = this.cliDefaultHotkeys();
+		if (hks) hm.addDefaultHotkeys(id, hks);
+	}
+
+	/** v0.4.13+（cli-driver）调起「命令行」＝命令面板同款 SuggestModal（界面在 modals.CliPaletteModal，口径在 cli_palette.ts）。
+	 *  候选＝手写动作表＋`awCommands` 全表派生（去重）＝87 条命令全覆盖，未进 Ctrl+P 的命令也能在这里键入 */
+	private openCliPalette(): void {
+		const actions = mergedCliActions(CLI_ACTIONS, [...this.awCommands.entries()].map(([id, c]) => ({ id, name: c.name })));
+		new CliPaletteModal(this.app, actions, (inv) => { void this.runCliInvocation(inv); }).open();
+	}
+
+	/**
+	 * v0.4.13+（cli-driver）执行一条命令行指令——两条通道分派（代码重用、不另写业务）：
+	 * ① kind=cmd → `awCommands` 注册表直调回调（＝命令面板同款执行，弹窗/面板照旧在界面完成；
+	 *    命令是否进 Ctrl+P 不影响命令行＝不再依赖 executeCommandById）；
+	 * ② kind=tool → chatExecTool＝对话面板同款工具代跑（章定位/弹窗预答已封好；写作/生成类产物进「生成过程」
+	 *    面板等你点保存＝人证闸门不变；读类指令返回文本→TextPanelModal）。缺章号的写作指令回落「当前章」。
+	 */
+	private async runCliInvocation(inv: CliInvocation): Promise<void> {
+		const { action, rest } = inv;
+		if (action.kind === "cmd") {
+			const cmd = this.awCommands.get(action.target);
+			if (!cmd) {
+				new Notice(`命令行：命令「${action.verb}」（${action.target}）未注册`, 6000);
+				return;
+			}
+			void cmd.callback();
+			return;
+		}
+		const args = buildToolArgs(action, rest);
+		if (action.needsChapter && args.chapter_num == null) {
+			const n = await this.currentChapterNum();
+			if (n == null) {
+				new Notice(`命令行：没有当前章，请在指令后带上章号（用法：${action.hint}）`, 6000);
+				return;
+			}
+			args.chapter_num = n;
+		}
+		let out: string; // try/catch 两分支都会赋值＝不预置空串（no-useless-assignment 口径）
+		try {
+			out = await this.chatExecTool(action.target, JSON.stringify(args));
+		} catch (e) {
+			out = `执行出错：${errMsg(e)}`;
+		}
+		if (out.trim()) new TextPanelModal(this.app, `命令行 · ${action.verb}${rest ? ` ${rest}` : ""}`, out.split("\n")).open();
+	}
+
+	/** v0.4.13+ 命令行「未写章号」的回落：《故事状态.md》current_chapter 的章号（卷模式键 "volId:N" 取尾段数字） */
+	private async currentChapterNum(): Promise<number | null> {
+		const story = this.settings.lastStory?.trim();
+		if (!story) return null;
+		const state = await this.loadToolState(story);
+		const key = state?.current_chapter?.trim();
+		if (!key) return null;
+		const p = parseChKey(key);
+		return Number.isFinite(p.num) && p.num > 0 ? p.num : null;
 	}
 
 	/** 插件加载时检测一次工作区存档目录：缺失则递归创建；失败走统一上报（noteWsIoError），成功不打日志避免噪音 */
@@ -10765,6 +10864,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 		defs.push({ name: "注入整卷《卷摘要》", desc: "开启后写作上下文额外包含当前卷完整《卷摘要》，跨卷缺口另以各前卷《卷摘要》填充（含触发 LLM 重建）；关闭=严格只注入最近 N 章（对齐 Python 原版语义，默认关）", control: { key: "includeVolumeSummary", type: "toggle" } });
 		defs.push({ name: "码字记录段长（分钟）", desc: "v0.4.5+ 打字（码字）统计每段的时长：段边界按整点对齐（10＝每小时 :00/:10/:20…，5/15/30/60 同理；不能整除 60 的值以整点为原点顺次切段），每段一行追加到该书《案头资料/码字记录.md》（有效字数／停顿／码字速度）。留空或非法＝默认 10；可填 1–120，越界按 10 处理；改动从下一段起生效", control: { key: "typingSegmentMin", type: "text", placeholder: "默认 10" } });
 		defs.push({ name: "续写衔接窗口（字）", desc: "v0.4.6+ 「续写当前章」提示词注入的已有内容末尾窗口字数。留空或非法＝默认 1000；可填 200–20000。长章（4000+ 字）建议 2000–3000，衔接更稳但每次续写输入更长（占用上下文预算）", control: { key: "continueTailChars", type: "text", placeholder: "默认 1000" } });
+		defs.push({ name: "命令行默认热键", desc: "v0.4.13+（cli-driver）一键调出「命令行」面板的默认快捷键，写法如 Ctrl+Shift+A / Alt+K / Cmd+Shift+P（大小写随意，必须含 Ctrl/Alt/Shift/Cmd 修饰键；改完立即生效）。留空＝不预设默认键，仍可在 Obsidian 设置→快捷键里搜「命令行」自行绑定；这里只是**默认值**——你在系统快捷键设置里手动改过绑定，以那边为准", control: { key: "cliHotkey", type: "text", placeholder: "Ctrl+Shift+A（留空＝无默认）" } });
 
 		const c = this.conf();
 		const effectiveChatModel = selectEnabledLlmName(cfgs, c.chat_model || c.active_llm);
@@ -11109,6 +11209,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 		if (key === "includeVolumeSummary") return !!s.includeVolumeSummary; // v0.1.4+：卷摘要注入开关（缺省=false）
 		if (key === "typingSegmentMin") return s.typingSegmentMin == null ? "" : String(s.typingSegmentMin); // v0.4.5+：空=按缺省 10 分钟
 		if (key === "continueTailChars") return s.continueTailChars == null ? "" : String(s.continueTailChars); // v0.4.6+ C9：空=按缺省 1000 字
+		if (key === "cliHotkey") return s.cliHotkey ?? DEFAULT_CLI_HOTKEY; // v0.4.13+：缺字段=显示内置默认；用户清空后存 ""＝如实显示空
 		// v0.3.4+：写作阶段模型配置（仅剩 llm_config_name 走 setControlValue；identity_boost 已 Skill 化）
 		const phaseCfgMatch = key.match(/^writing_phases\.(\d+)\.(llm_config_name)$/);
 		if (phaseCfgMatch) {
@@ -11168,6 +11269,24 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 		if (key === "continueTailChars") { // v0.4.6+ C9：200–20000 字；留空/非法/越界=清除、运行时回落缺省 1000
 			const n = Number(str);
 			s.continueTailChars = str.trim() !== "" && Number.isFinite(n) && n >= 200 && n <= 20000 ? Math.round(n) : undefined;
+			await this.plugin.saveSettings();
+			return;
+		}
+		if (key === "cliHotkey") { // v0.4.13+ 命令行默认热键：留空＝无默认（存 ""）；合法＝归一化字符串＋即时重刷核心默认键位；非法＝不动（Notice 提示）
+			const t = str.trim();
+			if (t === "") {
+				s.cliHotkey = "";
+				this.plugin.applyCliHotkey();
+				await this.plugin.saveSettings();
+				return;
+			}
+			const hk = parseHotkeyString(t);
+			if (!hk) {
+				new Notice("命令行热键格式不对：请用「Ctrl+Shift+A」这类写法（必须带 Ctrl/Alt/Shift/Cmd 等修饰键＋一个主键）", 6000);
+				return;
+			}
+			s.cliHotkey = hotkeyToString(hk);
+			this.plugin.applyCliHotkey();
 			await this.plugin.saveSettings();
 			return;
 		}

@@ -1941,10 +1941,12 @@
 .aw-form .setting-item-info {
 	flex: 0 1 auto;
 	min-width: 0;
+	max-width: 60%; /* v0.4.13+ 修「设置页输入框太小」：长中文说明的 max-content 作 flex basis 几乎占满整行，
+	   控件列（basis≈input 固有宽）被按比例挤到只剩几十 px——说明列封顶 60%，剩余至少 40% 归控件 */
 }
 .aw-form .setting-item-control {
 	flex: 1 1 auto;
-	min-width: 0;
+	min-width: 40%; /* v0.4.13+ 与上面 60% 封顶成对＝保证「输入框吃标签之外的剩余整行宽」真正成立 */
 	align-items: center;
 }
 .aw-form .setting-item-control input[type="text"],
@@ -1956,6 +1958,26 @@
 	width: 100%;
 	min-width: 0;
 	box-sizing: border-box;
+}
+/* v0.4.13+ 设置页（仅 `.aw-settings-form`，弹窗表单不吃）：文本/数字/口令输入框与下拉＝**等宽贴右**＋**内部文字右对齐**，
+   与开关行（toggle 贴右）同一视觉列。定宽 `min(130px,100%)`（用户第二轮：缩到一半）＝各行左右缘对齐；窄列自动退化为占满。
+   同时放宽说明列：info 封顶 60%→**80%**、control 保底 40%→**20%**（＝定宽框贴右后，说明文字优先多占行宽）。
+   选择器用**直接子代** `>`：嵌在自定义面板（.aw-phase-tabs-container 等）里的 input 仍按上面核心撑满口径，不误伤。
+   textarea（多行）不贴右定宽；手机端复位见下方 `.is-phone .aw-settings-form` 段。 */
+.aw-settings-form .setting-item-info {
+	max-width: 80%; /* 放宽左侧文字说明（基础 .aw-form 的 60% 封顶在设置页放宽） */
+}
+.aw-settings-form .setting-item-control {
+	justify-content: flex-end;
+	min-width: 20%; /* 与上面 80% 成对；130px 定宽框在常规宽度下仍放得下 */
+}
+.aw-settings-form .setting-item-control > input[type="text"],
+.aw-settings-form .setting-item-control > input[type="number"],
+.aw-settings-form .setting-item-control > input[type="password"],
+.aw-settings-form .setting-item-control > select {
+	flex: 0 0 min(130px, 100%);
+	width: min(130px, 100%);
+	text-align: right;
 }
 /* 选择器必须是「直接子按钮」（`>`）：Obsidian 的自定义面板（tab 页头、模型配置列表/详情）也挂在 controlEl 内，
    写成后代选择器会把面板里第一个按钮（「全局设置」tab、「＋ 新建配置」）一并顶到右缘。 */
@@ -2118,6 +2140,23 @@
 .is-phone .aw-settings-form .setting-item:not(:is(.mod-toggle,.mod-navigable,.mod-action,.setting-item-heading)) .setting-item-control {
 	width: auto; /* 撤销核心控件列整宽 */
 	flex: 1 1 auto; /* 吃标签之外的剩余行宽＝与桌面 .aw-form 一致（输入框仍 width:100% 撑满控件列） */
+}
+
+/* v0.4.13+ 手机端复位上面的「贴右定宽＋文字右对齐」与「80/20 放宽说明列」：手机行窄，定宽框会挤瘪说明列、
+   20% 控件列又放不下输入框＝恢复 60/40＋输入框占满控件列＋文字左对齐 */
+.is-phone .aw-settings-form .setting-item-info {
+	max-width: 60%;
+}
+.is-phone .aw-settings-form .setting-item-control {
+	min-width: 40%;
+}
+.is-phone .aw-settings-form .setting-item-control > input[type="text"],
+.is-phone .aw-settings-form .setting-item-control > input[type="number"],
+.is-phone .aw-settings-form .setting-item-control > input[type="password"],
+.is-phone .aw-settings-form .setting-item-control > select {
+	flex: 1 1 auto;
+	width: 100%;
+	text-align: left;
 }
 
 .is-phone .aw-settings-form .setting-item-control button:not(.clickable-icon) {
