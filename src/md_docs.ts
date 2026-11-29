@@ -1828,6 +1828,47 @@ export function timelineGenFormatOk(text: string): boolean {
 	return heads > 0;
 }
 
+/** 时间线层级判定（v0.4.13+「技能要求拆分」重试闸门）：围栏外存在任意 ###～###### 子事件标题＝有层级；全平铺（只有 #/##）返回 false */
+export function timelineGenHasHierarchy(text: string): boolean {
+	let inFence = false;
+	for (const rawLine of stripComments(text || "").split("\n")) {
+		const line = rawLine.replace(/\s+$/, "");
+		if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
+		if (inFence) continue;
+		if (/^#{3,6}\s/.test(line)) return true;
+	}
+	return false;
+}
+
+/** 「内容硬要求」类 bullet 列表的按条补齐（v0.4.13+ 重写：修「用户改写过 bullet 被当成缺失、每次启动重复追加」）：
+ *  以「行首键」＝bullet 去掉 "- " 前缀后的前 8 字定位同条目——文件里已有同键行（含用户改写过）＝已被用户接管、不再补；
+ *  同键多行且其中恰有与默认 bullet 逐字相同的一行＝旧版本误补的重复行，删之保留用户行；
+ *  完全缺失的 bullet 插到 `head` 小节段尾（无后续 "## " 节则到文末）。无改动返回 null（调用方跳写盘）。cur 须已含 head 小节。 */
+export function mergeBulletsIntoSection(cur: string, head: string, bullets: string[]): string | null {
+	const lines = cur.split("\n");
+	const bare = (s: string): string => s.trim().replace(/^[-*]\s+/, "");
+	let dirty = false;
+	for (const b of bullets) {
+		const key = b.slice(2, 10);
+		const hits: number[] = [];
+		lines.forEach((l, i) => { if (bare(l).startsWith(key)) hits.push(i); });
+		if (hits.length > 1) {
+			const dup = hits.find((i) => bare(lines[i]) === bare(b)); // 只删「逐字＝默认 bullet」那一行，用户改写行保留
+			if (dup !== undefined) { lines.splice(dup, 1); dirty = true; }
+		}
+	}
+	const missing = bullets.filter((b) => !lines.some((l) => bare(l).startsWith(b.slice(2, 10))));
+	if (!missing.length && !dirty) return null;
+	let out = lines.join("\n");
+	if (missing.length) {
+		const h = out.indexOf(head);
+		const next = out.indexOf("\n## ", h + head.length);
+		const cut = next === -1 ? out.length : next;
+		out = `${out.slice(0, cut).replace(/\s+$/, "")}\n${missing.join("\n")}\n${out.slice(cut)}`;
+	}
+	return out;
+}
+
 /** 时间线节点起始行判定：任意 ATX 标题行（`######` 更深不算）。比「时间点标题」更保守的块边界口径——`# 时间线`、「概述」等非时间点标题同样是边界，其下内容不会被误当作上一条目正文被增删改写回吞掉 */
 function tlNodeLevel(line: string): number | null {
 	const hm = /^(#{1,6})\s+/.exec(line);

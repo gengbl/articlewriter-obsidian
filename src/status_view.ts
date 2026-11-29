@@ -1,4 +1,4 @@
-import { ItemView, TFile, WorkspaceLeaf } from "obsidian"; // activeDocument（＝当前活动文档，popout 窗下才是 document）是 obsidian.d.ts 的全局声明＝直接引用
+import { ItemView, setTooltip, TFile, WorkspaceLeaf } from "obsidian"; // activeDocument（＝当前活动文档，popout 窗下才是 document）是 obsidian.d.ts 的全局声明＝直接引用
 import { addTreeCaretPh, addTreeIcon, attachOutsideClose } from "./modals"; // v0.4.11+：树节点前导图标／隐形 caret 占位＋「点外部即收」共用件＝与弹窗里的场景树同一套（modals 不 import 本文件＝无循环依赖）
 import { formatLocalDateTime } from "./story_types";
 import { PROMPT_DOCS_CHAPTER, PROMPT_DOCS_ROOT, PROMPT_DOCS_VOLUME } from "./prompts";
@@ -102,6 +102,14 @@ export interface StatusSnapshot {
 	stories: StatusStoryEntry[];
 	/** 当前激活书的详情（章节/文件树）——视图只渲染激活书小节，故快照仅含该书；切书后重新拉取。缺失=加载失败或未设工作目录 */
 	details: Record<string, StatusDetail>;
+	/** v0.4.13+「系统技能」小节数据＝<work_dir>/SKILLS/ 顶层 .md＋子文件夹（内置播种＋用户自建，含 题材/编写类型/系统提示词 子目录）；
+	 *  工作目录级唯一，渲染在当前激活书树下与「案头资料」「书稿」同级。缺失/空＝SKILLS/ 未播种 */
+	skills?: StatusSkillsGroup;
+}
+/** v0.4.13+ 系统技能小节条目：文件/文件夹形态与案头资料同款（StatusFileEntry/StatusFolderEntry），仅打开与开合、不带书籍级右键动作 */
+export interface StatusSkillsGroup {
+	files: StatusFileEntry[];
+	folders: StatusFolderEntry[];
 }
 
 /**
@@ -117,6 +125,8 @@ export interface StatusTyping {
 	sessionChars: number;
 	/** 本次码字（活跃）时长：各已完成段（跨度−停顿）＋当前段写到此刻 */
 	sessionActiveMs: number;
+	/** 摸鱼时长（v0.4.14+）＝总时长 − 活跃码字时长（本次开始至今的非码字部分，含正在进行的停笔） */
+	sessionIdleMs: number;
 	/** 总时长＝此刻 − 本次开始（墙钟跨度） */
 	wallMs: number;
 	/** 本次平均码字速度（字/小时）；无字数或无活跃时长 → null（显示「—」） */
@@ -172,6 +182,7 @@ export type StatusAction =
 	| { kind: "complete-chapter-docs"; story: string; key: string } // 章节行右键「补全文档」：检查该章节目录缺失的标准模板文档（章节/章节大纲/人物/人物关系/场景/章节信息/时间线七件套）并按模板创建，已存在不覆盖
 	| { kind: "insert-chapter"; story: string; key: string; pos: "before" | "after" } // 章节行右键在其之前/之后插入新空章（本容器内后续号自动顺延）
 	| { kind: "open-typing-record" } // v0.4.5+ 底部「写作状态」标题行点击／右键：在编辑器打开该书《案头资料/码字记录.md》
+	| { kind: "open-panel"; panel: "timeline" | "relationship" | "scene" | "llm" } // v0.4.14+ 快捷行按钮＝调出时间线／人物关系／场景／LLM 对话面板（四个常驻面板 ribbon 图标均已移除＝这里是主入口，命令面板/命令行同效）
 	| { kind: "llm-write" | "llm-continue" | "llm-polish"; story: string; key: string }; // 章节行右键调用 LLM 写作命令（先激活该书/章，再走对应命令交互流程）
 
 /**
@@ -207,6 +218,9 @@ export class StatusView extends ItemView {
 	/** 折叠状态（会话内保持，不落盘；各书小节/章节键均带书名前缀互不连动）：collapsed 键="stories"/"gdocs:<书名>"/"chapters:<书名>"（分组标题收起态）、"vol:<书名>:<卷ID>"（卷节点下章节列表收起态，默认展开），expanded 键="c:<书名>:<章号>"（章节文件列表，默认折叠）、"gf:<书名>:<文件夹路径>"（案头资料文件夹文件列表 v0.2.23+，默认折叠）。小说切换只走「书籍列表」标题行下拉框，组内仅渲染当前激活小说的小节 */
 	private collapsed = new Set<string>();
 	private expanded = new Set<string>();
+
+	/** v0.4.13+ 已渲染过的小节键：用于「默认折叠」小节（系统技能）只在首次渲染时置入 collapsed，之后完全由用户点击决定 */
+	private seenSections = new Set<string>();
 	/** 最近一次成功拉取的快照：开合是纯展示态，优先用它本地重渲染、不再读盘（getData 要逐章统计字数，手机上明显卡顿） */
 	private lastSnap: StatusSnapshot | null = null;
 	private menuEl: HTMLElement | null = null;
@@ -337,8 +351,8 @@ export class StatusView extends ItemView {
 		}
 		// 本次尚未开始（懒锚定）：本次各项给占位，「写作总时长」仍按《码字记录.md》如实显示
 		if (!t.started) box.createDiv({ text: "本次未开始：在正文里敲下第一个字即开始计时（打开/重开写字台、切书、或停笔超过一个段长＝结束本次）。", cls: "aw-dim aw-st-hint" });
-		const row = (k: string, v: string, sub?: string): void => {
-			const r = box.createDiv({ cls: "aw-st-typing-row" });
+		const row = (k: string, v: string, sub?: string, cls?: string): void => {
+			const r = box.createDiv({ cls: "aw-st-typing-row" + (cls ? ` ${cls}` : "") });
 			r.createSpan({ text: k, cls: "aw-st-typing-k" });
 			const val = r.createSpan({ cls: "aw-st-typing-v" });
 			val.appendText(v);
@@ -350,6 +364,8 @@ export class StatusView extends ItemView {
 		row("本次时长", dash(durText(t.sessionActiveMs)), "码字（不含停顿）");
 		row("总时长", dash(durText(t.wallMs)), "开始至现在");
 		row("码字速度", t.avgSpeed == null ? "—" : `${String(t.avgSpeed)} 字/小时`, t.lastSeg ? `最近段 ${t.lastSeg.speed == null ? "—" : String(t.lastSeg.speed)}` : "本次平均");
+		// v0.4.14+ 摸鱼时长高亮（强调色）＝本次里没在敲字的时间，紧跟本次/总时长语境之后、写作总时长之前
+		row("摸鱼时长", dash(durText(t.sessionIdleMs)), "开始至现在−码字", "aw-st-typing-idle");
 		row("写作总时长", durText(t.totalActiveMs), `本书累计 ${String(t.totalChars)} 字`);
 		// 行尾脚注：段长标记（点击＝打开该书《案头资料/码字记录.md》，缺失先按表头创建）
 		const foot = box.createDiv({ cls: "aw-st-typing-foot" });
@@ -366,6 +382,21 @@ export class StatusView extends ItemView {
 		const savedScroll = this.treeEl.scrollTop; // 自动刷新重渲染后恢复树区滚动位置，不打断用户浏览
 		this.topEl.empty(); // 固定头部与工作目录行、小说状态、书籍列表标题行（含下拉框）
 		this.treeEl.empty(); // 滚动主体与案头资料 / 书稿树
+		// v0.4.14+ 面板快捷行（工作目录行之上）：一行四个按钮＝调出时间线／人物关系／场景／LLM 对话面板，
+		// 与命令面板「打开××面板」同一打开实现（main.ts handleStatusAction "open-panel"）；未设工作目录时不渲染（面板无数据源）
+		if (snap.workDir) {
+			const pbar = this.topEl.createDiv({ cls: "aw-st-panelbar" });
+			const panelBtn = (label: string, icon: string, panel: "timeline" | "relationship" | "scene" | "llm"): void => {
+				const b = pbar.createEl("button", { cls: "aw-st-panel-btn" });
+				this.addIcon(b, icon);
+				setTooltip(b, label); // v0.4.14+ 只显图标＝名称挂 tooltip（桌面悬停／触屏走 touch_tips 点按通道；共用 obsidian setTooltip 函数＝与 modals 同口径）
+				b.addEventListener("click", () => void this.runStatusAction({ kind: "open-panel", panel }));
+			};
+			panelBtn("时间线", "history", "timeline");
+			panelBtn("人物关系", "users", "relationship");
+			panelBtn("场景地图", "map", "scene");
+			panelBtn("AI对话", "message-square", "llm");
+		}
 		// 工作目录行常驻（未设置/无小说时也保留，路径缺省显「-」），右侧「刷新」按钮始终可用；异常状态提示统一放在该行下方
 		const wd = this.topEl.createDiv({ cls: "aw-st-workdir" });
 		wd.createSpan({ text: "工作目录：", cls: "aw-st-wd-label" });
@@ -467,7 +498,7 @@ export class StatusView extends ItemView {
 			} else if (!ad) {
 				storyBody.createDiv({ text: active ? `未能加载「${active.title}」的状态` : "暂无当前小说：用上方标题行的下拉框选择激活。", cls: "aw-dim aw-st-hint" });
 			} else {
-				this.renderStorySections(storyBody, ad, true); // 「案头资料」「书稿」两个小节（原结构）
+				this.renderStorySections(storyBody, ad, true, snap.skills); // 「系统技能」「案头资料」「书稿」小节（v0.4.13+ 系统技能＝SKILLS/ 树排最前、默认折叠）
 			}
 		}
 		this.treeEl.scrollTop = savedScroll;
@@ -498,8 +529,28 @@ export class StatusView extends ItemView {
 		});
 	}
 
-	/** 「案头资料」「书稿」两个小节；isActive=该书是否为当前激活小说（仅其下章节/卷可被 Radio 选中激活）。书稿小节按归属卷渲染为树节点（卷名行 + 缩进章节），未归属章节平铺兜底 */
-	private renderStorySections(parent: HTMLElement, d: StatusDetail, isActive: boolean): void {
+	/** 「系统技能」「案头资料」「书稿」小节（v0.4.13+ 系统技能排在案头资料之上、默认折叠）；isActive=该书是否为当前激活小说（仅其下章节/卷可被 Radio 选中激活）。书稿小节按归属卷渲染为树节点（卷名行 + 缩进章节），未归属章节平铺兜底 */
+	private renderStorySections(parent: HTMLElement, d: StatusDetail, isActive: boolean, skills?: StatusSkillsGroup): void {
+		if (skills && (skills.files.length || skills.folders.length)) {
+			// v0.4.13+「系统技能」小节：SKILLS/ 顶层文件＋子文件夹（内置播种＋自建，含 题材/编写类型 等子目录），挂在激活书下与「案头资料」「书稿」同级、排最前；
+			// 行只有开合＋点击打开编辑器，无新建/删除右键（防误删内置技能；新建走标题行右键「新建 Skill…」，删除可在文件系统层进行）
+			const sKey = `skills:${d.storyName}`;
+			if (!this.seenSections.has(sKey)) { this.seenSections.add(sKey); this.collapsed.add(sKey); } // 默认折叠＝首次渲染时置入 collapsed；用户点开后 toggleCollapse 移除、本会话保持展开
+			const sItems = (): Array<{ label: string; run: () => void }> => [
+				{ label: "新建 Skill…", run: () => this.runStatusAction({ kind: "skill-new", story: d.storyName }) }, // 新建技能弹窗（目标可选 SKILLS/ 或 案头资料/Skill/，预填格式模板）
+			];
+			const sBody = this.sectionHead(parent, `系统技能（${String(skills.files.length + skills.folders.length)}）`, sKey, (e) => this.showContextMenu(e, sItems()), undefined, "brain");
+			if (sBody) {
+				sBody.addClass("aw-st-kids"); // 与案头资料/书稿同款缩进＋左侧指示线
+				sBody.addEventListener("contextmenu", (e) => {
+					e.stopPropagation();
+					this.showContextMenu(e, sItems());
+				});
+				for (const f of skills.files) this.appendFileRow(sBody, f); // ctx 缺省＝无 npdoc 着色、无文件行右键
+				for (const folder of skills.folders) this.appendFolderRow(sBody, folder, null); // storyName=null＝书籍级右键不挂，仅开合
+			}
+		}
+
 		if (d.globalFiles.length || d.globalFolders.length) {
 			// 案头资料分组：标题行与组内空白右键=「补全资料」（书根默认资料九件套补缺、已存在不覆盖）+「新建资料…」（v0.1.6+：不再提供新建章节/新建卷——建章在书稿具体章节/卷节点上、建卷在书籍列表标题行或书稿小节标题）
 			const gItems = (): Array<{ label: string; run: () => void } | { sep: true }> => [
@@ -841,8 +892,8 @@ export class StatusView extends ItemView {
 		}
 	}
 
-	private appendFolderRow(parent: HTMLElement, folder: StatusFolderEntry, storyName: string): void {
-		const key = `gf:${storyName}:${folder.path}`; // v0.2.23+：文件夹文件列表默认折叠（expanded 记手动展开态）；不同书/文件夹互不连动
+	private appendFolderRow(parent: HTMLElement, folder: StatusFolderEntry, storyName: string | null): void {
+		const key = storyName ? `gf:${storyName}:${folder.path}` : `sf:${folder.path}`; // v0.2.23+：文件夹文件列表默认折叠（expanded 记手动展开态）；不同书/文件夹互不连动；v0.4.13+ 系统技能文件夹（storyName=null）按 SKILLS/ 路径记态
 		const files = folder.files ?? [];
 		const open = this.expanded.has(key);
 		const el = parent.createDiv({ cls: "aw-st-folder" });
@@ -857,8 +908,9 @@ export class StatusView extends ItemView {
 		});
 		if (open) {
 			const kids = parent.createDiv({ cls: "aw-st-kids" });
-			for (const f of files) this.appendFileRow(kids, f, { story: storyName, key: null, folder: folder.path }); // 文件行走书根口径（key=null）+ folder 落点：右键「新建文章…」建在该文件夹内
+			for (const f of files) this.appendFileRow(kids, f, storyName ? { story: storyName, key: null, folder: folder.path } : undefined); // 书籍文件夹文件行走书根口径（key=null）+ folder 落点：右键「新建文章…」建在该文件夹内；系统技能文件行无 ctx＝无右键
 		}
+		if (!storyName) return; // v0.4.13+ 系统技能文件夹：不挂「新建文章/删除」等书籍级右键（防误删内置技能目录）
 		el.addEventListener("contextmenu", (e) => {
 			e.stopPropagation();
 			this.showContextMenu(e, [

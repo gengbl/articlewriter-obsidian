@@ -197,6 +197,11 @@ export const WORLDVIEW_FRAMEWORK_SKILL_NAME = "世界观生成框架";
  *  经各阶段引用清单的 `skill:` 条目注入；旧书级《案头资料/张力规则.md》与内置 key `tension_rules` 退役、不再自动注入） */
 export const TENSION_TOOLBOX_SKILL_NAME = "张力工具箱";
 
+/** 时间线模板技能名（v0.4.13+ 内置技能播种＝SKILLS/时间线模板.md；「生成时间线」上下文恒含【技能 · 时间线模板】块
+ *  （v0.4.13+：buildTimelineInput 按阶段 0「世界观生成」引用清单装配，清单不含时末尾兜底追加），事件块格式/字段口径/示例的唯一载体，用户可编辑；
+ *  buildTimelineGenPrompt 内联只留简版硬口径兜底（技能文件被删时格式仍不跑偏） */
+export const TIMELINE_TEMPLATE_SKILL_NAME = "时间线模板";
+
 /** 写作任务技能名（v0.4.3+ 「章节写作任务」「章节创作」两份合并为唯一一份＝系统技能 `SKILLS/章节写作指导.md`，
  *  「编写文章」阶段清单选中后经 taskSkillBlock 注入第 3–13 条静态要求）；旧名仅存于迁移/清理逻辑 */
 export const WRITING_TASK_SKILL_NAME = "章节写作指导";

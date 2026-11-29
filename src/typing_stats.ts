@@ -170,6 +170,11 @@ export function speedText(chars: number, activeMs: number): string {
 	return `${String(Math.round((chars * 3600_000) / activeMs))} 字/小时`;
 }
 
+/** 摸鱼时长（v0.4.14+ 码字状态）＝本次开始至今的墙钟跨度里**非码字**的部分＝总时长 − 活跃码字时长（夹取 ≥0；本次未开始调用方给 wallMs=0 → 0） */
+export function idleMs(wallMs: number, activeMs: number): number {
+	return wallMs > activeMs ? wallMs - activeMs : 0;
+}
+
 const pad2 = (n: number): string => (n < 10 ? `0${String(n)}` : String(n));
 
 /** 本地日期「YYYY-MM-DD」 */

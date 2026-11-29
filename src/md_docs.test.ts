@@ -16,6 +16,7 @@ import {
 	formatTimelines,
 	insertTimelineBlock,
 	isTimelineDocName,
+	mergeBulletsIntoSection,
 	parseCharacters,
 	parseRelationships,
 	parseTimelineHeading,
@@ -25,6 +26,7 @@ import {
 	shiftTimelinePointBy,
 	sliceVolOutlineChapters,
 	timelineGenFormatOk,
+	timelineGenHasHierarchy,
 	timelineLaneOf,
 	updateRelationshipBlock,
 	updateTimelineBlock,
@@ -279,6 +281,25 @@ void test("write-back results keep single blank line between blocks and trailing
 		assert.ok(!res.includes("\n\n\n"));
 		assert.ok(res.endsWith("\n"));
 	}
+});
+
+void test("mergeBulletsIntoSection: 用户改写过的 bullet（同键不同文）＝不再补；缺项插到段尾（下一 ## 节前）；同键重复行只删逐字默认行", () => {
+	const bullets = ["- 事件数量与覆盖：缺省10到20个。", "- 时间点须与因果一致。"];
+	const head = "## 内容硬要求";
+	const base = `# 技能\n${head}\n- 事件数量与覆盖：用户改成30到40个。\n- 时间点须与因果一致。\n## 完整示例\nx\n`;
+	assert.equal(mergeBulletsIntoSection(base, head, bullets), null, "全部 bullet 有同键行（含改写行）＝无改动返回 null（修「每次启动重复追加」）");
+	const missing = `# 技能\n${head}\n- 事件数量与覆盖：用户改成30到40个。\n## 完整示例\nx\n`;
+	const added = mergeBulletsIntoSection(missing, head, bullets);
+	assert.ok(added !== null && added.includes("- 时间点须与因果一致。") && added.indexOf("- 时间点须与因果一致。") < added.indexOf("## 完整示例"), "缺项插到小节段尾（下一 ## 节之前）");
+	const dup = `# 技能\n${head}\n- 事件数量与覆盖：用户改成30到40个。\n- 事件数量与覆盖：缺省10到20个。\n## 完整示例\nx\n`;
+	const cleaned = mergeBulletsIntoSection(dup, head, bullets);
+	assert.ok(cleaned !== null && !cleaned.includes("- 事件数量与覆盖：缺省10到20个。") && cleaned.includes("- 事件数量与覆盖：用户改成30到40个。"), "同键多行＝删逐字等于默认 bullet 的那行、保留用户行");
+});
+
+void test("timelineGenHasHierarchy: 平铺（只有 #/##）＝false；围栏外 ### 子事件＝true；围栏内 ### 不算", () => {
+	assert.equal(timelineGenHasHierarchy("# 时间线\n## 120 甲\n- 详情：x\n## 121 乙\n- 详情：y\n"), false);
+	assert.equal(timelineGenHasHierarchy("# 时间线\n## 120 甲\n- 详情：x\n### 120-03 甲一\n- 详情：y\n"), true);
+	assert.equal(timelineGenHasHierarchy("# 时间线\n## 120 甲\n```text\n### 120-03 围栏里的不算\n```\n"), false);
 });
 
 void test("timelineGenFormatOk: point headings pass; non-point bodies and fenced headings fail", () => {

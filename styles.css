@@ -572,6 +572,46 @@
 	color: var(--text-normal);
 }
 
+/* v0.4.14+ 三面板快捷行（写字台固定头部＝工作目录之下、「小说状态」之上）：一行三个等宽按钮＝调出时间线／人物关系／场景面板 */
+.aw-st-panelbar {
+	display: flex;
+	gap: 6px;
+	margin: 4px 0 2px;
+}
+.view-content .aw-status-view .aw-st-panelbar .aw-st-panel-btn {
+	flex: 1 1 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 7px;
+	height: auto;
+	padding: 5px 6px; /* v0.4.14+ 点击块适度＝竖向收窄（9px 显高），醒目靠图标强调色与描边 */
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	background: var(--background-primary-alt);
+	box-shadow: none;
+	font-size: inherit; /* v0.4.14+ 字号跟随面板正文＝正常字体（放大靠 padding/图标，不靠改字号） */
+	font-weight: normal;
+	line-height: inherit;
+	color: var(--text-normal);
+	cursor: pointer;
+}
+.view-content .aw-status-view .aw-st-panelbar .aw-st-panel-btn:hover {
+	background: var(--background-modifier-hover);
+	border-color: var(--interactive-accent);
+}
+.view-content .aw-status-view .aw-st-panelbar .aw-st-panel-btn svg {
+	width: 1.15em;
+	height: 1.15em;
+	color: var(--interactive-accent);
+}
+
+/* v0.4.14+ 摸鱼时长行＝强调色高亮（本次里没在敲字的时间，一眼可见）；旁注保持弱化 */
+.view-content .aw-status-view .aw-st-typing-idle,
+.view-content .aw-status-view .aw-st-typing-idle .aw-st-typing-k {
+	color: var(--text-accent);
+}
+
 /* 「码字状态」Tab 正文（在 .aw-st-status 盒子内，行距与「小说状态」页同口径） */
 .aw-st-typing {
 	line-height: 1.5;
@@ -855,8 +895,17 @@
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow: auto;
+	scrollbar-width: none; /* v0.4.13+ 用户要求＝人物关系图表视口任何缩放档位都不出滚动条（标准口径兜底，Obsidian 实际走下方 WebKit 规则） */
 	cursor: grab; /* 空白处提示可按住拖动（画布共用交互挂在该视口上，与场景/时间线一致） */
 	touch-action: pan-x pan-y; /* 触屏单指走原生滚动 */
+}
+
+/* 滚动条整体隐藏（v0.4.13+）：滚动通道＝普通滚轮/拖动/适应全图都走 JS scrollTo 与原生 scroll，不受滚动条可见性影响；
+   顺带根治「滚条占位随缩放档位变化顶动画布」的抖动（display:none＝不保留槽位） */
+.aw-rel-canvasbody::-webkit-scrollbar {
+	display: none;
+	width: 0;
+	height: 0;
 }
 
 .aw-st-tree:not(.is-graph) > .aw-rel-canvasbody {

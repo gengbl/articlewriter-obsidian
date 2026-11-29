@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countNonSpace, diffStats, segmentStartOf, nextSegmentStart, segmentPauseMs, pauseMsInWindow, segActiveMs, durText, speedText, renderStatsRow, segNetChars, SEGMENT_MS, normalizeSegmentMinutes, segmentMs, liveSegStats, parseDurText, parseStatsRow, summarizeStatsFile, TYPE_STATS_HEADER, type TypeSeg } from "./typing_stats";
+import { countNonSpace, diffStats, idleMs, segmentStartOf, nextSegmentStart, segmentPauseMs, pauseMsInWindow, segActiveMs, durText, speedText, renderStatsRow, segNetChars, SEGMENT_MS, normalizeSegmentMinutes, segmentMs, liveSegStats, parseDurText, parseStatsRow, summarizeStatsFile, TYPE_STATS_HEADER, type TypeSeg } from "./typing_stats";
 
 test("countNonSpace：空白（空格/换行/制表/全角空格）一律不计", () => {
 	assert.equal(countNonSpace("你好 world\t！\n 　"), 8); // 你好world！
@@ -198,4 +198,10 @@ test("净增 0 的段仍写出有效行（字数 0、速度「—」），时长
 	const sum = summarizeStatsFile(`${row}\n`);
 	assert.deepEqual(sum, { segments: 1, chars: 0, pauseMs: segmentPauseMs(seg, 120_000), activeMs: 120_000 - segmentPauseMs(seg, 120_000) });
 	assert.ok(sum.activeMs > 0); // 这段时间仍计入「写作总时长」，落盘前后不跳变
+});
+
+void test("idleMs（摸鱼时长）＝墙钟总时长−活跃码字，夹取 ≥0", () => {
+	assert.equal(idleMs(600_000, 240_000), 360_000, "10 分钟总时长里码字 4 分钟＝摸鱼 6 分钟");
+	assert.equal(idleMs(0, 0), 0, "本次未开始＝0");
+	assert.equal(idleMs(100, 400), 0, "活跃不可能超过墙钟，异常输入夹到 0");
 });
