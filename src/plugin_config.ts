@@ -4,8 +4,12 @@
 // 注意：本插件依赖桌面端运行环境与 LLM 接口，且 api_key 以明文存于 data.json。
 // 为了避免移动端环境/本地服务兼容性问题，插件声明为 desktop-only；请勿将 .obsidian 同步/共享到不可信位置。
 
-export const LLM_PROVIDER_OPTIONS = ["openai-compatible", "deepseek", "qwen"] as const;
-export type LlmProviderType = (typeof LLM_PROVIDER_OPTIONS)[number];
+/** 插件显示名（v0.4.15+ 中文名＝构文）：与 manifest.name/displayName 同口径——Obsidian「设置 → 第三方插件列表」按 manifest.name 显示，
+ *  所有面向用户的「设置 → …」提示统一引用本常量，避免界面标签与提示文案漂移。改中文名只改这里＋manifest.json 两处。 */
+export const PLUGIN_NAME_CN = "构文";
+export const PLUGIN_LABEL = `ArticleWriter ${PLUGIN_NAME_CN}`;
+
+export const LLM_PROVIDER_OPTIONS = ["openai-compatible", "deepseek", "qwen"] as const;export type LlmProviderType = (typeof LLM_PROVIDER_OPTIONS)[number];
 
 export function normalizeLlmProvider(value?: string): LlmProviderType {
 	const raw = (value ?? "").trim().toLowerCase();
@@ -136,6 +140,15 @@ export const PHASE_WRITING = 4; // 编写文章（/write /continue /rewrite /rev
 /** 身份加强技能名前缀（v0.3.4+）：技能名＝前缀＋WRITING_PHASE_LABELS[i]（如「身份加强·编写文章」），与 skills_default.DEFAULT_SKILLS 五条内置技能、旧 identity_boost 迁移（main.migrateIdentityBoostSkills）共用同一词源。 */
 export const IDENTITY_BOOST_SKILL_PREFIX = "身份加强·";
 
+/**
+ * 进**系统命令面板**（Ctrl+P／移动端命令面板／核心快捷键设置）的插件命令 id 白名单（不含 manifest.id 前缀）。
+ * v0.4.15+ 收口：只留「命令行」一条入口，其余全部插件命令只在插件自己的「命令行」面板里键入
+ * （事实源＝main.ts `awCmd` 登记的 `awCommands` 表，候选由 `cli_palette.mergedCliActions` 全表派生）。
+ * ⚠️ 加 id 进来＝该命令重新 addCommand 进 Ctrl+P；移除 id＝退出核心注册，启动时由 main.ts `retirePaletteCommands()`
+ * removeCommand 清掉老版本遗留的注册（用户为该命令自绑的快捷键同时失效，只能在「命令行」里键）。
+ */
+export const PALETTE_COMMAND_IDS = new Set(["cli"]);
+
 /** 内置引用文档 key → 界面显示名（全阶段共用词表）。 */
 export const REF_DOC_LABELS: Record<string, string> = {
 	book_info: "小说基本信息（来自 故事状态.md：书名/题材/风格）",
@@ -197,10 +210,12 @@ export const WORLDVIEW_FRAMEWORK_SKILL_NAME = "世界观生成框架";
  *  经各阶段引用清单的 `skill:` 条目注入；旧书级《案头资料/张力规则.md》与内置 key `tension_rules` 退役、不再自动注入） */
 export const TENSION_TOOLBOX_SKILL_NAME = "张力工具箱";
 
-/** 时间线模板技能名（v0.4.13+ 内置技能播种＝SKILLS/时间线模板.md；「生成时间线」上下文恒含【技能 · 时间线模板】块
- *  （v0.4.13+：buildTimelineInput 按阶段 0「世界观生成」引用清单装配，清单不含时末尾兜底追加），事件块格式/字段口径/示例的唯一载体，用户可编辑；
- *  buildTimelineGenPrompt 内联只留简版硬口径兜底（技能文件被删时格式仍不跑偏） */
-export const TIMELINE_TEMPLATE_SKILL_NAME = "时间线模板";
+/** 时间线模板技能路径（v0.4.13+ 内置技能播种；v0.4.14+ 起住 `SKILLS/系统提示词/时间线模板.md`＝**代码自动加载区**，不再与用户可挂载的平铺技能混放——
+ *  它由代码在「生成时间线」上下文里恒注入（v0.4.13+：buildTimelineInput 按阶段 0「世界观生成」引用清单装配，清单不含时末尾兜底追加），不进「添加技能…」选择器）。
+ *  事件块格式/字段口径/示例的唯一载体，用户可编辑；buildTimelineGenPrompt 内联只留简版硬口径兜底（技能文件被删时格式仍不跑偏） */
+export const TIMELINE_TEMPLATE_SKILL_NAME = "系统提示词/时间线模板";
+/** 时间线模板的提示词块名／旧平铺名（v0.4.14 前＝SKILLS/时间线模板.md）：块头一律用基名＝【技能 · 时间线模板】，旧清单条目按此改写 */
+export const TIMELINE_TEMPLATE_SKILL_LABEL = "时间线模板";
 
 /** 写作任务技能名（v0.4.3+ 「章节写作任务」「章节创作」两份合并为唯一一份＝系统技能 `SKILLS/章节写作指导.md`，
  *  「编写文章」阶段清单选中后经 taskSkillBlock 注入第 3–13 条静态要求）；旧名仅存于迁移/清理逻辑 */
@@ -219,13 +234,16 @@ export const REF_DOC_KEY_RENAMES: Record<string, string> = {
 
 /** 各阶段（0–4）引用文档默认清单（初始化配置框；用户改动后以保存值为准）。
  *  v0.4.3+ 张力规则并入张力工具箱：阶段 0–3 原内置条目 `tension_rules` 改为 `skill:${TENSION_TOOLBOX_SKILL_NAME}`
- *  （默认仍注入，只是载体换成系统技能文件；已保存过 ref_docs 的旧清单由 loadSettings 按 REF_DOC_KEY_RENAMES 原位改写）。 */
+ *  （默认仍注入，只是载体换成系统技能文件；已保存过 ref_docs 的旧清单由 loadSettings 按 REF_DOC_KEY_RENAMES 原位改写）。
+ *  v0.4.14+ 身份加强改为纯用户配置：默认清单不再含 `skill:身份加强·<阶段名>`（v0.4.3+ 曾五阶段默认注入）——
+ *  技能文件迁至 `SKILLS/身份/`（DEFAULT_SKILLS 键 `身份/身份加强·<阶段名>`），要用哪个阶段自行「添加技能…」；
+ *  已保存清单里的旧条目由 migrateRefDocKeys 改写为 `skill:身份/身份加强·<阶段名>`、原位保留（不静默删用户已有配置）。 */
 export const PHASE_REF_DOC_DEFAULTS: string[][] = [
-	["book_info", `skill:${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[0]}`, `skill:${TENSION_TOOLBOX_SKILL_NAME}`, `skill:${WORLDVIEW_FRAMEWORK_SKILL_NAME}`], // 阶段 0 世界观生成默认含方法论技能（v0.3.7+）与身份加强技能（v0.4.3+：五阶段内置默认恒含 `skill:身份加强·<阶段名>`；仅对从未保存过 ref_docs 的配置生效）
-	["book_info", `skill:${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[1]}`, `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "timeline"], // 阶段 1 默认含时间线（书级《时间线.md》无有效条目时自动生成后再继续策划指南；v0.3.3+ 替代旧大事件列表）
-	["book_info", `skill:${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[2]}`, `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "planning_guide"], // 阶段 2 默认只注入前五项；大纲来源/全书大纲/关系/卷列表/前卷大纲保留在下拉目录、可手动添加
-	["book_info", `skill:${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[3]}`, `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "planning_guide", "outline_source", "book_outline", "vol_list", "prev_vol_outline"], // 阶段 3 默认九项；书级/本卷人物关系保留在下拉目录、可手动添加
-	["worldview", "book_relations", "vol_outline", "vol_relations", "chapter_outline", "characters", "scenes", "chapter_relations", `skill:${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[4]}`, `skill:${BANNED_LIST_SKILL_NAME}`], // 阶段 4 默认含禁用词清单技能（v0.3.6+：替代旧【禁用词】专用注入块）与身份加强技能（v0.4.3+；仅对从未保存过 ref_docs 的配置生效，已定制清单的阶段需自行「添加技能…」）
+	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, `skill:${WORLDVIEW_FRAMEWORK_SKILL_NAME}`], // 阶段 0 世界观生成默认含方法论技能（v0.3.7+）
+	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "timeline"], // 阶段 1 默认含时间线（书级《时间线.md》无有效条目时自动生成后再继续策划指南；v0.3.3+ 替代旧大事件列表）
+	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "planning_guide"], // 阶段 2 默认只注入前五项；大纲来源/全书大纲/关系/卷列表/前卷大纲保留在下拉目录、可手动添加
+	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "planning_guide", "outline_source", "book_outline", "vol_list", "prev_vol_outline"], // 阶段 3 默认九项；书级/本卷人物关系保留在下拉目录、可手动添加
+	["worldview", "book_relations", "vol_outline", "vol_relations", "chapter_outline", "characters", "scenes", "chapter_relations", `skill:${BANNED_LIST_SKILL_NAME}`], // 阶段 4 默认含禁用词清单技能（v0.3.6+：替代旧【禁用词】专用注入块）
 ];
 
 /** 对话窗口可注入的内置引用文档目录（v0.4.3+：设置页对话配置框下拉候选，书级背景文档，写作上下文已含的标题/人物/场景/当前章不重复列）。 */

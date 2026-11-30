@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildToolArgs, CLI_ACTIONS, cliActionFromCommand, cliSuggestions, hotkeyToString, mergedCliActions, parseCliInput, parseHotkeyString } from "./cli_palette";
+import { buildToolArgs, CLI_ACTIONS, cliActionFromCommand, cliShouldShowToolOutput, cliSuggestions, hotkeyToString, mergedCliActions, parseCliInput, parseHotkeyString } from "./cli_palette";
 
 // v0.4.13+（cli-driver）「命令行」面板的纯口径：动词前缀命中（含别名）、歧义前缀取最长、参数文本→args
 
@@ -100,4 +100,48 @@ void test("parseHotkeyString：修饰键＋主键（大小写/顺序随意、别
 	assert.equal(hotkeyToString({ modifiers: ["Mod", "Shift"], key: "A" }), "Mod+Shift+A");
 	const rt = parseHotkeyString(hotkeyToString({ modifiers: ["Ctrl", "Shift"], key: "A" }));
 	assert.deepEqual(rt, { modifiers: ["Ctrl", "Shift"], key: "A" }); // 存回来的串可再解析
+});
+
+// ---------- v0.4.15+ 候选去重（tool 通道 covers）＋ covers 参与键入匹配＋tool 输出面板闸门 ----------
+
+const CMDS = [
+	{ id: "rewrite-chapter", name: "重写本章（/rewrite：基于大纲与旧文整体重构）" },
+	{ id: "write-chapter", name: "创作章节（/write：按大纲+指令 LLM 流式生成）" },
+	{ id: "deai-clean", name: "去AI味（/deai：含 AI 常用词的句子打回 LLM 重写）" },
+	{ id: "timeline-generate", name: "生成时间线（/timeline-generate：AI 流式生成书级《时间线.md》）" },
+	{ id: "count-all", name: "统计全书各章字数与合计" },
+];
+
+void test("mergedCliActions：tool 条目的 covers 覆盖的命令不再派生候选（修「重写/重写本章」双条）", () => {
+	const merged = mergedCliActions(CLI_ACTIONS, CMDS);
+	const forId = (id: string) => merged.filter((a) => a.target === id);
+	assert.equal(forId("rewrite-chapter").length, 0, "重写本章的派生条目被 covers 吃掉");
+	assert.equal(merged.filter((a) => a.verb === "重写").length, 1, "「重写」候选只剩 tool 那一条");
+	assert.equal(forId("deai-clean").length, 0, "去AI味同理只剩 tool 条目（此前两条动词一字不差）");
+	assert.equal(forId("timeline-generate").length, 0, "生成时间线同理");
+	assert.equal(forId("count-all").length, 1, "未被 covers 覆盖的命令照常派生");
+});
+
+void test("covers 里的命令 id 仍可直接键入＝落到 tool 通道并带参数（比旧的派生条目更强）", () => {
+	const merged = mergedCliActions(CLI_ACTIONS, CMDS);
+	const hit = parseCliInput("rewrite-chapter 12 改为反派视角", merged);
+	assert.equal(hit?.action.target, "rewrite_chapter", "英文 id 命中重写工具条目");
+	assert.equal(hit?.rest, "12 改为反派视角");
+	const hit2 = parseCliInput("重写 12 改为反派视角", merged);
+	assert.equal(hit2?.action.target, "rewrite_chapter");
+	assert.deepEqual(buildToolArgs(hit2?.action ?? CLI_ACTIONS[0], hit2?.rest ?? ""), { chapter_num: 12, instruction: "改为反派视角" });
+	assert.ok(cliSuggestions("重写", merged).every((a) => a.target !== "rewrite-chapter"), "候选列表里不再出现派生的重写本章");
+});
+
+void test("cliShouldShowToolOutput：读类指令总开面板；写作/生成类成功回灌不再重复弹全文、失败文本照开", () => {
+	const read = CLI_ACTIONS.find((a) => a.target === "read_chapter") ?? CLI_ACTIONS[0];
+	const write = CLI_ACTIONS.find((a) => a.target === "rewrite_chapter") ?? CLI_ACTIONS[0];
+	const consecutive = CLI_ACTIONS.find((a) => a.target === "write_chapters_consecutive") ?? CLI_ACTIONS[0];
+	assert.equal(cliShouldShowToolOutput(read, "【第12章 正文】\n……"), true, "读类指令＝产物即文本");
+	assert.equal(cliShouldShowToolOutput(read, "   "), false, "空文本不开面板");
+	assert.equal(cliShouldShowToolOutput(write, "已执行「重写正文」· 第12章。完整结果已在「生成过程」面板展示，是否保存由用户决定。产出内容如下：\n正文"), false, "写作成功回灌＝产物在生成面板");
+	assert.equal(cliShouldShowToolOutput(write, "重写正文（第12章）已结束但没有产出（可能取消、被停止或前置校验未过）。"), true, "软失败必须可见");
+	assert.equal(cliShouldShowToolOutput(write, "参数 chapter_num 无效（应为正整数章节号）。"), true, "参数错误必须可见");
+	assert.equal(cliShouldShowToolOutput(consecutive, "「连续编写」已执行完毕（正文自动保存）：本轮新写 3 章——……"), false, "连续编写成功＝无产物面板重复");
+	assert.equal(cliShouldShowToolOutput(consecutive, "「连续编写」已执行但没有新写入正文（可能缺章节大纲或点了停止）。"), true, "软失败可见");
 });

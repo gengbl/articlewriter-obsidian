@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countNonSpace, diffStats, idleMs, segmentStartOf, nextSegmentStart, segmentPauseMs, pauseMsInWindow, segActiveMs, durText, speedText, renderStatsRow, segNetChars, SEGMENT_MS, normalizeSegmentMinutes, segmentMs, liveSegStats, parseDurText, parseStatsRow, summarizeStatsFile, TYPE_STATS_HEADER, type TypeSeg } from "./typing_stats";
+import { dayKeyOf, fmtDate, monthCalendarCells, summarizeStatsByDay, countNonSpace, diffStats, idleMs, segmentStartOf, nextSegmentStart, segmentPauseMs, pauseMsInWindow, segActiveMs, durText, speedText, renderStatsRow, segNetChars, SEGMENT_MS, normalizeSegmentMinutes, segmentMs, liveSegStats, parseDurText, parseStatsRow, summarizeStatsFile, TYPE_STATS_HEADER, type TypeSeg } from "./typing_stats";
 
 test("countNonSpace：空白（空格/换行/制表/全角空格）一律不计", () => {
 	assert.equal(countNonSpace("你好 world\t！\n 　"), 8); // 你好world！
@@ -204,4 +204,58 @@ void test("idleMs（摸鱼时长）＝墙钟总时长−活跃码字，夹取 �
 	assert.equal(idleMs(600_000, 240_000), 360_000, "10 分钟总时长里码字 4 分钟＝摸鱼 6 分钟");
 	assert.equal(idleMs(0, 0), 0, "本次未开始＝0");
 	assert.equal(idleMs(100, 400), 0, "活跃不可能超过墙钟，异常输入夹到 0");
+});
+
+// ---------- v0.4.14+ 码字日历（按天聚合＋月历网格） ----------
+
+void test("summarizeStatsByDay：按日期列聚合净增字数/时长/段数，无效行跳过，跨零点段归开始日", () => {
+	const seg = (y: number, mo: number, d: number, hh: number, mm: number, edits: number[], chars: number): TypeSeg => ({
+		start: new Date(y, mo - 1, d, hh, mm).getTime(), edits, chars, deleted: 0,
+	});
+	const text = [
+		TYPE_STATS_HEADER,
+		renderStatsRow(seg(2026, 11, 3, 14, 0, [new Date(2026, 10, 3, 14, 1).getTime(), new Date(2026, 10, 3, 14, 9).getTime()], 1200), new Date(2026, 10, 3, 14, 10).getTime()),
+		renderStatsRow(seg(2026, 11, 3, 15, 0, [new Date(2026, 10, 3, 15, 5).getTime()], 300), new Date(2026, 10, 3, 15, 10).getTime()),
+		renderStatsRow(seg(2026, 11, 4, 9, 0, [new Date(2026, 10, 4, 9, 3).getTime()], 500), new Date(2026, 10, 4, 9, 10).getTime()),
+		"| 日期 | 时间段 | 净增字数 | 停顿 | 码字速度 |",
+		"散文行，不该计入",
+	].join("\n");
+	const by = summarizeStatsByDay(text);
+	assert.deepEqual(Object.keys(by).sort(), ["2026-11-03", "2026-11-04"]);
+	assert.equal(by["2026-11-03"].chars, 1500);
+	assert.equal(by["2026-11-03"].segments, 2);
+	assert.equal(by["2026-11-04"].segments, 1);
+	assert.ok(by["2026-11-03"].activeMs > 0 && by["2026-11-03"].activeMs < 20 * 60_000, "活跃时长＝各段（跨度−停顿）之和");
+	const sum = summarizeStatsFile(text);
+	assert.equal(sum.chars, by["2026-11-03"].chars + by["2026-11-04"].chars, "按天聚合的字数合计＝全文汇总");
+	assert.equal(sum.activeMs, by["2026-11-03"].activeMs + by["2026-11-04"].activeMs, "按天聚合的时长合计＝全文汇总");
+	assert.equal(sum.pauseMs, by["2026-11-03"].pauseMs + by["2026-11-04"].pauseMs, "按天聚合的停顿合计＝全文汇总（＝日历里的「摸鱼时长」）");
+	assert.ok(by["2026-11-03"].pauseMs > 0, "该天有停顿＝摸鱼时长非 0");
+	// 跨零点段：整段归「日期列」那一天（与表里写的日期一致）
+	const cross = renderStatsRow(seg(2026, 11, 3, 23, 55, [new Date(2026, 10, 3, 23, 58).getTime()], 80), new Date(2026, 10, 4, 0, 5).getTime());
+	const by2 = summarizeStatsByDay(cross + "\n");
+	assert.deepEqual(Object.keys(by2), ["2026-11-03"], "跨零点段归开始日");
+});
+
+void test("monthCalendarCells：周一起排、头部补位＝(getDay()+6)%7、尾部补到整周", () => {
+	const cells = monthCalendarCells(new Date(2026, 10, 1).getTime()); // 2026-11-01 是周日→头部补 6
+	const real = cells.filter((c) => !c.blank);
+	assert.equal(real.length, 30, "11 月 30 天");
+	assert.equal(cells.length % 7, 0, "补齐到整周");
+	assert.equal(cells.filter((c) => c.blank).length, cells.length - 30);
+	assert.equal(cells[6].key, "2026-11-01");
+	assert.equal(real[0].key, "2026-11-01");
+	assert.equal(real[real.length - 1].key, "2026-11-30");
+	for (let i = 0; i < cells.length; i++) {
+		if (i < 6) assert.ok(cells[i].blank, "周日开头→前 6 格补位");
+		else assert.ok(!cells[i].blank || i >= cells.length - (cells.length - 30 - 6), "补位只出现在两侧");
+	}
+	const feb = monthCalendarCells(new Date(2026, 1, 1).getTime()); // 2026-02-01 周日、平年 28 天
+	assert.equal(feb.filter((c) => !c.blank).length, 28);
+	assert.equal(feb.length, 35, "6 格补位＋28 天＝34→补到 35");
+});
+
+void test("dayKeyOf/fmtDate：本地日 key 与记录表日期列同口径", () => {
+	assert.equal(dayKeyOf(new Date(2026, 10, 9, 23, 59).getTime()), "2026-11-09");
+	assert.equal(fmtDate(new Date(2026, 0, 5, 0, 0).getTime()), "2026-01-05");
 });

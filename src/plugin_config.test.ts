@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CHAT_REF_DOC_CATALOG, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, selectEnabledLlmName, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
-import { DEFAULT_SKILLS } from "./skills_default";
+import { CHAT_REF_DOC_CATALOG, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PALETTE_COMMAND_IDS, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, selectEnabledLlmName, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
+import { DEFAULT_SKILLS, SKILL_IDENTITY_FOLDER } from "./skills_default";
 
 void test("normalizeLlmProvider maps legacy values to canonical model types", () => {
 	assert.equal(normalizeLlmProvider("openai"), "openai-compatible");
@@ -122,10 +122,17 @@ void test("章节写作任务＋章节创作 merged into single 章节写作指�
 	assert.doesNotMatch(DEFAULT_SKILLS[WRITING_TASK_SKILL_NAME] ?? "", /\{\{chapter_ref_ban\}\}|\{\{outline_ref_clause\}\}/, "v0.4.3+ 动态条款（卷结构定位/章节号禁令）移出技能文件、由代码生成");
 });
 
-void test("each phase default list carries its identity-boost skill", () => {
-	// v0.4.3+：五个「身份加强·<阶段名>」技能内置进各阶段默认清单（名字＝IDENTITY_BOOST_SKILL_PREFIX＋WRITING_PHASE_LABELS，与 DEFAULT_SKILLS 字面键同源）
+void test("identity-boost skills seeded under 身份/ folder and NOT auto-injected by default lists", () => {
+	// v0.4.14+：身份加强系列正位＝SKILLS/身份/身份加强·<阶段名>（DEFAULT_SKILLS 字面键含 `身份/` 前缀）；
+	// 五阶段默认清单不再含身份加强条目＝使用时由用户「添加技能…」配置；旧清单条目由 migrateRefDocKeys 改写为 `skill:身份/身份加强·X` 原位保留
 	WRITING_PHASE_LABELS.forEach((label, i) => {
-		assert.ok(PHASE_REF_DOC_DEFAULTS[i].includes(`skill:${IDENTITY_BOOST_SKILL_PREFIX}${label}`), `phase ${i} identity skill`);
-		assert.ok(DEFAULT_SKILLS[`${IDENTITY_BOOST_SKILL_PREFIX}${label}`] !== undefined, `DEFAULT_SKILLS key for ${label}`);
+		assert.ok(!PHASE_REF_DOC_DEFAULTS[i].some((k) => k.startsWith(`skill:${IDENTITY_BOOST_SKILL_PREFIX}`)), `phase ${i} must not auto-inject identity-boost`);
+		assert.ok(!PHASE_REF_DOC_DEFAULTS[i].some((k) => k.includes(IDENTITY_BOOST_SKILL_PREFIX)), `phase ${i} must not reference identity-boost at all`);
+		assert.ok(DEFAULT_SKILLS[`${SKILL_IDENTITY_FOLDER}/${IDENTITY_BOOST_SKILL_PREFIX}${label}`] !== undefined, `DEFAULT_SKILLS key 身份/身份加强·${label}`);
 	});
+});
+
+void test("v0.4.15+ 系统命令面板（Ctrl+P／移动端命令面板／快捷键设置）只留「命令行」一条入口", () => {
+	// 其余插件命令不再 addCommand＝不进 Ctrl+P，只在插件「命令行」面板键入（候选＝CLI_ACTIONS 手写表＋awCommands 全表派生）
+	assert.deepEqual([...PALETTE_COMMAND_IDS], ["cli"], "系统命令面板白名单应只剩 cli；要把某命令放回 Ctrl+P 需显式改 PALETTE_COMMAND_IDS");
 });

@@ -4007,8 +4007,10 @@ private emptyState(storyName: string): StoryState {
 		const meta = state.chapters[chapterKey] ?? { title: ch.title, words: 0 };
 		state.chapters[chapterKey] = meta;
 		const heading = (meta.title || "").trim() || ch.title;
-		await this.writeDoc(`${ch.dir.path}/章节.md`, `# 第${num}章 ${heading}\n\n${(bodyText || "").replace(/\s+$/, "")}\n`);
-		meta.words = countPureWords(stripAiWordMarks(bodyText)); // 剥离错别字下划线等标记，字数按纯净正文计
+		// 保存前剥掉正文开头自带的章节号/章节名行（「第12章 xxx」/「## 第12章 xxx」/与本章章名同名的首行/「标题：xxx」）——落盘标题行由本函数统一生成，正文不重复
+		const body = doc.stripLeadingChapterHeading(bodyText || "", heading);
+		await this.writeDoc(`${ch.dir.path}/章节.md`, `# 第${num}章 ${heading}\n\n${body.replace(/\s+$/, "")}\n`);
+		meta.words = countPureWords(stripAiWordMarks(body)); // 剥离错别字下划线等标记，字数按纯净正文计
 		await this.recomputeTotalWords(storyName, state);
 		await this.saveState(storyName, state);
 		return meta.words;

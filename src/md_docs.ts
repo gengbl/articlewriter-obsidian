@@ -154,12 +154,19 @@ export function cnToNum(text: string): number | null {
 	return total + section + digit;
 }
 
+/** 章名回声比对用归一化：去掉 Markdown 记号、书名号/引号与空白后小写比对（「《北城雾起」与「北城 雾起」视为同名） */
+function normalizeTitleEcho(t: string): string {
+	return String(t ?? "").replace(/[#*`~_[\]【】《》〈〉「」『』"'""'']/g, "").replace(/\s+/g, "").toLowerCase();
+}
+
 /**
- * 导出合辑用：剥掉正文开头自带的章节号行（「第3章 标题」/「第三章：标题」/「## 第3章 标题」等，连续重复一并剥掉），
- * 避免与导出代码生成的「## 第N章 标题」重复。只处理开头连续的标记行，不碰正文中间的「第X章」引用；
- * 同行剩余若带句末标点或明显过长则视为正文叙述、不剥。
+ * 剥掉正文开头自带的章节号/章节名行，避免与代码生成的「# 第N章 标题」重复：
+ *  - 章节号行：「第3章 标题」/「第三章：标题」/「## 第3章 标题」（连续重复一并剥掉）；
+ *  - 章节名回声（传 title 时）：与本章章名同名的首行（「北城雾起」/「## 《北城雾起》」），以及显式标注行「标题：北城雾起」「章节名：…」；
+ * 只处理开头连续的行，不碰正文中间的「第X章」引用；行尾带句末标点或过长（>40 字）视为正文叙述、不剥；
+ * 未传 title 时不剥无名回声行（只有章节号标记与显式「标题：」标注可判定），导出合辑即走该保守口径。
  */
-export function stripLeadingChapterHeading(text: string): string {
+export function stripLeadingChapterHeading(text: string, title?: string): string {
 	let s = String(text ?? "").replace(/^\s+/, "");
 	const lineRe = /^#{0,6}[^\S\n]*(?:第[^\S\n]*)?(?:\d+|[零〇一二两三四五六七八九十百千万]+)[^\S\n]*(?:章|回|节|话)(?:(?:[^\S\n]+|[:：、.．\-—·][^\S\n]*)([^\n]*))?[^\S\n]*(?:\n|$)/;
 	for (let i = 0; i < 3; i++) {
@@ -168,6 +175,19 @@ export function stripLeadingChapterHeading(text: string): string {
 		const tail = (m[1] ?? "").trim();
 		if (tail && (/[。！？!?…]$/.test(tail) || tail.length > 40)) break; // 开头是完整句子/长段 → 正文，不剥
 		s = s.slice(m[0].length).replace(/^\s+/, "");
+	}
+	const want = normalizeTitleEcho(title ?? "");
+	const labelRe = /^(?:标题|章节名|章名|题目|篇名)[^\S\n]*[:：][^\S\n]*(.*)$/;
+	for (let i = 0; i < 2; i++) {
+		const brk = s.indexOf("\n");
+		const raw = brk === -1 ? s : s.slice(0, brk);
+		const line = raw.trim().replace(/^#{1,6}[^\S\n]*/, "").trim();
+		if (!line || line.length > 40 || /[。！？!?…,，;；…]$/.test(line)) break; // 正文句子/长行 → 不剥
+		const labelled = labelRe.exec(line);
+		const cand = normalizeTitleEcho(labelled ? labelled[1] : line);
+		if (!cand) break;
+		if (!(labelled ? true : want !== "" && cand === want)) break; // 无标注且与本章章名不同名 → 正文首段，不剥
+		s = s.slice(brk === -1 ? s.length : brk + 1).replace(/^\s+/, "");
 	}
 	return s;
 }

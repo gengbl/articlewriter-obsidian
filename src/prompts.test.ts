@@ -507,7 +507,7 @@ test("章节写作指导 assembled as standalone block numbered from 1 (v0.4.3+)
 		taskSkillBlock: DEFAULT_SKILLS["章节写作指导"],
 	}).prompt;
 	assert.match(seeded, /^【章节写作指导】\n1\. 若大纲含/m, "种子块内首条＝1");
-	assert.match(seeded, /^9\. 通顺与逻辑优先/m, "种子 9 条固定条文收尾于 9");
+	assert.match(seeded, /^8\. 通顺与逻辑优先/m, "种子 8 条固定条文收尾于 8（比喻阈值不在本块重复，唯一出处＝技能「视角与文风」第 1 条）");
 	// 兜底：非编号形态（散文）原文注入＋头尾补动态条款
 	const prose = buildChapterPrompt({
 		chapterNum: 1,

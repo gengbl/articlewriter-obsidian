@@ -25,6 +25,7 @@ import {
 	rewriteTimelineEntryTimes,
 	shiftTimelinePointBy,
 	sliceVolOutlineChapters,
+	stripLeadingChapterHeading,
 	timelineGenFormatOk,
 	timelineGenHasHierarchy,
 	timelineLaneOf,
@@ -523,4 +524,28 @@ void test("applyCharacterMerge：逐字段取指定登记／全部保留（去�
 	assert.deepEqual(all.abilities, ["剑诀", "轻身术"], "能力并集去重");
 	const stale = applyCharacterMerge("沈砚", sources, { identity: 9 });
 	assert.equal(stale.identity, undefined, "序号越界（快照过期）＝按留空处理、不抛错");
+});
+
+// ---------- 正文开头章节号/章节名剥离（保存章节正文时调用，v0.4.15+）----------
+
+test("stripLeadingChapterHeading：剥正文开头的章节号行（含 Markdown 标题与中文数字）", () => {
+	assert.equal(stripLeadingChapterHeading("第12章 北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
+	assert.equal(stripLeadingChapterHeading("## 第12章 北城雾起\n夜色压下来。", "北城雾起"), "夜色压下来。");
+	assert.equal(stripLeadingChapterHeading("第十二章：北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
+	assert.equal(stripLeadingChapterHeading("第12章\n\n夜色压下来。"), "夜色压下来。");
+});
+
+test("stripLeadingChapterHeading：剥与本章章名同名的首行与「标题：」标注行", () => {
+	assert.equal(stripLeadingChapterHeading("北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
+	assert.equal(stripLeadingChapterHeading("# 北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
+	assert.equal(stripLeadingChapterHeading("《北城雾起》\n\n夜色压下来。", "北城 雾起"), "夜色压下来。");
+	assert.equal(stripLeadingChapterHeading("标题：北城雾起\n\n夜色压下来。"), "夜色压下来。", "未传章名也剥显式「标题：」标注行");
+	assert.equal(stripLeadingChapterHeading("第12章 北城雾起\n北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。", "章节号行＋章名回声行连续剥离");
+});
+
+test("stripLeadingChapterHeading：不碰正文（首段不是标题回声、正文中间的章节号引用保留）", () => {
+	assert.equal(stripLeadingChapterHeading("北城雾起\n\n夜色压下来。"), "北城雾起\n\n夜色压下来。", "未传章名时不剥无名首行");
+	assert.equal(stripLeadingChapterHeading("北城雾起了吗\n\n夜色压下来。", "北城雾起"), "北城雾起了吗\n\n夜色压下来。", "与章名不同名＝正文");
+	assert.equal(stripLeadingChapterHeading("夜色压下来，他推开门。\n\n第12章 回忆", "回忆"), "夜色压下来，他推开门。\n\n第12章 回忆", "首段是完整句子、正文中间的章节号引用都不动");
+	assert.equal(stripLeadingChapterHeading("雾，夜色压下来\n\n第二行。", "雾"), "雾，夜色压下来\n\n第二行。", "带逗号＝正文叙述");
 });

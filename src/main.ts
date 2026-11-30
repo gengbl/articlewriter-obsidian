@@ -1,6 +1,6 @@
 import { App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type Hotkey, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
 import { ActionItem, ActionMenuModal, AddCharacterModal, RelationshipModal, AwGuideModal, AwModal, AutoBookConfigInput, AutoBookConfigModal, AutoBookInput, AutoBookModal, BookSkillPhaseModal, ChapterListModal, CharacterEditModal, CliPaletteModal, type CliInvocation, ConfirmModal, ExportPromptsSelectModal, FixRefsReviewModal, FolderPickerModal, InspirationKitModal, MergeCharacterModal, MultiFieldModal, NewFilePickerModal, NewStoryInput, NewStoryModal, PanelLine, SaveReplyModal, SceneEditModal, type SceneEditResult, type SceneRelEdit, SkillEditModal, SkillPickerModal, SkillRangeModal, StoryMetaModal, StoryMetaInput, StoryPickerModal, TextAreaPrompt, TextPanelModal, TextInputModal, VaultFilePickerModal, VolumeBatchCreateModal, ensureParentFolders } from "./modals";
-import { buildToolArgs, CLI_ACTIONS, hotkeyToString, mergedCliActions, parseHotkeyString } from "./cli_palette"; // v0.4.13+（cli-driver）命令行面板＝参数解析＋热键串解析纯口径（动作表＋候选合并由 modals.CliPaletteModal 消费，见该文件头注）
+import { buildToolArgs, CLI_ACTIONS, cliShouldShowToolOutput, hotkeyToString, mergedCliActions, parseHotkeyString } from "./cli_palette"; // v0.4.13+（cli-driver）命令行面板＝参数解析＋热键串解析纯口径（动作表＋候选合并由 modals.CliPaletteModal 消费，见该文件头注）
 import { errMsg } from "./err"; // v0.4.13+ 命令行执行异常转文本共用件
 import type { AddCharacterResult, RelationshipFormResult, CharacterEditResult, CharacterScopeOption, MergeCharacterResult, MergeCharacterTargetOption, MultiSelGroup, SaveReplyResult, SkillEditResult, SkillLevel } from "./modals";
 import { parseBookSkill, type BookSkillSpec } from "./book_skill"; // v0.4.1+ 旧「案头资料/」建书技能文件解析（仅供一次性迁移；建书配置已并入《故事状态.md》auto_book 块）
@@ -12,12 +12,12 @@ import { TimelineView, tlRowName, type TlDocRef, type TlLane, type TlRow, type T
 import { SceneView, sceneDisplayName, type SceneRow, type SceneSnapshot, type SceneScope, type SceneStoryEntry } from "./scene_view"; // v0.4.7+ 场景面板（卡片画布三层《场景.md》）
 import { sceneDescendantIds } from "./scene_tree"; // v0.4.11+ 场景编辑弹窗「父场景」防环的后代闭包＝与弹窗树形候选同一口径
 import { TOUCH_TIP_SKIP_SELECTOR, touchTipOptions, touchTipShouldShow } from "./touch_tips"; // v0.4.11+ 触屏 Tip 通道判定口径（平板/手机核心悬停 Tip 不弹＝点按补弹，见该文件头注）
-import { MAX_TYPE_DELTA, SEGMENT_MIN_DEFAULT, SEGMENT_MIN_MAX, SEGMENT_MIN_MIN, TYPE_STATS_HEADER, diffStats, idleMs, liveSegStats, nextSegmentStart, normalizeSegmentMinutes, renderStatsRow, segActiveMs, segNetChars, segmentMs, segmentStartOf, summarizeStatsFile, type TypeSeg } from "./typing_stats"; // v0.4.5+ 打字统计纯计算（段长可配/停顿/表格渲染/文件汇总/窗口活跃时长）；采集与落盘在本文件接线
+import { MAX_TYPE_DELTA, PAUSE_MS, SEGMENT_MIN_DEFAULT, SEGMENT_MIN_MAX, SEGMENT_MIN_MIN, TYPE_STATS_HEADER, dayKeyOf, diffStats, fmtDate, idleMs, liveSegStats, nextSegmentStart, normalizeSegmentMinutes, renderStatsRow, segActiveMs, segNetChars, segmentMs, segmentStartOf, summarizeStatsByDay, summarizeStatsFile, type TypeSeg } from "./typing_stats"; // v0.4.5+ 打字统计纯计算（段长可配/停顿/表格渲染/文件汇总/窗口活跃时长）；采集与落盘在本文件接线。v0.4.14+ dayKeyOf/fmtDate/summarizeStatsByDay＝码字日历按天聚合，PAUSE_MS＝「此刻在敲字吗」判定阈值
 import { chapterOutlineTemplate, countPureWords, FORESHADOW_TEMPLATE, formatLocalDateTime, NOTES_TEMPLATE, outlineTemplate, WORLD_TEMPLATE } from "./story_types";
 import { safeFilename } from "./story_types";
 import { StoryManager, NO_VOL_MODE_MSG, CHAPTER_DIR_RE, PROLOGUE_DIR_NAME, DESK_DOCS_DIR_NAME, MANUSCRIPT_DIR_NAME, type TimelineDocSource, type WritingDocPaths } from "./story_manager";
 import { BOOK_SKILL_PHASE_KEYS, bookSkillPhaseKey, WORD_RANGE_DEFAULT, autoBookMissing, type AutoBookConfig, type BookSkillPhase, chKey, findChapterByStateKey, parseChKey, type StoryState } from "./state_doc"; // v0.4.9+ findChapterByStateKey＝新建场景「级别」候选里定位当前激活章
-import { BANNED_LIST_SKILL_NAME, buildDefaultLlmConf, CHAT_REF_DOC_CATALOG, CHAT_REF_DOC_DEFAULTS, defaultBaseUrlForProvider, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PHASE_CHAPTER_OUTLINE, PHASE_OUTLINE, PHASE_PLANNING, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, PHASE_WORLDVIEW, PHASE_WRITING, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, selectEnabledLlmName, SENSITIVE_LIST_SKILL_NAME, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, TIMELINE_TEMPLATE_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
+import { BANNED_LIST_SKILL_NAME, buildDefaultLlmConf, CHAT_REF_DOC_CATALOG, CHAT_REF_DOC_DEFAULTS, defaultBaseUrlForProvider, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PALETTE_COMMAND_IDS, PLUGIN_LABEL, PHASE_CHAPTER_OUTLINE, PHASE_OUTLINE, PHASE_PLANNING, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, PHASE_WORLDVIEW, PHASE_WRITING, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, selectEnabledLlmName, SENSITIVE_LIST_SKILL_NAME, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, TIMELINE_TEMPLATE_SKILL_LABEL, TIMELINE_TEMPLATE_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
 import type { LlmConfigDoc, PluginConfig, WritingPhase } from "./plugin_config";
 import { stampUsageDoc, usageDocNeedsRegen, usageDocVersion } from "./usage_doc_stamp";
 import { DEFAULT_USAGE_GUIDE, USAGE_QR_ASSET_NAME, USAGE_QR_DATA_URL } from "./usage_guide_default";
@@ -27,7 +27,7 @@ import { findAiWordHits, simplifyEmphaticRepetition, simplifyNegationContrast, f
 import { applySensitiveMarks, findSensitiveHits, groupSensitiveHits, renderSensitiveReportSection } from "./sensitive_words"; // v0.4.6+ 敏感词检测（词表＝SKILLS/敏感词清单.md，零 LLM 确定性扫描）
 import { DEAI_LEDGER_DOC_NAME, ledgerCounts, parseDeaiLedgerDoc, renderDeaiLedger, type DeaiLedger, type DeaiLedgerEntry } from "./deai_ledger"; // v0.4.3+ 连续编写的 AI 味登记表（写章后只登记、整轮写完后统一清洗；未洗完的章由「补做去AI味」按清单续做）
 import { LEGACY_SKILL_BANNED_AVOID, LEGACY_SKILL_BANNED_LIST } from "./banned_words_legacy";
-import { BANNED_LIST_SKILL_HEAD, DEFAULT_SKILLS, GENRE_FLAT_SKILL_SOURCES, GENRE_SKILL_FOLDER, SKILL_CONTENT_TEMPLATE, SYSTEM_PROMPT_SKILL_FOLDER, TENSION_TOOLBOX_TAIL, TIMELINE_TEMPLATE_CONTENT_BULLETS, TIMELINE_TEMPLATE_CONTENT_SECTION, WRITING_STYLE_SKILL_FOLDER, WRITING_TASK_FIXED_COMMENT } from "./skills_default";
+import { BANNED_LIST_SKILL_HEAD, DEFAULT_SKILLS, GENRE_FLAT_SKILL_SOURCES, GENRE_SKILL_FOLDER, LEGACY_SKILL_AUTHOR_IDENTITY, SKILL_BAK_FOLDER, SKILL_CONTENT_TEMPLATE, SKILL_IDENTITY_FOLDER, SYSTEM_PROMPT_SKILL_FOLDER, TENSION_TOOLBOX_TAIL, TIMELINE_TEMPLATE_CONTENT_BULLETS, TIMELINE_TEMPLATE_CONTENT_SECTION, WRITING_STYLE_SKILL_FOLDER, WRITING_TASK_FIXED_COMMENT } from "./skills_default";
 import { appendOutlineInstruction, applyTypoMarks, applyWordRangeVars, BOOK_OUTLINE_GEN_SYSTEM_PROMPT, bookInfoText, BookOutlineGenInput, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildChapterRefFixPrompt, buildChapterSummaryPrompt, buildContinuePrompt, buildDeaiPrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildPolishPrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildTypoScanPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildVolRebuildPrompt, buildWorldviewGenPrompt, buildWritingContext, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_SUMMARY_SYSTEM_PROMPT, ChapterRefFixReport, checkOutlineCoverage, cleanAiText, cleanRelationshipsDoc, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, formatRetryNote, parseChapterWithSummary, parseTypoScan, PLANNING_GUIDE_SECTIONS, PlanningGuideInput, planningGuideMissingSections, pt, ptT, setTaskPromptOverrides, stripHeading, TASK_PROMPTS, TIMELINE_GEN_SYSTEM_PROMPT, TimelineGenInput, type StableSink, TYPO_SCAN_SYSTEM_PROMPT, validateStoryTypeFormat, VOL_OUTLINE_GEN_SYSTEM_PROMPT, VOL_SUMMARY_SYSTEM_PROMPT, VolOutlineGenInput, volumeListText, withSharedContextPrefix, wordTargetHint, WorldviewGenInput } from "./prompts";
 import { requirementsFor, stagesFrom, type StageId, type StageRequirement } from "./pipeline";
 import { assemblePromptFiles, type AssembledPrompt, type PromptFileReader, type PromptSpec } from "./prompt_files";
@@ -52,6 +52,7 @@ interface ArticleWriterSettings {
 	typingSegmentMin?: number; // v0.4.5+：打字（码字）统计的段长（分钟）；缺省/非法/越界回落 10
 	continueTailChars?: number; // v0.4.6+ 修 C9：续写提示词注入的「已有内容末尾窗口」字数（缺省/非法/越界回落 1000；范围 200–20000）
 	cliHotkey?: string; // v0.4.13+（cli-driver）「命令行」默认热键（如 "Ctrl+Shift+A"；留空＝无默认热键，仍可在核心快捷键设置手动绑）。⚠️ 与 data.json 旧数据合并：缺字段＝用内置默认，用户清空＝存 ""
+	deskAiMenu?: boolean; // v0.4.14+：写字台是否挂 AI 入口（缺省/未定义＝关）＝①各右键菜单的 AI 项（编写/续写/润色/转成剧本、生成书籍大纲、自动生成卷大纲、连续编写、从书级大纲生成卷）②快捷行第四按钮「AI对话」（panel "llm"）。开＝两者都回来
 	llm?: PluginConfig; // LLM 多组模型配置 + 对话引用清单/阶段模型映射（替代 ~/.articlewriter/config.json，存插件数据目录 data.json；v0.4.3+ system_prompt 已删除）
 }
 
@@ -67,6 +68,7 @@ const DEFAULT_SETTINGS: ArticleWriterSettings = {
 	typingSegmentMin: SEGMENT_MIN_DEFAULT,
 	continueTailChars: 1000,
 	cliHotkey: DEFAULT_CLI_HOTKEY,
+	deskAiMenu: false, // v0.4.14+：写字台右键默认不挂 AI 入口（要旧行为去设置页开启）
 };
 
 /** 「添加人物」关系类型下拉的可选值：均能命中 relationship_view.ts 的类型正则（保证图视图边色/图标可识别），空值=未标注 */
@@ -136,8 +138,10 @@ const SYSTEM_PROMPT_SKILLS: Record<string, string> = {
 	章大纲编写: CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, // v0.4.3+：从大纲生成章节时逐章扩写章大纲（长度≈该章正文目标字数 1/4）的专属技能
 	时间线生成: TIMELINE_GEN_SYSTEM_PROMPT,
 	错别字检测: TYPO_SCAN_SYSTEM_PROMPT,
+	"大纲生成/书大纲生成": BOOK_OUTLINE_GEN_SYSTEM_PROMPT, // v0.4.14+ 补 B 缺口：书级大纲 system 此前无盘上覆盖通道（卷大纲有「卷大纲生成」）；放功能块子目录
 	// v0.4.3+：5 条纯硬编码任务指令固定文本（剧本转换两段/对话助手身份/时间线与编写类型格式修正注记），
 	// 经 prompts.ts pt/ptT 取用；读盘口径见 refreshPromptSkillOverrides（任务条目原文直读、不剥标题）
+	// v0.4.14+：TASK_PROMPTS 扩至写作命令/大纲生成/策划指南/世界观生成/对话面板 五族条目（键含功能块子目录，如「写作命令/审阅-报告结构」）
 	...TASK_PROMPTS,
 };
 
@@ -186,6 +190,7 @@ export default class ArticleWriterPlugin extends Plugin {
 	private typeSessionChars = 0;
 	private typeSessionActiveMs = 0;
 	private typeLastEditAt = 0; // 本次内最后一次有效键入时刻（停笔超过段长即自动结束本次）
+	private typeActiveFlag = false; // v0.4.14+ 「此刻在敲字」的跃变缓存（＝最近一次快照算出的 typingNow）：只有 摸鱼→码字 这一侧靠敲字事件即时翻转，另一侧交给 10 秒刷新
 	private typeLastSeg: { start: number; end: number; chars: number; speed: number | null } | null = null;
 	private wsIoErrorNoticed = false; // v0.2.1+：工作区 IO 失败通知每会话只弹一次（防抖存档高频触发会刷屏），细节恒进 console
 	private auto: AutoRun | null = null; // v0.3.0+：auto-book 流水线运行上下文——非 null 时各 prompt/confirm 助手直接返回参数值（免交互驱动），「停止全自动」置 stopped 中断当前阶段
@@ -219,17 +224,26 @@ export default class ArticleWriterPlugin extends Plugin {
 	 *  「命令行」面板按表直调回调（＝命令是否进 Ctrl+P 不影响命令行可用性）；候选动词派生见 cli_palette.cliActionFromCommand */
 	private awCommands = new Map<string, { name: string; callback: () => unknown }>();
 
-	/** v0.4.13+ 命令面板（Ctrl+P／移动端／快捷键设置里）保留的高频核心名单——其余命令只走「命令行」面板。
-	 *  ⚠️ 从名单移除＝该命令退出核心命令注册（用户既有快捷键会失效），加回＝重新 addCommand */
-	private static readonly PALETTE_IDS = new Set([
-		"set-work-dir", "switch-story", "new-story", "write-chapter", "continue-writing", "auto-book-stop", "cli",
-		"llm-chat", "status-page", "relationship-panel", "timeline-panel", "scene-panel",
-	]);
+	/** v0.4.15+ 命令面板收口：系统命令面板（Ctrl+P／移动端／快捷键设置）里**只留「命令行」一条**，其余命令全部只在插件「命令行」面板键入。
+	 *  白名单事实源＝`plugin_config.PALETTE_COMMAND_IDS`（可被测试钉住）；退出白名单的旧 id 由 `retirePaletteCommands()` 启动时 removeCommand。 */
+	private static readonly PALETTE_IDS = PALETTE_COMMAND_IDS;
 
 	/** 统一注册入口：一律进 awCommands 表；仅 PALETTE_IDS 命中的同时 addCommand 进核心命令面板（默认热键另走 applyCliHotkey） */
 	private awCmd(id: string, name: string, callback: () => unknown): void {
 		this.awCommands.set(id, { name, callback });
 		if (ArticleWriterPlugin.PALETTE_IDS.has(id)) this.addCommand({ id, name, callback }); // 默认热键不经 addCommand 传入（obsidianmd/no-default-hotkeys 建议＋eslint-comments 禁定向 disable）＝由 applyCliHotkey 走核心 addDefaultHotkeys 挂
+	}
+
+	/** v0.4.15+ 命令面板收口的升级回落：老版本（≤0.4.14）曾把 12 条核心命令 addCommand，退出白名单后核心侧可能仍留着这些注册
+	 *  （插件重载通常由核心清掉，但用户自绑快捷键/半重载场景会残留＝Ctrl+P 里还能看到 ArticleWriter 命令）。
+	 *  这里按 `awCommands` 全表逐个 removeCommand。⚠️ 传**裸 id**：`Plugin.removeCommand` 内部自己补 `manifest.id + ":"` 前缀
+	 *  （obsidian.asar 实测 `removeCommand(e){this.app.commands.removeCommand(this.manifest.id+":"+e)}`），带前缀传进去＝目标 id 变成 `articlewriter:articlewriter:x` 打空。
+	 *  未注册的 id 无副作用（核心 `Commands.removeCommand` 先 `Object.hasOwn` 判在才摘默认热键，再 delete）。removeCommand 自 1.7.2 起是 Plugin 公开 API，本插件 minAppVersion 1.13。 */
+	private retirePaletteCommands(): void {
+		for (const id of this.awCommands.keys()) {
+			if (ArticleWriterPlugin.PALETTE_IDS.has(id)) continue;
+			this.removeCommand(id);
+		}
 	}
 
 	async onload(): Promise<void> {
@@ -289,7 +303,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		await this.purgeWritingGuideArtifacts(); // v0.3.5+：写作指南体系整体废弃——启动时一次性清理存量指南产物（各层 WRITING_GUIDE.md、《写作指南汇总.md》、插件数据目录 WRITING_GUIDE.md 与 guide-types/、data.json 遗留字段）；题材要点改走 SKILLS/ 技能
 		if (this.settings.workDir) await this.migrateBannedWordsSkill(); // v0.3.6+：禁用词 Skill 化——旧插件数据目录 BANNED_WORDS.md 先迁移并入 SKILLS/网文高频禁用词清单.md（须在技能播种前，防内置默认顶掉迁移结果）
 		void this.purgeBannedWordsSkillArtifacts(); // v0.3.6+：清理收口残留：插件数据目录 BANNED_WORDS.md＋旧内置技能「禁用词回避」（仅未被用户定制时删）
-		await this.migrateIdentityBoostSkills(); // v0.3.4+：旧 data.json 各阶段 identity_boost 先迁移成 SKILLS/身份加强·<阶段名>.md（须在播种前跑，用户旧定制不被内置默认顶掉）
+		await this.migrateIdentityBoostSkills(); // v0.3.4+：旧 data.json 各阶段 identity_boost 先迁移成 SKILLS/身份/身份加强·<阶段名>.md（须在播种前跑，用户旧定制不被内置默认顶掉）
 		if (this.settings.workDir) void this.ensureSkillsFiles(); // v0.3.0+：工作目录已设时确保内置技能文件播种到 <work_dir>/SKILLS/（仅缺失才写；未设工作目录等 pickWorkDir 投放）
 		void this.syncUsageDocOnStartup(); // v0.4.7+ 每次启动比对《使用说明.md》版本戳：缺失/为空/无戳/版本不符（含升级）→ 按当前版本重建并打开；版本一致不动。真·首启无工作目录则等 pickWorkDir 投放
 		void this.guideNewStoryOnStartup(); // v0.4.7+ 启动引导：没有书籍（未设工作目录，或工作目录里一本书都没有）→ 弹「先建一本书」面板（面板内「不再弹出」＋设置项可关）
@@ -354,6 +368,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("auto-book-run", "全自动写书（按当前书《故事状态.md》配置跑流水线：参数齐全弹范围确认，缺参弹窗补填）", () => this.cmdAutoBookRun());
 		this.awCmd("skill-new", "新建 Skill…（写作技巧技能：名称＋内容预填格式模板，保存位置可选系统级 SKILLS/ 或书籍级 案头资料/Skill/；保存后不进入配置）", () => this.cmdSkillNew());
 		this.awCmd("book-skill-phases", "书籍 Skill 阶段配置…（当前书五阶段各选用一个或多个 Skill，写入 故事状态.md，注入到系统 Skill 之后）", () => this.cmdBookSkillPhases());
+		this.awCmd("skill-cleanup", "整理系统技能文件（去重收口：重复/无效技能移入 SKILLS/_bak/、身份加强归位 身份/、时间线模板归位 系统提示词/，并同步引用清单 key；手动触发、不自动跑）", () => this.cmdSkillCleanup());
 
 		this.awCmd("chapter-delete", "删除章节（移入回收站并清理元数据）", () => this.cmdChapterDelete());
 		this.awCmd("chapter-rename", "重命名章节标题（同步目录名与文档引用）", () => this.cmdChapterRename());
@@ -367,12 +382,13 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("state-complete", "补全故事状态可用参数（升级旧故事状态文档：把缺失的书级提示词组装选项补写进 frontmatter）", () => this.cmdCompleteState());
 		this.awCmd("set-style", "设置编写类型（网文小说/剧本/普通小说/散文随笔…）", () => this.cmdSetStyle());
 		this.awCmd("article-to-screenplay", "文章转剧本（按当前打开 Markdown 自动生成“原文件名+剧本.md”）", () => this.cmdArticleToScreenplay());
+		this.awCmd("chapter-to-screenplay", "章节转剧本（按章节正文自动生成“原章节名+剧本.md”；留空＝当前章，裸章号跨卷逐个确认）", () => this.cmdChapterToScreenplay()); // v0.4.14+：写字台章节右键入口移除后补的「命令行」入口
 		this.awCmd("set-word-range", "设置本章字数区间（写入当前书《故事状态.md》word_range，正文生成提示词的字数要求）", () => this.cmdSetWordRange());
 		this.awCmd("generate-usage-doc", "生成使用说明（在 work_dir 根建「使用说明.md」；已是当前插件版本则跳过，版本不符/升级则重建）", () => this.cmdGenerateUsageDoc());
 		this.awCmd("llm-test", "LLM 连接测试（/llm test：GET /models 验证编写文章阶段配置）", () => this.cmdLlmTest());
 
 		this.awCmd("write-chapter", "创作章节（/write：按大纲+指令 LLM 流式生成，自动去AI味后保存）", () => this.cmdWrite());
-		this.awCmd("write-chapters-consecutive", "连续编写（/write-consecutive：按章节生成，每次只写当前章并停止，待下一次继续）", () => this.cmdWriteConsecutive());
+		this.awCmd("write-chapters-consecutive", "连续编写（/write-consecutive：按章节生成，每次只写当前章并停止，待下一次继续；有卷时先问范围〔全书／仅本卷〕）", () => this.cmdWriteConsecutiveScoped());
 		this.awCmd("continue-writing", "续写当前章（/continue：按本卷与本章大纲在正文末尾继续）", () => this.cmdContinueWriting());
 		this.awCmd("rewrite-chapter", "重写本章（/rewrite：基于大纲与旧文整体重构）", () => this.cmdRewriteChapter());
 		this.awCmd("polish-text", "润色当前章（/polish：仅优化文字表达不改情节）", () => this.cmdPolishText());
@@ -390,7 +406,8 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("relationship-panel", "打开人物关系面板（汇总书/卷/章三层关系，按类型·状态带图标展示，点击打开来源文档）", () => void this.openRelationshipPanel());
 		this.awCmd("timeline-panel", "打开时间线面板（汇总书/卷/章三层《时间线.md》事件流，按时间点数值升序自上而下展示，支持节点增删改与关联跳转）", () => void this.openTimelinePanel());
 		this.awCmd("scene-panel", "打开场景面板（汇总书/卷/章三层《场景.md》，卡片式展示）", () => void this.openScenePanel()); // v0.4.7+ 场景面板
-		this.awCmd("cli", "命令行（键入指令：审阅 12、续写、编写 3 要点…；留空浏览全部动作）", () => this.openCliPalette()); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注
+		this.awCmd("cli", "命令行", () => this.openCliPalette()); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注。v0.4.15+ 起＝系统命令面板里本插件唯一一条，名字保持短（用法提示在模态框 placeholder 与候选 hint 里）
+		this.retirePaletteCommands(); // v0.4.15+ 清掉老版本注册进 Ctrl+P 的其余 ArticleWriter 命令（白名单只剩「命令行」）
 		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
 
 		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw) => this.collectChatAutoRefBlocks(raw), (name, args) => this.chatExecTool(name, args)));
@@ -399,9 +416,9 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerView(RelationshipView.VIEW_TYPE, (leaf) => new RelationshipView(leaf, () => this.getRelationshipSnapshot(), () => this.openAddCharacterDialog(), (seed) => this.openAddRelationshipDialog(seed), (info) => this.openEditRelationshipDialog(info), (info) => this.deleteRelationshipFlow(info), (name) => this.renameCharacterFlow(name), (name) => this.openEditCharacterDialog(name), (name) => this.deleteCharacterFlow(name), (name) => this.openMergeCharacterFlow(name))); // v0.1.9+：人物关系面板（v0.2.0+ 头部「添加人物」；v0.4.11+ 头部「＋ 关系」＝添加人物关系弹窗、人物菜单「合并 N 处登记」＝合并人物弹窗，均由 main.ts 注入写动作）
 		this.registerView(TimelineView.VIEW_TYPE, (leaf) => new TimelineView(leaf, () => this.getTimelineSnapshot(), () => this.getTimelineCharOptions())); // v0.2.x+：时间线面板；v0.3.3+ 合并大事件：可编辑（节点增删改写回《时间线.md》），人物候选走 getTimelineCharOptions
 		this.registerView(SceneView.VIEW_TYPE, (leaf) => new SceneView(leaf, () => this.getSceneSnapshot(), (moved) => this.moveSceneFlow(moved), (at) => this.addSceneFlow(undefined, at), (row) => this.editSceneFlow(row), (row) => this.deleteSceneFlow(row), (row, at) => this.addSceneFlow(row, at), (name) => this.openTimelineEventFlow(name))); // v0.4.7+：场景面板（卡片画布；写回＝整组位置拖动/新增/编辑/删除/添加子场景五流程；v0.4.9+ 新增可带画布落点＝空白处右键「在此添加场景」；v0.4.8+ 卡片「🕐」区事件点击＝跳时间线面板定位）
-		// v0.4.14+ LLM 对话／人物关系／时间线／场景四面板的 ribbon 图标均已移除＝入口收口到写字台「面板快捷行」（＋命令面板/命令行）
+		// v0.4.14+ LLM 对话／人物关系／时间线／场景四面板的 ribbon 图标均已移除＝入口收口到写字台「面板快捷行」（＋「命令行」）
 		this.addRibbonIcon("book-open", "打开写字台（当前书/章节/文件）", () => void this.openStatusPanel());
-		// v0.4.14+ 人物关系／时间线／场景三面板的 ribbon 图标已移除＝入口收口到写字台「三面板快捷行」（＋命令面板/命令行）
+		// v0.4.14+ 人物关系／时间线／场景三面板的 ribbon 图标已移除＝入口收口到写字台「三面板快捷行」（＋「命令行」）
 		this.addSettingTab(new ArticleWriterSettingTab(this));
 
 		// 工作目录内文件变更（编辑器写作自动落盘等）→ 防抖刷新所有已打开面板（写字台字数 + 人物关系 + 时间线），让改动实时跟进
@@ -538,7 +555,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		} catch (e) {
 			out = `执行出错：${errMsg(e)}`;
 		}
-		if (out.trim()) new TextPanelModal(this.app, `命令行 · ${action.verb}${rest ? ` ${rest}` : ""}`, out.split("\n")).open();
+		if (cliShouldShowToolOutput(action, out)) new TextPanelModal(this.app, `命令行 · ${action.verb}${rest ? ` ${rest}` : ""}`, out.split("\n")).open(); // 读类指令＝开面板；写作/生成类只在失败/软失败时开（产物已在生成面板，见 cliShouldShowToolOutput）
 	}
 
 	/** v0.4.13+ 命令行「未写章号」的回落：《故事状态.md》current_chapter 的章号（卷模式键 "volId:N" 取尾段数字） */
@@ -569,7 +586,7 @@ export default class ArticleWriterPlugin extends Plugin {
 			// 首次运行（或 data.json 无 llm 段）：按 Python 用户配置文件结构预置标准模板，api_key/model_name 留空待填；不迁移旧的 ArticleWriter设置.md
 			this.settings.llm = buildDefaultLlmConf();
 			await this.saveData(this.settings);
-			new Notice("已预置 3 组模型配置模板（local / deepseek / qwen-dashscope）\n请在 Obsidian 设置 → ArticleWriter 填写 api_key/模型名", 8000);
+			new Notice(`已预置 3 组模型配置模板（local / deepseek / qwen-dashscope）\n请在 Obsidian 设置 → ${PLUGIN_LABEL} 填写 api_key/模型名`, 8000);
 		} else {
 			for (const cfg of this.settings.llm.llm_configs ?? []) {
 				if (cfg.enabled == null) cfg.enabled = true;
@@ -592,14 +609,36 @@ export default class ArticleWriterPlugin extends Plugin {
 		if (this.migrateRefDocKeys()) await this.saveData(this.settings);
 	}
 
-	/** 存量引用清单（各阶段 ref_docs ＋ 对话 chat_ref_docs）里的内置 key 按 REF_DOC_KEY_RENAMES 原位改写（迁移后重复项去重）；返回是否有改动。
-	 *  张力规则并入张力工具箱（v0.4.3+）：旧清单里的 `tension_rules` 换成 `skill:张力工具箱`，注入位置与是否注入都照旧 */
+	/** 存量引用清单（各阶段 ref_docs ＋ 对话 chat_ref_docs）里的内置 key 按 REF_DOC_KEY_RENAMES ＋ 平铺题材改写表原位改写（迁移后重复项去重）；返回是否有改动。
+	 *  张力规则并入张力工具箱（v0.4.3+）：旧清单里的 `tension_rules` 换成 `skill:张力工具箱`，注入位置与是否注入都照旧。
+	 *  v0.4.14+ 平铺题材 key → `skill:题材/<题材名>` 也留在这里自动跑：`题材/<题材名>.md` 播种时优先沿用旧平铺正文（内容等价），改写不会换掉用户定制。
+	 *  **身份加强／时间线模板的 key 改写不在这里**（见 `migrateSkillFolderRefKeys`＝随「整理系统技能文件」命令由用户触发）：key 就是文件路径，
+	 *  旧平铺文件还在盘上时旧 key 照常加载，改写必须与文件挪位同时发生，否则会静默把清单指向另一份内容 */
 	private migrateRefDocKeys(): boolean {
+		const renames: Record<string, string> = { ...REF_DOC_KEY_RENAMES };
+		for (const [genre, flatName] of Object.entries(GENRE_FLAT_SKILL_SOURCES)) renames[`skill:${flatName}`] = `skill:${GENRE_SKILL_FOLDER}/${genre}`;
+		return this.rewriteRefDocKeys(renames, []);
+	}
+
+	/** v0.4.14+ 技能搬子目录后的清单 key 改写（**只在「整理系统技能文件」命令里调用**，与 `retireDuplicateSkillFiles` 同时生效）：
+	 *  ①身份加强系列 → `skill:身份/身份加强·X`（正位＝身份/ 子目录，默认清单不再注入＝纯用户配置）；
+	 *  ②时间线模板 → `skill:系统提示词/时间线模板`（正位＝代码自动加载区）；③退役 key（`skill:作者身份`）直接移除条目 */
+	private migrateSkillFolderRefKeys(): boolean {
+		const renames: Record<string, string> = {};
+		for (const label of WRITING_PHASE_LABELS) renames[`skill:${IDENTITY_BOOST_SKILL_PREFIX}${label}`] = `skill:${SKILL_IDENTITY_FOLDER}/${IDENTITY_BOOST_SKILL_PREFIX}${label}`;
+		renames[`skill:${TIMELINE_TEMPLATE_SKILL_LABEL}`] = `skill:${TIMELINE_TEMPLATE_SKILL_NAME}`; // forced 追加据此识别「已含」＝按用户位置注入、不重复
+		return this.rewriteRefDocKeys(renames, ["skill:作者身份"]);
+	}
+
+	/** 引用清单改写共用实现：按 `renames` 原位替换、`retired` 移除条目、替换后去重；返回是否有改动 */
+	private rewriteRefDocKeys(renames: Record<string, string>, retired: string[]): boolean {
+		const gone = new Set(retired);
 		const fix = (list: string[] | undefined): string[] | undefined => {
-			if (!list || !list.some((k) => REF_DOC_KEY_RENAMES[k] !== undefined)) return undefined;
+			if (!list || !list.some((k) => renames[k] !== undefined || gone.has(k))) return undefined;
 			const next: string[] = [];
 			for (const k of list) {
-				const nk = REF_DOC_KEY_RENAMES[k] ?? k;
+				const nk = renames[k] ?? k;
+				if (gone.has(nk)) continue;
 				if (!next.includes(nk)) next.push(nk);
 			}
 			return next;
@@ -2140,7 +2179,7 @@ await this.promptCreateVolumesIfEmpty(story); // 零卷 → 先弹建卷框（�
 		}
 	}
 
-	/** 角色改名核心流程（命令面板 / 管理人员菜单 / 人物关系面板「改名」共用）：提示新名 → manager.renameCharacter 全书 MD 替换并备份 → 汇总 Notice */
+	/** 角色改名核心流程（「命令行」/ 管理人员菜单 / 人物关系面板「改名」共用）：提示新名 → manager.renameCharacter 全书 MD 替换并备份 → 汇总 Notice */
 	async renameCharacterFlow(oldName: string, storyArg?: string): Promise<void> {
 		if (!(await this.ensureWorkDir())) return;
 		const story = storyArg ?? (await this.requireStory());
@@ -2968,6 +3007,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			// v0.4.3+ 写作任务技能合并：存量「章节写作任务」「章节创作」迁移成唯一《章节写作指导.md》并清理旧文件——须先于播种循环（防用户定制被内置默认先占位）
 			await this.mergeWritingTaskSkillFiles();
 			for (const [name, text] of Object.entries(DEFAULT_SKILLS)) {
+				if (Object.values(GENRE_FLAT_SKILL_SOURCES).includes(name)) continue; // v0.4.14+ 平铺题材停播：与 题材/<题材名> 目录条目同源重复——正文仍留在 DEFAULT_SKILLS 作题材/ 播种来路与旧清单 key 改写映射，存量未定制平铺文件由 retireDuplicateSkillFiles 移入 _bak
 				const p = this.skillPath(name);
 				if (await adapter.exists(p)) continue;
 				const slash = p.lastIndexOf("/");
@@ -2987,6 +3027,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				}
 				await adapter.write(p, content.endsWith("\n") ? content : content + "\n"); // 不经 manager，见本区块头注释
 			}
+			// v0.4.14+：系统技能去重收口（移 _bak/、归位子目录）**不在启动时自动跑**，改由命令「整理系统技能文件」触发（cmdSkillCleanup）——文件挪位会改动用户盘上内容，须由用户主动确认
 			// v0.4.3+ 张力规则并入张力工具箱：存量技能文件补齐内置新增段（H·节奏控制＋用法建议），用户已改写的内容不动；缺失文件上面已播种为完整合并版
 			await this.mergeTensionToolboxSkill();
 			await this.mergeTimelineTemplateContent(); // v0.4.13+：存量时间线模板补「## 内容硬要求」段（原内联规则 5–8 迁此）
@@ -2998,13 +3039,15 @@ async cmdRenameChapterFile(): Promise<void> {
 			const sysDir = `${this.skillsDir()}/${SYSTEM_PROMPT_SKILL_FOLDER}`;
 			await this.ensureFolders(sysDir);
 			// v0.4.3+ 退役系统提示词技能：默认写作身份（改由用户在「LLM 配置 → 写作系统提示词」自配，定制内容自动并入）、世界观生成、书级大纲生成（恢复内置常量，不再可覆盖）
-			// v0.4.3+ 退役系统提示词技能：默认写作身份/世界观生成/书级大纲生成（系统提示词不再可覆盖：写作身份用内置默认、可按需经技能通道加强；三个旧文件启动时清理）
+			// v0.4.3+ 退役系统提示词技能：默认写作身份/世界观生成/书级大纲生成（当时恢复内置常量、不可覆盖；三个旧文件启动时清理。v0.4.14+ 书级大纲以「大纲生成/书大纲生成」重新开放覆盖，与旧平铺名不冲突）
 			await this.retireSysPromptSkill("默认写作身份");
 			await this.retireSysPromptSkill("世界观生成");
 			await this.retireSysPromptSkill("书级大纲生成");
 			for (const [name, text] of Object.entries(SYSTEM_PROMPT_SKILLS)) {
 				const p = `${sysDir}/${name}.md`;
 				if (await adapter.exists(p)) continue;
+				const slash = p.lastIndexOf("/");
+				if (slash > 0) await this.ensureFolders(p.slice(0, slash)); // v0.4.14+：系统提示词按功能块分子目录（写作命令/大纲生成/策划指南/世界观生成/对话面板），子目录条目同样播种
 				await adapter.write(p, text.endsWith("\n") ? text : text + "\n");
 			}
 			await this.refreshPromptSkillOverrides();
@@ -3053,13 +3096,13 @@ async cmdRenameChapterFile(): Promise<void> {
 	}
 
 	/** v0.4.3+ 身份加强·编写文章移除字数要求：该技能文本不得带字数约束——正文字数要求唯一出处＝buildChapterPrompt 代码主清单第 2 条（按书级《故事状态.md》word_range 生成）。
-	 *  存量 `SKILLS/身份加强·编写文章.md` 清理【任务】列举行的【字数要求…】两代形态：
+	 *  存量 `SKILLS/身份/身份加强·编写文章.md`（v0.4.14+ 正位在 身份/ 子目录；旧平铺文件由命令「整理系统技能文件」归位）清理【任务】列举行的【字数要求…】两代形态：
 	 *  占位写法「【字数要求：{{word_low}}-{{word_high}}字（严禁超过{{word_high}}字）】」（上一版迁移产物）与裸写「【字数要求】」（仅锚点「【发布平台】【字数要求】【风格/语气】」命中时删，用户改写过不动）；
 	 *  清理后文本与原文一致则跳过（幂等）。文件缺失＝交给播种写新模板；写盘失败下次启动再试。 */
 	private async removeIdentityBoostWordRequirement(): Promise<void> {
 		try {
 			const adapter = this.app.vault.adapter;
-			const name = `${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[PHASE_WRITING]}`;
+			const name = `${SKILL_IDENTITY_FOLDER}/${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[PHASE_WRITING]}`;
 			const p = this.skillPath(name);
 			if (!(await adapter.exists(p))) return;
 			const cur = await adapter.read(p);
@@ -3068,7 +3111,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			if (next === cur) return;
 			await adapter.write(p, next);
 		} catch (e) {
-			console.warn(`[ArticleWriter] 清理 SKILLS/${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[PHASE_WRITING]}.md（字数要求移除）失败`, e);
+			console.warn(`[ArticleWriter] 清理 SKILLS/${SKILL_IDENTITY_FOLDER}/${IDENTITY_BOOST_SKILL_PREFIX}${WRITING_PHASE_LABELS[PHASE_WRITING]}.md（字数要求移除）失败`, e);
 		}
 	}
 
@@ -3177,7 +3220,7 @@ async cmdRenameChapterFile(): Promise<void> {
 	}
 
 	/** 旧版「身份加强」→ 内置技能文件迁移（v0.3.4+，Skill 化收口）：data.json 各阶段 writing_phases[i].identity_boost（旧机制的用户定制文本）
-	 *  转写为 SKILLS/身份加强·<阶段名>.md（剥掉旧【身份加强】标记、补 `# 技能名` 标题），迁移成功后从 data.json 删除该字段（对齐 system_guide 播种后清内嵌段先例）。
+	 *  转写为 SKILLS/身份/身份加强·<阶段名>.md（v0.4.14+ 正位＝身份/ 子目录；剥掉旧【身份加强】标记、补 `# 技能名` 标题），迁移成功后从 data.json 删除该字段（对齐 system_guide 播种后清内嵌段先例）。
 	 *  必须在 ensureSkillsFiles 之前跑：写好的文件被播种的 exists 检查跳过，用户旧定制不会被内置默认顶掉；同名文件已存在＝以文件为准、丢弃旧设置值。
 	 *  未选工作目录时不动盘（SKILLS/ 本身也未播种），等 pickWorkDir 后再迁；写盘失败保留字段、下次启动重试。 */
 	private async migrateIdentityBoostSkills(): Promise<void> {
@@ -3191,7 +3234,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				const raw = phases[i].identity_boost?.trim();
 				const label = WRITING_PHASE_LABELS[i];
 				if (!raw || !label) continue;
-				const name = `${IDENTITY_BOOST_SKILL_PREFIX}${label}`;
+				const name = `${SKILL_IDENTITY_FOLDER}/${IDENTITY_BOOST_SKILL_PREFIX}${label}`;
 				const p = this.skillPath(name);
 				if (await adapter.exists(p)) continue; // 文件为准
 				await adapter.write(p, `# ${name}\n\n${raw.replace(/^【身份加强】\s*/, "")}\n`);
@@ -3246,17 +3289,172 @@ async cmdRenameChapterFile(): Promise<void> {
 			const adapter = this.app.vault.adapter;
 			const legacyMd = `${this.app.vault.configDir}/plugins/${this.manifest.id}/BANNED_WORDS.md`;
 			if (await adapter.exists(legacyMd)) await adapter.remove(legacyMd); // 插件数据目录不被元数据索引收录，无回收站语义，直接删（对齐 purgeWritingGuideArtifacts）
-			const ap = this.skillPath("禁用词回避");
-			if (await adapter.exists(ap)) {
-				const t = await adapter.read(ap);
-				if (t.trim() === LEGACY_SKILL_BANNED_AVOID.trim()) await adapter.remove(ap); // 用户同名定制不碰
-			}
+			await this.backupSkillFileIfUnchanged("禁用词回避", LEGACY_SKILL_BANNED_AVOID); // v0.4.14+：改删为移入 SKILLS/_bak/（用户同名定制不碰）
 		} catch (e) {
 			console.warn("[ArticleWriter] 清理禁用词 Skill 化残留失败", e);
 		}
 	}
 
-	/** 技能块共用装配（系统级 SKILLS/ 与书籍级 案头资料/Skill/ 同口径）：name+文件路径 → 读原文 → 剥 HTML 注释与起始标题行 → 【技能 · name】拼接；读失败/读空跳过，全空返回空串 */
+	/** v0.4.14+ 技能文件备份出口（收口清理一律不删除）：SKILLS/<rel>.md → SKILLS/_bak/<rel>.md，父目录自动补建；
+	 *  TFile 走 vault.rename（保内部链接），未索引/失败回落 adapter 读写删；目标已存在时先清目标（同名重跑幂等）；失败静默、下次启动再试 */
+	private async backupSkillFile(rel: string): Promise<boolean> {
+		return this.moveSkillFile(rel, `${SKILL_BAK_FOLDER}/${rel}`);
+	}
+
+	/** 技能文件移动共用出口：SKILLS/<rel>.md → SKILLS/<targetRel>.md（_bak 备份与定制归位共用）；ensureFolders 补父目录、目标已存在先清、TFile rename 保链接、失败 console.warn 下次启动再试 */
+	private async moveSkillFile(rel: string, targetRel: string): Promise<boolean> {
+		try {
+			const src = this.skillPath(rel);
+			const adapter = this.app.vault.adapter;
+			if (!(await adapter.exists(src))) return false;
+			const dst = this.skillPath(targetRel);
+			const slash = dst.lastIndexOf("/");
+			if (slash > 0) await this.ensureFolders(dst.slice(0, slash));
+			if (await adapter.exists(dst)) await adapter.remove(dst);
+			const tf = this.app.vault.getAbstractFileByPath(src);
+			if (tf instanceof TFile) await this.app.vault.rename(tf, dst);
+			else {
+				const t = await adapter.read(src);
+				await adapter.write(dst, t);
+				await adapter.remove(src);
+			}
+			return true;
+		} catch (e) {
+			console.warn(`[ArticleWriter] 移动技能文件「${rel}」→「${targetRel}」失败`, e);
+			return false;
+		}
+	}
+
+	/** 读 SKILLS/<rel>.md 原文；缺失/读失败返回空串 */
+	private async readSkillText(rel: string): Promise<string> {
+		try {
+			const adapter = this.app.vault.adapter;
+			const p = this.skillPath(rel);
+			return (await adapter.exists(p)) ? await adapter.read(p) : "";
+		} catch {
+			return "";
+		}
+	}
+
+	/** SKILLS/<rel>.md 是否逐字（trim 后）＝给定旧内置文本（＝未被用户定制）；文件缺失读不到按 false */
+	private async skillFileMatches(rel: string, text: string): Promise<boolean> {
+		const t = await this.readSkillText(rel);
+		return !!t.trim() && t.trim() === text.trim();
+	}
+
+	/** 未被用户定制的退役技能：逐字＝旧内置默认则移入 _bak，定制保留 */
+	private async backupSkillFileIfUnchanged(rel: string, legacyText: string): Promise<void> {
+		if (await this.skillFileMatches(rel, legacyText)) await this.backupSkillFile(rel);
+	}
+
+	/** v0.4.14+ 系统技能去重收口（重复/无效文件全部移入 `SKILLS/_bak/`、不删除）。**不在启动时自动跑**——由命令「整理系统技能文件」触发（`cmdSkillCleanup`），
+	 *  同时配套改写清单 key（`migrateSkillFolderRefKeys`）。返回动作描述列表（供弹窗汇报）。
+	 *  ①「作者身份」——纯 opt-in 从未默认注入、用户判定无效，已停播（LEGACY_SKILL_AUTHOR_IDENTITY），未定制文件移 bak、清单条目移除；
+	 *  ②平铺题材技能（玄幻仙侠写法 等 4 个）——与 `题材/<题材名>` 目录条目同源重复，停播（DEFAULT_SKILLS 仍留正文作题材/ 播种与迁移来路）、未定制文件移 bak；
+	 *  ③误播的 `题材/<平铺题材名>` 旧名副本（如 题材/玄幻仙侠写法.md，内容＝对应内置）——任何代码路径与清单都不加载，移 bak；
+	 *  ④身份加强系列（正位＝`身份/身份加强·X`，默认清单不再注入＝纯用户配置）与 ⑤时间线模板（正位＝`系统提示词/时间线模板`＝代码自动加载区）——旧平铺文件按 `relocateSkillFile` 归位/退 bak；
+	 *  ⑥Obsidian 自动复制产生的「X 1.md」类副本（同目录存在 X.md）——从不被加载，移 bak。 */
+	private async retireDuplicateSkillFiles(): Promise<string[]> {
+		const acts: string[] = [];
+		try {
+			if (await this.skillFileMatches("作者身份", LEGACY_SKILL_AUTHOR_IDENTITY)) { await this.backupSkillFile("作者身份"); acts.push("作者身份.md → _bak/（技能已退役）"); }
+			for (const flatName of Object.values(GENRE_FLAT_SKILL_SOURCES)) {
+				const builtin = DEFAULT_SKILLS[flatName] ?? "";
+				if (!builtin) continue;
+				if (await this.skillFileMatches(flatName, builtin)) { await this.backupSkillFile(flatName); acts.push(`${flatName}.md → _bak/（与 题材/ 目录重复）`); }
+				const staleRel = `${GENRE_SKILL_FOLDER}/${flatName}`;
+				if (await this.skillFileMatches(staleRel, builtin)) { await this.backupSkillFile(staleRel); acts.push(`${staleRel}.md → _bak/（旧名误播副本）`); }
+			}
+			for (const label of WRITING_PHASE_LABELS) {
+				const idn = `${IDENTITY_BOOST_SKILL_PREFIX}${label}`;
+				const folderRel = `${SKILL_IDENTITY_FOLDER}/${idn}`;
+				const act = await this.relocateSkillFile(idn, folderRel, DEFAULT_SKILLS[folderRel] ?? "");
+				if (act) acts.push(act);
+			}
+			// 时间线模板迁 `系统提示词/`＝代码自动加载区（「生成时间线」恒注入、不进「添加技能…」选择器）
+			const tl = await this.relocateSkillFile(TIMELINE_TEMPLATE_SKILL_LABEL, TIMELINE_TEMPLATE_SKILL_NAME, DEFAULT_SKILLS[TIMELINE_TEMPLATE_SKILL_NAME] ?? "");
+			if (tl) acts.push(tl);
+			await this.backupCopySuffixFiles(this.skillsDir(), acts);
+		} catch (e) {
+			console.warn("[ArticleWriter] 系统技能去重收口失败", e);
+		}
+		return acts;
+	}
+
+	/** v0.4.14+ 技能迁目录收口共用判定（身份加强系列、时间线模板都用它）：旧位置 `legacyRel` → 正位 `folderRel`（正位缺文件＝整体挪走、定制内容跟随；
+	 *  两处都有＝逐字相同或旧位置是未定制内置残留 → 旧位置退 `_bak`；正位还是刚播种内置而旧位置是定制 → 定制覆盖归位；两处各自定制 → 以正位为准、旧位置退 `_bak` 可找回）。
+	 *  返回动作描述（无需动作＝null） */
+	private async relocateSkillFile(legacyRel: string, folderRel: string, builtin: string): Promise<string | null> {
+		const src = (await this.readSkillText(legacyRel)).trim();
+		if (!src) return null; // 旧位置不存在＝已归位
+		const dst = (await this.readSkillText(folderRel)).trim();
+		if (!dst) { await this.moveSkillFile(legacyRel, folderRel); return `${legacyRel}.md → ${folderRel}.md（归位）`; }
+		const b = builtin.trim();
+		if (src === dst || src === b) { await this.backupSkillFile(legacyRel); return `${legacyRel}.md → _bak/（与 ${folderRel}.md 重复）`; }
+		if (dst === b) { await this.moveSkillFile(legacyRel, folderRel); return `${legacyRel}.md → ${folderRel}.md（定制内容归位，内置版退 _bak/）`; }
+		await this.backupSkillFile(legacyRel);
+		return `${legacyRel}.md → _bak/（两处各自定制，以 ${folderRel}.md 为准）`;
+	}
+
+	/** 命令「整理系统技能文件（去重收口）」（v0.4.14+）：**用户主动触发**（启动不再自动跑）——
+	 *  ①`retireDuplicateSkillFiles()`：重复/无效技能文件移入 `SKILLS/_bak/`、身份加强归位 `身份/`、时间线模板归位 `系统提示词/`（与内置默认逐字不同＝你定制过的文件不动）；
+	 *  ②`migrateSkillFolderRefKeys()`：五阶段引用清单＋对话清单里的对应 key 同步改写（`skill:作者身份` 条目移除）、改动落盘；
+	 *  结果用面板弹窗逐条列出（无动作＝Notice 说明） */
+	async cmdSkillCleanup(): Promise<void> {
+		if (!(await this.ensureWorkDir())) return;
+		const ok = await this.confirmBox(
+			"整理系统技能文件？",
+			"重复/无效的技能文件移入 `SKILLS/_bak/`（不删除，可随时放回）：已退役的「作者身份」、与 题材/ 目录重复的平铺题材技能、Obsidian 自动复制的「某某 1.md」副本等；\n" +
+			"「身份加强·〈阶段名〉」归位到 `SKILLS/身份/`、「时间线模板」归位到 `SKILLS/系统提示词/`，并把各阶段引用清单里的对应条目改写到新位置（`skill:作者身份` 条目移除）。\n" +
+			"内容与你改过的版本不一致时不会被移动。",
+			"开始整理"
+		);
+		if (!ok) return;
+		const acts = await this.retireDuplicateSkillFiles();
+		const keysChanged = this.migrateSkillFolderRefKeys();
+		if (keysChanged) await this.saveData(this.settings);
+		if (!acts.length && !keysChanged) {
+			new Notice("没有需要整理的系统技能文件（SKILLS/ 下无重复/无效项，清单 key 也已是新位置）", 6000);
+			return;
+		}
+		const lines: string[] = [];
+		if (acts.length) {
+			lines.push(`移动 ${String(acts.length)} 个文件：`);
+			lines.push(...acts.map((a) => `· ${a}`));
+		} else lines.push("没有文件需要移动。");
+		lines.push("");
+		lines.push(keysChanged ? "引用清单 key 已同步改写到新位置（含移除 skill:作者身份）。" : "引用清单无需改写（已指向新位置）。");
+		lines.push("_bak/ 与 系统提示词/ 不会出现在「添加技能…」选择里；_bak/ 内容可随时放回。");
+		new TextPanelModal(this.app, "整理系统技能文件（去重收口）", lines).open();
+	}
+
+	/** ⑥ 递归找「X 1.md / X 2.md」类 Obsidian 复制副本（同目录存在 X.md 才移），跳过 _bak 自身；动作追加进 acts */	private async backupCopySuffixFiles(dir: string, acts: string[]): Promise<void> {
+		try {
+			const list = await this.app.vault.adapter.list(dir);
+			const root = this.skillsDir();
+			const relPrefix = dir === root ? "" : `${dir.slice(root.length + 1)}/`;
+			const names = new Set(list.files.map((f) => f.slice(dir.length + 1)));
+			for (const name of names) {
+				if (name.startsWith(`${SKILL_BAK_FOLDER}/`)) continue;
+				const m = /^(.+) \d+\.md$/.exec(name);
+				if (m && names.has(`${m[1]}.md`) && !m[1].startsWith(`${SKILL_BAK_FOLDER}/`)) {
+					if (await this.backupSkillFile(`${relPrefix}${name}`)) acts.push(`${relPrefix}${name} → _bak/（Obsidian 复制副本）`);
+				}
+			}
+			for (const sub of list.folders) {
+				const relName = sub.slice(dir.length + 1);
+				if (relName === SKILL_BAK_FOLDER) continue;
+				await this.backupCopySuffixFiles(sub, acts);
+			}
+		} catch { /* 目录不存在/读失败：跳过 */ }
+	}
+
+	/** 提示词块名＝技能路径的基名（v0.4.14+）：`题材/玄幻仙侠`→【技能 · 玄幻仙侠】、`系统提示词/时间线模板`→【技能 · 时间线模板】——子目录（题材/身份/系统提示词…）只用于定位文件，块头不带目录，保证提示词措辞与历史一致 */
+	private skillBlockName(name: string): string {
+		return name.split("/").pop() ?? name;
+	}
+
+	/** 技能块共用装配（系统级 SKILLS/ 与书籍级 案头资料/Skill/ 同口径）：name+文件路径 → 读原文 → 剥 HTML 注释与起始标题行 → 【技能 · 基名】拼接；读失败/读空跳过，全空返回空串 */
 	private async loadSkillsBlockFrom(entries: Array<{ name: string; file: string; header?: string }>): Promise<string> {
 		const parts: string[] = [];
 		for (const { name, file, header } of entries) {
@@ -3267,7 +3465,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			if (!t || !t.trim()) continue;
 			const body = stripHeading(stripComments(t)).trim(); // 注释先剥，再剥标题行（注释行在前会挡住标题剥离）；两者都不进提示词
 			if (!body) continue;
-			parts.push(`${header ?? `【技能 · ${name}】`}\n${body}`);
+			parts.push(`${header ?? `【技能 · ${this.skillBlockName(name)}】`}\n${body}`);
 		}
 		return parts.join("\n\n");
 	}
@@ -3314,7 +3512,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		}
 	}
 
-	/** 递归列出 SKILLS/ 下全部技能（含子目录，返回相对路径基名如 `题材/玄幻仙侠`）：设置页「添加技能…」按文件夹层次展示与选择 */
+	/** 递归列出 SKILLS/ 下全部技能（含子目录，返回相对路径基名如 `题材/玄幻仙侠`）：设置页「添加技能…」按文件夹层次展示与选择。`_bak/` 收口备份区一律不列出 */
 	async listAllSkillNames(): Promise<string[]> {
 		const root = this.skillsDir();
 		const out: string[] = [];
@@ -3332,7 +3530,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			}
 			for (const sub of listed.folders ?? []) {
 				const name = sub.split("/").pop() ?? "";
-				if (!name || name.startsWith(".")) continue;
+				if (!name || name.startsWith(".") || `${prefix}${name}` === SKILL_BAK_FOLDER) continue;
 				await walk(sub, `${prefix}${name}/`);
 			}
 		};
@@ -3675,7 +3873,7 @@ async cmdRenameChapterFile(): Promise<void> {
 	private async disableNoStoryGuide(): Promise<void> {
 		this.settings.noStoryGuideOff = true;
 		await this.saveSettings();
-		new Notice("已关闭「无小说时弹出建书引导」：可在 设置 → ArticleWriter → 「无小说时弹出建书引导」重新开启", 8000);
+		new Notice(`已关闭「无小说时弹出建书引导」：可在 设置 → ${PLUGIN_LABEL} → 「无小说时弹出建书引导」重新开启`, 8000);
 	}
 
 	/** 《使用说明.md》路径：work_dir 根（vault 根=顶层文件） */
@@ -3722,7 +3920,7 @@ async cmdRenameChapterFile(): Promise<void> {
 	private async convertMarkdownToScreenplay(file: TFile, label = file.basename): Promise<void> {
 		const setup = this.getPhaseLlmSetup(PHASE_WRITING);
 		if (!setup) {
-			new Notice("未找到 LLM 配置\n请先在 Obsidian 设置里配置 ArticleWriter 的模型。", 8000);
+			new Notice(`未找到 LLM 配置\n请先在 Obsidian 设置里配置 ${PLUGIN_LABEL} 的模型。`, 8000);
 			return;
 		}
 		const sourceText = await this.app.vault.read(file);
@@ -3793,8 +3991,16 @@ async cmdRenameChapterFile(): Promise<void> {
 		await this.convertMarkdownToScreenplay(file);
 	}
 
-	/** 以写字台里选中的章节正文为源，输出同目录“章节名+剧本.md” */
-	async cmdChapterToScreenplay(storyName: string, key: string): Promise<void> {
+	/** 章节转剧本：以目标章节正文为源，输出同目录"章节名+剧本.md"。v0.4.14+ 写字台右键入口已移除＝「命令行」入口（storyArg/keyArg 省略则走书/章选择器，留空＝当前章） */
+	async cmdChapterToScreenplay(storyArg?: string, keyArg?: string): Promise<void> {
+		if (!(await this.ensureWorkDir())) return;
+		const storyName = storyArg ?? (await this.requireStory());
+		if (!storyName) return;
+		let key = keyArg ?? null;
+		if (!key) {
+			key = await this.targetChapterKey(storyName, "转成剧本"); // 与「检测敏感词」同款：留空＝当前章、裸号跨卷逐个确认
+			if (key == null) return;
+		}
 		const file = await this.manager.chapterBodyFile(storyName, key);
 		if (!(file instanceof TFile)) {
 			new Notice("该章节未找到正文文件，无法转换成剧本。", 8000);
@@ -3822,7 +4028,7 @@ async cmdRenameChapterFile(): Promise<void> {
 	/** v0.4.6+ 修 C8：阶段模型完全缺失（无任何启用配置）时的统一提示——旧版多数命令 `if (!setup) return;` 静默退出，
 	 *  用户按命令毫无反馈。写作类命令入口一律调用本提示；纯辅助/导出路径（摘要回调、导出提示词、批处理 helper）维持静默。 */
 	private notifyNoLlm(): void {
-		new Notice("未找到 LLM 配置\n请先在 Obsidian 设置 → ArticleWriter 的「LLM 模型配置」区填写（启用至少一组配置）", 8000);
+		new Notice(`未找到 LLM 配置\n请先在 Obsidian 设置 → ${PLUGIN_LABEL} 的「LLM 模型配置」区填写（启用至少一组配置）`, 8000);
 	}
 
 	/** 引用文档配置框（v0.2.25+）：读取阶段 idx 生效的引用文档清单（保存值 ?? 默认清单），按数组顺序原样返回——数组顺序即提示词装配顺序（排在前面的先注入）。
@@ -3845,7 +4051,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			if (k.startsWith("skill:")) {
 				if (!opts?.skipSkills) {
 					const name = k.slice(6);
-					specs.push({ file: this.skillPath(name), header: `【技能 · ${name}】`, stripHeading: true }); // 读经 promptReader skills 分支；重复条目由装配器 file 路径去重兜底
+					specs.push({ file: this.skillPath(name), header: `【技能 · ${this.skillBlockName(name)}】`, stripHeading: true }); // 读经 promptReader skills 分支；重复条目由装配器 file 路径去重兜底；块头用基名（子目录只定位文件）
 				}
 				continue;
 			}
@@ -3909,7 +4115,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		try {
 			const setup = this.getPhaseLlmSetup(PHASE_WRITING);
 			if (!setup) {
-				new Notice("未找到 LLM 配置\n请在 Obsidian 设置 → ArticleWriter 的「LLM 模型配置」区填写", 8000);
+				new Notice(`未找到 LLM 配置\n请在 Obsidian 设置 → ${PLUGIN_LABEL} 的「LLM 模型配置」区填写`, 8000);
 				return;
 			}
 			await this.runLlmTest(setup.cfg);
@@ -4346,7 +4552,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		this.schedulePanelRefresh(300);
 	}
 
-	/** 删除人物的唯一实现（v0.4.9+ 代码重用：命令面板「管理人员」与人物关系面板右键菜单共用）＝确认框 → `deleteCharacter` → Notice */
+	/** 删除人物的唯一实现（v0.4.9+ 代码重用：「命令行」的「管理人员」与人物关系面板右键菜单共用）＝确认框 → `deleteCharacter` → Notice */
 	private async deleteCharacterByName(story: string, name: string): Promise<void> {
 		const ok = await this.confirmBox("删除人物？", `将删除「${name}」并清理各场景中的引用。如需保留请改用「改名」。`, "删除");
 		if (!ok) return;
@@ -4538,7 +4744,7 @@ async cmdRenameChapterFile(): Promise<void> {
 	}
 
 	/** 防抖刷新所有已打开面板（写字台 + 人物关系 + 时间线）：同一批文件变更合并成一次重渲染 */
-	private schedulePanelRefresh(delayMs = 800): void {
+	schedulePanelRefresh(delayMs = 800): void { // v0.4.14+：改公开＝设置页改「写字台右键挂 AI 命令」开关后也要刷一次面板（菜单项按快照里的开关决定挂不挂）
 		this.scheduleStatusPanelRefresh(delayMs);
 		this.scheduleRelationshipPanelRefresh(delayMs);
 		this.scheduleTimelinePanelRefresh(delayMs);
@@ -4589,6 +4795,10 @@ async cmdRenameChapterFile(): Promise<void> {
 		const now = Date.now();
 		this.anchorTypeSession(now, story); // 本次未开始时以这次键入为「本次开始」（懒锚定，见 endTypeSession）
 		this.typeLastEditAt = now;
+		if (!this.typeActiveFlag) {
+			this.typeActiveFlag = true; // 状态跃变才找面板＝每次键入只是读一个布尔；反向（码字→摸鱼）由写字台 10 秒刷新兜
+			this.notifyTypingActivity();
+		}
 		const seg = this.typeSeg;
 		if (seg && (seg.start !== segmentStartOf(now, seg.segMs) || seg.story !== story || seg.segMs !== curSegMs)) {
 			const prevEnd = Math.min(now, seg.start + seg.segMs); // 旧段按「开窗时的段长」结算（改段长不影响已在累积的段）
@@ -4659,6 +4869,13 @@ async cmdRenameChapterFile(): Promise<void> {
 		}
 	}
 
+	/** v0.4.14+ 敲字瞬间把「本次码字」行尾标签翻成「码字」（只改那一处文字、不重读《码字记录.md》） */
+	private notifyTypingActivity(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(StatusView.VIEW_TYPE)) {
+			if (leaf.view instanceof StatusView) leaf.view.markTypingActivity(true);
+		}
+	}
+
 	/**
 	 * 结束「本次写作」：写字台打开/重开（StatusView.onOpen）、切书、或停笔超过一个段长（tickTypingStats）都会调用。
 	 * 动作＝把进行中的段先结算进它自己的《码字记录.md》（本次结束前敲的字不留缓冲、也不带进下一次本次）＋清累加＋开始时刻归零。
@@ -4677,6 +4894,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		this.typeSessionChars = 0;
 		this.typeSessionActiveMs = 0;
 		this.typeLastEditAt = 0;
+		this.typeActiveFlag = false; // v0.4.14+ 本次结束＝状态回到「摸鱼」（下一次键入再翻成「码字」）
 		this.typeLastSeg = null;
 		this.notifyTypingPanel();
 	}
@@ -4703,20 +4921,42 @@ async cmdRenameChapterFile(): Promise<void> {
 		const liveSession = rawSeg && started ? liveSegStats(rawSeg, now, rawSeg.segMs, this.typeSessionStartAt) : { chars: 0, pauseMs: 0, activeMs: 0 }; // 本次口径（锚点之后的部分）
 		const path = this.manager.bookTypeStatsPath(story);
 		let hist = { segments: 0, chars: 0, pauseMs: 0, activeMs: 0 };
+		let daily: StatusTyping["daily"] = {};
 		try {
-			if (await this.app.vault.adapter.exists(path)) hist = summarizeStatsFile(await this.app.vault.adapter.read(path));
+			if (await this.app.vault.adapter.exists(path)) {
+				const fileText = await this.app.vault.adapter.read(path);
+				hist = summarizeStatsFile(fileText);
+				daily = summarizeStatsByDay(fileText); // v0.4.14+ 码字日历按天聚合（同一份读盘，不多一次 IO）
+			}
 		} catch (e) {
 			console.debug("码字统计读取《码字记录.md》失败：", e);
+		}
+		const todayKey = fmtDate(now);
+		if (live.chars > 0 || live.activeMs > 0 || live.pauseMs > 0) {
+			// 当前未落盘段并入今天：日历当天格实时可见（段跨零点时按段起点归日，与落盘后写进表里的日期一致）
+			const k = rawSeg ? dayKeyOf(rawSeg.start) : todayKey;
+			const d = daily[k] ?? { chars: 0, activeMs: 0, pauseMs: 0, segments: 0 };
+			daily[k] = {
+				chars: d.chars + live.chars,
+				activeMs: d.activeMs + live.activeMs,
+				pauseMs: d.pauseMs + live.pauseMs, // 摸鱼＝该段停顿合计（与写字台「摸鱼时长」同口径）
+				segments: d.segments + (rawSeg ? 1 : 0),
+				live: true,
+			};
 		}
 		const chars = started ? this.typeSessionChars + liveSession.chars : 0;
 		const active = started ? this.typeSessionActiveMs + liveSession.activeMs : 0;
 		const wall = started ? now - this.typeSessionStartAt : 0;
+		// 「此刻在不在敲字」＝`typeLastEditAt`（本次内最后一次有效键入，`endTypeSession` 归零）距今 ≤ PAUSE_MS；本次未开始＝假（＝摸鱼）
+		const typingNow = started && this.typeLastEditAt > 0 && now - this.typeLastEditAt <= PAUSE_MS;
+		this.typeActiveFlag = typingNow; // 与敲字事件共用的跃变基准（摸鱼→码字 靠事件即时翻，这里负责码字→摸鱼）
 		return {
 			started,
 			sessionStartAt: this.typeSessionStartAt,
 			sessionChars: chars,
 			sessionActiveMs: active,
 			wallMs: wall,
+			typingNow, // v0.4.14+ 「本次码字」行尾的状态标签（码字／摸鱼）
 			sessionIdleMs: idleMs(wall, active), // v0.4.14+ 摸鱼时长＝总时长里非码字的部分（含正在进行的停笔；停笔超一个段长＝结束本次，挂机不进本项）
 			avgSpeed: chars > 0 && active > 0 ? Math.round((chars * 3_600_000) / active) : null,
 			lastSeg: this.typeLastSeg,
@@ -4724,6 +4964,8 @@ async cmdRenameChapterFile(): Promise<void> {
 			totalChars: hist.chars + live.chars, // 与上一行同口径：累计字数也含当前段，否则恒落后一个段长、每次落盘跳一格
 			segmentMin: this.effectiveTypeSegmentMin(),
 			recordPath: path,
+			daily, // v0.4.14+ 码字日历数据（按天聚合＋未落盘当前段）
+			todayKey,
 		};
 	}
 
@@ -4821,7 +5063,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			const skFolders = skillsDir.children.filter((c): c is TFolder => c instanceof TFolder).map((f) => ({ path: f.path, name: f.name, files: this.statusFolderFiles(f) })).sort((a, b) => a.name.localeCompare(b.name, "zh"));
 			if (skFiles.length || skFolders.length) skills = { files: skFiles, folders: skFolders };
 		}
-		return { workDir: root, stories, details, skills };
+		return { workDir: root, stories, details, skills, aiContextMenu: this.settings.deskAiMenu === true }; // v0.4.14+：设置项「写字台右键挂 AI 命令」随快照下发＝面板菜单按它决定挂不挂 AI 入口
 	}
 
 	// ---------- 人物关系面板（RelationshipView，v0.1.9+） ----------
@@ -5455,10 +5697,10 @@ async cmdRenameChapterFile(): Promise<void> {
 				await this.cmdEditStoryMeta(a.story);
 				return;
 			}
-			case "open-panel": { // v0.4.14+ 写字台「面板快捷行」：与命令面板/命令行同一打开实现（常驻停靠逻辑在 open*Panel 内部；四面板 ribbon 图标已移除＝快捷行是主入口）
+			case "open-panel": { // v0.4.14+ 写字台「面板快捷行」＝时间线／人物关系／场景（＋ deskAiMenu 开启时的「AI对话」）：与「命令行」同一打开实现（常驻停靠逻辑在 open*Panel 内部；四面板 ribbon 图标已移除）
 				if (a.panel === "timeline") void this.openTimelinePanel();
 				else if (a.panel === "relationship") void this.openRelationshipPanel();
-				else if (a.panel === "llm") void this.openLlmPanel();
+				else if (a.panel === "llm") void this.openLlmPanel(); // 快捷行第四按钮＝设置项 deskAiMenu 开启才渲染（与右键 AI 入口同一开关）
 				else void this.openScenePanel();
 				return;
 			}
@@ -5645,8 +5887,11 @@ async cmdRenameChapterFile(): Promise<void> {
 				}
 				return;
 			}
+			// v0.4.14+：AI 类右键动作（vol-outline-generate / book-outline-generate / write-consecutive / book-outline-to-volumes /
+			// chapter-to-screenplay / llm-write|llm-continue|llm-polish）只在设置项 deskAiMenu 开启时才会被菜单发出（status_view 按快照 aiContextMenu 决定挂不挂）；
+			// 关闭时这些分支不会被触发，AI 命令统一走「命令行」
 			case "vol-outline-generate": {
-				// v0.2.x+「书稿」小节标题行右键：书级语义——无卷→按书级《大纲.md》声明自动建卷并逐卷生成；有卷→当前卷/选择器（与命令面板同语义）
+				// 「书稿」小节标题行右键：书级语义——无卷→按书级《大纲.md》声明自动建卷并逐卷生成；有卷→当前卷/选择器（与命令面板同语义）
 				if ((this.settings.lastStory || "").trim() !== a.story) await this.applyStorySwitch(a.story);
 				if (!(await this.ensureVolumeLayout(a.story))) return; // 平面残留先归位：该命令按卷操作
 				const st = await this.manager.loadState(a.story);
@@ -5655,7 +5900,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				return;
 			}
 			case "book-outline-generate": {
-				// v0.2.x+「书稿」标题行右键：生成书级《大纲.md》——平铺/有卷两模式通用（平铺=逐章规划、有卷=卷声明），无需卷检查
+				// 「书稿」标题行右键：生成书级《大纲.md》——平铺/有卷两模式通用（平铺=逐章规划、有卷=卷声明），无需卷检查
 				if ((this.settings.lastStory || "").trim() !== a.story) await this.applyStorySwitch(a.story);
 				if (!(await this.ensureVolumeLayout(a.story))) return; // 平面残留先归位
 				await this.cmdGenerateBookOutline();
@@ -5680,7 +5925,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				return;
 			}
 			case "write-consecutive": {
-				// v0.2.x+ 右键「连续编写」：带 id=卷节点——限该卷内连续编写；不带 id=「书稿」标题行——全书语义（与命令面板同义）
+				// 右键「连续编写」（仅 deskAiMenu 开启时可见）：带 id=卷节点——限该卷内连续编写；不带 id=「书稿」标题行——全书语义（与命令面板同义）
 				if ((this.settings.lastStory || "").trim() !== a.story) await this.applyStorySwitch(a.story);
 				if (!(await this.ensureVolumeLayout(a.story))) return; // 平面残留先归位
 				if (a.id) {
@@ -5695,7 +5940,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				return;
 			}
 			case "book-outline-to-volumes": {
-				// 「书籍列表」标题行右键：按书级《大纲.md》生成其声明的全部卷（写字台只渲染激活书小节，切书为防御性兜底）
+				// 「书籍列表」标题行右键（仅 deskAiMenu 开启时可见）：按书级《大纲.md》生成其声明的全部卷（写字台只渲染激活书小节，切书为防御性兜底）
 				if ((this.settings.lastStory || "").trim() !== a.story) await this.applyStorySwitch(a.story);
 				if (!(await this.ensureVolumeLayout(a.story))) return; // 平面残留先归位：本命令按卷操作
 				const st = await this.manager.loadState(a.story);
@@ -5738,7 +5983,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				return;
 			}
 			case "chapter-to-screenplay": {
-				await this.cmdChapterToScreenplay(a.story, a.key);
+				await this.cmdChapterToScreenplay(a.story, a.key); // 章节行右键（仅 deskAiMenu 开启时可见）：锁定被点章、不弹章选择
 				return;
 			}
 			case "sensitive-check": {
@@ -5886,13 +6131,13 @@ async cmdRenameChapterFile(): Promise<void> {
 			case "llm-write":
 			case "llm-continue":
 			case "llm-polish": {
-				await this.statusRunWriting(a.kind, a.story, a.key); // 章节行右键的 LLM 写作入口
+				await this.statusRunWriting(a.kind, a.story, a.key); // 章节行右键的 LLM 写作入口（仅 deskAiMenu 开启时可见）
 				return;
 			}
 		}
 	}
 
-	/** 状态面板章节行右键调用 LLM 写作命令：先把目标书/章设为当前（与点章节名激活同语义），再复用对应命令的既有交互流程（创作要点输入、流式预览确认等全部保留） */
+	/** 写字台章节行右键调用 LLM 写作命令（deskAiMenu 开启才有的入口）：先把目标书/章设为当前（与点行首 Radio 激活同语义），再复用对应命令的既有交互流程（创作要点输入、流式预览确认等全部保留） */
 	private async statusRunWriting(kind: "llm-write" | "llm-continue" | "llm-polish", story: string, key: string): Promise<void> {
 		if (!(await this.ensureWorkDir())) return;
 		if ((this.settings.lastStory || "").trim() !== story) {
@@ -6241,7 +6486,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		const verb: Record<string, string> = { review_chapter: "审阅报告", continue_writing: "续写正文", rewrite_chapter: "重写正文", write_chapter: "章节正文", polish_chapter: "润色结果", deai_chapter: "去AI味结果" };
 		const what = verb[name] ?? name;
 		if (!out) return `${what}（${label}）已结束但没有产出（可能取消、被停止或前置校验未过，详见提示/生成面板）。`;
-		return `已执行「${what}」· ${label}。完整结果已在「生成过程」面板展示，是否保存由用户决定。产出内容如下：\n${this.clipToolResult(out)}`;
+		return `已执行「${what}」· ${label}。完整结果已在「生成过程」面板展示，是否保存由用户决定。产出内容如下：\n${this.clipToolResult(out)}`; // 「结果已在」＝cli_palette.CLI_TOOL_OK_MARKS 的成功标记（改措辞须同步，否则命令行会多弹全文面板）
 	}
 
 	/** 卷名→卷 id（工具参数用；未匹配返回 undefined＝按命令默认交互选择） */
@@ -6315,7 +6560,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		};
 		const what = verb[name] ?? name;
 		if (!out) return `${what}：已结束但没有流式产出（可能用户在弹窗中取消、被停止，或命令直接写盘完成——请查看《案头资料》文档与通知确认结果）。`;
-		return `已执行「${what}」（当前小说：${story}）。结果已在「生成过程」面板展示/写入流程已走完，是否保存由用户决定。产出内容如下：\n${this.clipToolResult(out)}`;
+		return `已执行「${what}」（当前小说：${story}）。结果已在「生成过程」面板展示/写入流程已走完，是否保存由用户决定。产出内容如下：\n${this.clipToolResult(out)}`; // 「结果已在」＝成功标记，见 CLI_TOOL_OK_MARKS 口径
 	}
 
 	private async chatToolReadChapterOutline(story: string, args: Record<string, unknown>): Promise<string> {
@@ -6855,7 +7100,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		const leaks = findChapterRefLeaks(content || "");
 		if (!leaks.length) return;
 		const shown = leaks.slice(0, 5).map((l) => `第${String(l.line)}行「${l.snippet}」`).join("、");
-		new Notice(`⚠ 正文检测到 ${String(leaks.length)} 处「第N章」类章节编号引用（章节编号只允许出现在标题行）：${shown}${leaks.length > 5 ? "…" : ""}，建议人工检查`, 10000);
+		new Notice(`⚠ 正文检测到 ${String(leaks.length)} 处「第N章」类章节编号引用（标题行由插件生成，正文不该出现章节编号）：${shown}${leaks.length > 5 ? "…" : ""}，建议人工检查`, 10000);
 	}
 
 	// ---------- v0.4.3+ 灵感工具包（书级《案头资料/灵感/灵感.md》：全书灵感攒一处，快速打开/定位/改名/删除/新增灵感块）----------
@@ -8044,7 +8289,9 @@ async cmdRenameChapterFile(): Promise<void> {
 			{ key: "worldview", spec: { file: `${desk}/世界观.md`, header: HDR_WORLD, stripHeading: false } },
 		];
 		const ref = this.phaseRefDocKeys(PHASE_WORLDVIEW).filter((k) => k !== "timeline"); // 时间线文档绝不回灌生成上下文
-		const forced = ["worldview", `skill:${TIMELINE_TEMPLATE_SKILL_NAME}`]; // 硬依赖＋格式保底：清单缺哪个就在末尾补哪个（已含＝按用户位置、装配器按 file 去重）
+		// 模板＝格式保底：清单里已有（旧平铺 key `skill:时间线模板` 或新正位 key `skill:系统提示词/时间线模板`）就不追加，防「未跑整理命令」时同一模板注入两遍
+		const hasTplKey = ref.includes(`skill:${TIMELINE_TEMPLATE_SKILL_NAME}`) || ref.includes(`skill:${TIMELINE_TEMPLATE_SKILL_LABEL}`);
+		const forced = ["worldview", ...(hasTplKey ? [] : [`skill:${TIMELINE_TEMPLATE_SKILL_NAME}`])];
 		const specs = this.orderRefDocSpecs(pairs, [...ref, ...forced.filter((k) => !ref.includes(k))], { bookSkillDir: this.bookSkillsDir(story), bookSkillNames: await this.phaseBookSkillNames(story, PHASE_WORLDVIEW) }); // 模板/世界观文件缺失＝播种兜底，再缺＝buildTimelineGenPrompt 内联简版口径兜住格式
 		const contextDocs = (await assemblePromptFiles(this.promptReader(), specs)).text;
 		// 「技能要求拆分」启发式信号：上下文（含各技能块文本）出现拆分/大小事件/包含关系措辞＝用户规则要求大事件细分子事件
@@ -8236,7 +8483,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			cfg: setup.cfg,
 			modal,
 			input,
-			systemPrompt: assembleSystemPrompt(undefined, BOOK_OUTLINE_GEN_SYSTEM_PROMPT),
+			systemPrompt: assembleSystemPrompt(undefined, this.promptSkill("大纲生成/书大纲生成", BOOK_OUTLINE_GEN_SYSTEM_PROMPT)),
 			label: "生成策划指南",
 		});
 		if (aborted || !content.trim()) {
@@ -8268,7 +8515,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				cfg: setup.cfg,
 				modal,
 				input,
-				systemPrompt: assembleSystemPrompt(undefined, BOOK_OUTLINE_GEN_SYSTEM_PROMPT),
+				systemPrompt: assembleSystemPrompt(undefined, this.promptSkill("大纲生成/书大纲生成", BOOK_OUTLINE_GEN_SYSTEM_PROMPT)),
 				label: "生成策划指南（仅世界观）",
 			});
 			if (aborted) return;
@@ -8313,7 +8560,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			// 同一本书重新生成世界观 / 紧接的《时间线》《策划指南》生成可复用这段技能与书籍信息头
 			const wvPin = this.cachePin(wvPrompt, input.contextDocs ?? "", (input.contextDocs ?? "").length);
 			const content = await this.streamWithEmptyRetry(setup.cfg, () => [
-				{ role: "system", content: assembleSystemPrompt() }, // v0.4.3+：世界观生成专用 system 常量已删——回落 DEFAULT_SYSTEM_PROMPT，身份经清单技能条目（默认含「身份加强·世界观生成」）加强
+				{ role: "system", content: assembleSystemPrompt() }, // v0.4.3+：世界观生成专用 system 常量已删——回落 DEFAULT_SYSTEM_PROMPT，身份经清单技能条目（`skill:身份/身份加强·世界观生成`，v0.4.14+ 起需用户自行添加）加强
 				{ role: "user", content: wvPrompt },
 			], modal, "生成世界观", wvPin);
 			if (modal.signal.aborted) return;
@@ -8607,7 +8854,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				// v0.4.3+ 前缀缓存锚点：base book 大纲族 builder 统一上下文在前，沿上下文末尾钉点（同书重跑/同族后续请求可复用）
 				const extPin = this.cachePin(extPrompt, outlineInput.contextDocs ?? "", (outlineInput.contextDocs ?? "").length);
 				let seg = await this.streamWithEmptyRetry(setup.cfg, () => [
-					{ role: "system", content: assembleSystemPrompt(undefined, BOOK_OUTLINE_GEN_SYSTEM_PROMPT) },
+					{ role: "system", content: assembleSystemPrompt(undefined, this.promptSkill("大纲生成/书大纲生成", BOOK_OUTLINE_GEN_SYSTEM_PROMPT)) },
 					{ role: "user", content: extPrompt },
 				], modal, "继续生成书籍大纲", extPin);
 				if (modal.signal.aborted) return;
@@ -8634,7 +8881,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				const modal = await this.beginWritingPanel("继续生成书籍大纲", setup.cfg);
 				if (!modal) { new Notice("无法打开生成面板，本次操作已取消", 8000); return; }
 				modal.append(existing);
-				const res = await this.runFlatOutlineContinuation({ cfg: setup.cfg, modal, outlineInput, content: existing, systemPrompt: assembleSystemPrompt(undefined, BOOK_OUTLINE_GEN_SYSTEM_PROMPT) });
+				const res = await this.runFlatOutlineContinuation({ cfg: setup.cfg, modal, outlineInput, content: existing, systemPrompt: assembleSystemPrompt(undefined, this.promptSkill("大纲生成/书大纲生成", BOOK_OUTLINE_GEN_SYSTEM_PROMPT)) });
 				if (res.aborted) return;
 				const heads = this.outlineChapterHeadings(res.content);
 				const cut = heads.find((h) => h.num >= res.startNum); // startNum 可能等于 M（末章残缺被裁掉重生成时）→ 用 >= 把重生成的 M 章一并算进新内容
@@ -8667,7 +8914,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			// 流式预览 + 保存确认
 			const modal = await this.beginWritingPanel("生成书籍大纲", setup.cfg);
 			if (!modal) { new Notice("无法打开生成面板，本次操作已取消", 8000); return; }
-			const systemPrompt = assembleSystemPrompt(undefined, BOOK_OUTLINE_GEN_SYSTEM_PROMPT); // v0.2.24+：完整生成与平铺续写共用同一系统提示词
+			const systemPrompt = assembleSystemPrompt(undefined, this.promptSkill("大纲生成/书大纲生成", BOOK_OUTLINE_GEN_SYSTEM_PROMPT)); // v0.2.24+：完整生成与平铺续写共用同一系统提示词
 			// v0.4.3+ 前缀缓存锚点：builder 已改为上下文在前（整段书籍设定打头），钉在上下文末尾——
 			// 紧接的续写轮次（runFlatOutlineContinuation）与「继续生成」都能从这里接着复用
 			const promptTextPin = this.cachePin(promptText, outlineInput.contextDocs ?? "", (outlineInput.contextDocs ?? "").length);
@@ -8916,6 +9163,33 @@ async cmdRenameChapterFile(): Promise<void> {
 	 *   全部章节写完后由 `runDeferredDeai` 逐章回读正文＋重建上下文统一打回重写并回填状态。理由：章间插入清洗 LLM 请求会把引擎 slot 里的写作会话覆盖掉（跨会话停放又常被 skip parking 拒），
 	 *   逐章前缀复用全部归 0；单章命令（/write、/continue、/rewrite）仍写完立即清洗。
 	 * 可选参 volId＝写字台卷节点右键入口：限该卷内连续编写（同样从该卷第一个没有正文的章节起，生成到卷末或中断） */
+	/** v0.4.14+「命令行」专用入口＝先问「编写范围」（写字台卷节点右键的限卷入口移除后，把该能力补回命令侧）：无卷模式／尚无卷＝直接全书语义不弹框，有卷＝弹「全书／各卷」选择器 */
+	async cmdWriteConsecutiveScoped(): Promise<void> {
+		if (!(await this.ensureWorkDir())) return;
+		const story = await this.requireStory();
+		if (!story) return;
+		const scope = await this.pickConsecutiveScope(story);
+		if (scope === null) return; // 取消＝不执行
+		await this.cmdWriteConsecutive(scope);
+	}
+
+	/** 连续编写范围选择（只服务「命令行」入口；全自动写书流水线与对话工具仍直调 cmdWriteConsecutive）：undefined＝全书、null＝用户取消、其余＝卷 id */
+	private async pickConsecutiveScope(story: string): Promise<string | null | undefined> {
+		const state = await this.manager.loadState(story);
+		if (!state || state.use_volumes === false) return undefined; // 无卷模式没有卷
+		const volsRec = await this.manager.loadVolumes(story);
+		const vols = Object.values(volsRec).sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+		if (!vols.length) return undefined; // 有卷模式但还没建卷＝全书语义（命令内部对这种书也按整本处理）
+		const curVol = (state.current_volume ?? "").trim();
+		const items: ActionItem[] = [
+			{ label: "全书（按阅读序从第一个空缺章推进）" },
+			...vols.map((v) => ({ label: `仅本卷：${v.name}`, sub: v.description || undefined, marker: v.id === curVol ? "▶ 当前卷" : undefined })),
+		];
+		const idx = await this.pickAction("连续编写 — 编写范围", items);
+		if (idx == null) return null;
+		return idx === 0 ? undefined : vols[idx - 1].id;
+	}
+
 	async cmdWriteConsecutive(volId?: string): Promise<void> {
 		if (!(await this.ensureWorkDir())) return;
 		const story = await this.requireStory();
@@ -8925,7 +9199,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			const setup = this.getPhaseLlmSetup(PHASE_WRITING); // v0.2.22+：编写文章阶段
 			if (!setup) { this.notifyNoLlm(); return; } // v0.4.6+ C8：统一提示（旧静默退出＝按了没反应）
 			const allChapters = await this.manager.listChapters(story); // 阅读序：书根在前 + 各卷按 order、组内本地号升序
-			const chapters = volId ? allChapters.filter((c) => c.vol === volId) : allChapters; // v0.2.x+ 卷节点右键：限该卷（当前章不属本卷时 findIndex=-1→从本卷首章起）
+			const chapters = volId ? allChapters.filter((c) => c.vol === volId) : allChapters; // 限卷口径：命令侧范围选择器／对话工具 volume_name／流水线传入 volId（当前章不属本卷时 findIndex=-1→从本卷首章起）
 			if (!chapters.length) { new Notice(volId ? "该卷还没有章节，请先创建章节" : "还没有章节，请先创建章节", 8000); return; }
 			const volNames = await this.volNameMap(story);
 			const scenes = await this.manager.loadAllScenes(story);
@@ -9725,7 +9999,7 @@ async cmdRenameChapterFile(): Promise<void> {
 
 			const setup = this.getPhaseLlmSetup(PHASE_WRITING); // v0.2.22+：编写文章阶段
 			if (!setup) {
-				new Notice("未找到 LLM 配置\n请先在 Obsidian 设置里配置 ArticleWriter 的模型。", 8000);
+				new Notice(`未找到 LLM 配置\n请先在 Obsidian 设置里配置 ${PLUGIN_LABEL} 的模型。`, 8000);
 				return;
 			}
 			const baseSp = assembleSystemPrompt(undefined, setup.systemPrompt); // 修复用基础系统提示词（全书共用一份）
@@ -10207,7 +10481,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				"分卷模式运行时先弹「卷数量」（预填现有卷数），《策划指南》按卷组织、标明卷序号与卷名；取消＝按需分卷（通常 1–5 卷，仍按卷组织）。本预览按现有卷数展示该要求行。",
 				"无卷模式（《故事状态.md》use_volumes=false）：不弹卷数量，且首轮与截断续写 prompt 一律附带禁卷强提示——《策划指南》不得输出「第X卷/卷名/分卷规划」等分卷信息（v0.4.x+，防无卷书策划结果混入分卷内容）。",
 			], [
-				{ heading: "系统提示词（system）", content: assembleSystemPrompt(undefined, BOOK_OUTLINE_GEN_SYSTEM_PROMPT) }, // v0.2.24+：与运行时同口径
+				{ heading: "系统提示词（system）", content: assembleSystemPrompt(undefined, this.promptSkill("大纲生成/书大纲生成", BOOK_OUTLINE_GEN_SYSTEM_PROMPT)) }, // v0.2.24+：与运行时同口径
 				{ heading: "用户提示词（user）", content: prompt },
 			]);
 		});
@@ -10238,7 +10512,7 @@ async cmdRenameChapterFile(): Promise<void> {
 				existing.trim() ? "书级《大纲.md》已存在：运行时先弹「完整生成 / 按已有进度继续」——本导出是「完整生成」形态；继续模式（按卷续写 / 平铺逐章续写）提示词形态不同，未导出。现有大纲本身不注入生成提示词（目标文档不进生成提示词）；已有章节+摘要也不注入——生成只依据世界观＋策划指南等既定事实。" : "书级《大纲.md》为空：直接完整生成。",
 				"《策划指南.md》按盘上现状注入；运行时缺失会先自动生成再拼提示词（软依赖）。",
 			], [
-				{ heading: "系统提示词（system）", content: assembleSystemPrompt(undefined, BOOK_OUTLINE_GEN_SYSTEM_PROMPT) }, // v0.2.24+：与运行时同口径
+				{ heading: "系统提示词（system）", content: assembleSystemPrompt(undefined, this.promptSkill("大纲生成/书大纲生成", BOOK_OUTLINE_GEN_SYSTEM_PROMPT)) }, // v0.2.24+：与运行时同口径
 				{ heading: "用户提示词（user）", content: prompt },
 			]);
 		});
@@ -10628,7 +10902,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			const instruction = rawInstr.trim();
 
 			const setup = this.getPhaseLlmSetup(PHASE_WRITING); // v0.2.22+：编写文章阶段
-			if (!setup) { new Notice("未找到 LLM 配置\n请在 Obsidian 设置 → ArticleWriter 的「LLM 模型配置」区填写 api_key/模型名", 8000); return; }
+			if (!setup) { new Notice(`未找到 LLM 配置\n请在 Obsidian 设置 → ${PLUGIN_LABEL} 的「LLM 模型配置」区填写 api_key/模型名`, 8000); return; }
 			const data = await this.manager.loadWritingData(story, num, { includeCurrentSummary: false }); // 本章大纲是否注入由章级 specs 的 skip 控制（prompt_files 装配）
 			const docs = await this.assembleWritingDocGroups(story, data, { skipChapterOutline: true }); // /review：本章大纲经 bridge.cur 注入，上下文不重复
 			const reviewStable: StableSink = {}; // v0.4.3+ 前缀缓存：审阅的上下文与写作族同一装配（书级/卷级块在前，前文窗口与章级块在后）
@@ -10740,7 +11014,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 	}
 
 	// v0.3.4+：原 renderIdentityBoost（identity_boost 只读预览＋编辑/保存/使用默认值）已随 Skill 化删除——
-	// 身份加强文本改在 SKILLS/身份加强·<阶段名>.md 里直接编辑，生效与否由各阶段「引用文档」清单的 skill: 条目决定。
+	// 身份加强文本改在 SKILLS/身份/身份加强·<阶段名>.md 里直接编辑，生效与否由各阶段「引用文档」清单的 skill: 条目决定。
 
 	// 引用文档配置框：可增删改的引用文档清单（顺序即装配顺序）。阶段版与对话版共用 renderRefDocsBox 引擎（v0.4.3+）。
 	private renderRefDocs(container: HTMLElement, phaseIdx: number): void {
@@ -10896,7 +11170,8 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 				const existing = new Set(keys.filter((k) => k.startsWith("skill:")).map((k) => k.slice(6)));
 				let names: string[] = [];
 				try {
-					// 系统提示词覆盖技能是内部机制（自动加载），不出现在阶段引用技能选择里
+					// 系统提示词覆盖技能是内部机制（自动加载），不出现在阶段引用技能选择里；_bak/ 是收口清理备份区（v0.4.14+），同样不可选
+					// 系统提示词覆盖技能是内部机制（自动加载），不出现在阶段引用技能选择里；_bak/ 备份区已由 listAllSkillNames 排除
 					names = (await this.plugin.listAllSkillNames()).filter((n) => !existing.has(n) && !n.startsWith(`${SYSTEM_PROMPT_SKILL_FOLDER}/`));
 				} catch { /* SKILLS/ 不存在 → 空名单 */ }
 				if (names.length === 0) {
@@ -10928,6 +11203,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 		defs.push({ name: "重新选择工作目录…", desc: "弹出文件夹选择器切换 work_dir（同「选择工作目录」命令）", action: () => void this.plugin.pickWorkDir(false) });
 		defs.push({ name: "创建后自动打开文档", desc: "新建小说/章节后立即在标签页中打开对应正文或大纲", control: { key: "autoOpenOnCreate", type: "toggle" } });
 		defs.push({ name: "无小说时弹出建书引导", desc: "v0.4.7+ 每次启动检查一次：未设工作目录、或工作目录里没有任何书籍（其下子文件夹都没有《故事状态.md》）时，弹出引导面板带你选目录／建第一本书（面板内也可「不再弹出」）。关闭＝不再自动弹出", control: { key: "noStoryGuideOff", type: "toggle" } });
+		defs.push({ name: "写字台挂 AI 入口", desc: "v0.4.14+：默认关——写字台各树节点右键只放确定性（无 LLM）操作与零 LLM 检查，AI 类命令走「命令行」（v0.4.15+ 起系统命令面板 Ctrl+P 里只留「命令行」一条入口），快捷行也只有时间线／人物关系／场景三个按钮。开启后：①右键菜单补回这些 AI 入口——章节行「编写本章…／续写本章…／润色本章…／转成剧本…」、「书稿」标题行「生成书籍大纲…／自动生成卷大纲…／连续编写」、卷节点「连续编写」（限该卷）、「书籍列表」标题行「从书级大纲生成卷…」；②快捷行补回第四按钮「AI对话」（调出 LLM 对话面板）。改动即时生效（已开的写字台会自动刷新）", control: { key: "deskAiMenu", type: "toggle" } });
 		defs.push({ name: "前文参考章数 prevN", desc: "写作命令生成提示词时注入【前文内容】的最近 N 章（每章取 AI 摘要、缺失自动生成；0=不注入前文）。留空=默认 3。卷模式下窗口限本卷，不再拉取他卷章节细节。v0.4.3+：编写文章阶段的大纲块也按本值取当前章之前 N 章的大纲节选", control: { key: "prevChapters", type: "text", placeholder: "默认 3" } });
 		defs.push({ name: "后续参考章数 nextN", desc: "v0.4.3+：编写文章阶段的大纲块只注入当前章前后若干章的节选（不再注入整卷/全书大纲）——前 N 章取「前文参考章数 prevN」、后 N 章取本项（0=不注入后章）。留空=默认 3。本书《故事状态.md》的 next_chapters 显式设置时优先于本项", control: { key: "nextChapters", type: "text", placeholder: "默认 3" } });
 		defs.push({ name: "注入整卷《卷摘要》", desc: "开启后写作上下文额外包含当前卷完整《卷摘要》，跨卷缺口另以各前卷《卷摘要》填充（含触发 LLM 重建）；关闭=严格只注入最近 N 章（对齐 Python 原版语义，默认关）", control: { key: "includeVolumeSummary", type: "toggle" } });
@@ -11030,7 +11306,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 			}],
 		});
 
-		defs.push({ name: "关于", desc: "ArticleWriter Obsidian 版：建书/建章、打开文档、保存、字数统计；数据全部为 vault 内 MD 文档，运行态存于各书的「故事状态.md」YAML 文件属性（version 2）。LLM 走 OpenAI 兼容接口（openai SDK），可接 DeepSeek / DashScope / Ollama / LM Studio / llama.cpp 等。api_key 明文存放——同步/分享 vault 时注意不要泄露配置文件。" });
+		defs.push({ name: "关于", desc: `构文（ArticleWriter）Obsidian 版：建书/建章、打开文档、保存、字数统计；数据全部为 vault 内 MD 文档，运行态存于各书的「故事状态.md」YAML 文件属性（version 2）。LLM 走 OpenAI 兼容接口（openai SDK），可接 DeepSeek / DashScope / Ollama / LM Studio / llama.cpp 等。api_key 明文存放——同步/分享 vault 时注意不要泄露配置文件。` });
 		return defs;
 	}
 
@@ -11273,6 +11549,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 		if (key === "workDir") return s.workDir ?? "";
 		if (key === "autoOpenOnCreate") return !!s.autoOpenOnCreate;
 		if (key === "noStoryGuideOff") return s.noStoryGuideOff !== true; // v0.4.7+ 行文案是「无小说时弹出建书引导」，落盘字段取反（缺省未定义＝开）
+		if (key === "deskAiMenu") return s.deskAiMenu === true; // v0.4.14+：写字台右键 AI 入口开关（缺省/未定义＝关）
 		if (key === "prevChapters") return s.prevChapters == null ? "" : String(s.prevChapters); // v0.1.4+：空=按内置默认 3
 		if (key === "nextChapters") return s.nextChapters == null ? "" : String(s.nextChapters); // v0.4.3+：空=按内置默认 3
 		if (key === "includeVolumeSummary") return !!s.includeVolumeSummary; // v0.1.4+：卷摘要注入开关（缺省=false）
@@ -11310,6 +11587,12 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 		if (key === "noStoryGuideOff") { // v0.4.7+ 显示取反：勾上＝启动时弹建书引导（缺省），取消＝写 noStoryGuideOff=true 不再弹
 			s.noStoryGuideOff = value !== true;
 			await this.plugin.saveSettings();
+			return;
+		}
+		if (key === "deskAiMenu") { // v0.4.14+ 写字台右键 AI 入口开关：即时生效＝顺带刷一次已打开的面板（菜单在渲染时按快照里的开关决定挂不挂）
+			s.deskAiMenu = value === true;
+			await this.plugin.saveSettings();
+			this.plugin.schedulePanelRefresh(0);
 			return;
 		}
 		if (key === "prevChapters") { // v0.1.4+：非负整数；留空/非法=清除回落内置默认 3（对齐 cfg 数值字段「空=undefined」约定）

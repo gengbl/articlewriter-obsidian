@@ -4,6 +4,8 @@
  * 文件是普通 Markdown，可人工编辑，面板「重新加载」按本模块 parseSession 读回。LlmChatView 只做 UI 与 LLM 调用，格式细节全在这里。
  */
 
+import { pt } from "./prompts";
+
 /** 一轮对话条目：role=summary 为「上下文压缩」产生的摘要轮（始终位于会话开头，只注入系统提示词、不进气泡历史原样重发） */
 export interface SessionTurn {
 	role: "user" | "assistant" | "summary";
@@ -136,9 +138,10 @@ export function sessionChars(turns: SessionTurn[]): number {
 	return n;
 }
 
-/** 压缩请求的 system 提示词 */
-export const COMPRESS_SYSTEM_PROMPT =
-	"你是长对话的历史压缩器。把给定的对话历史压缩成要点式中文摘要，必须保留：①用户的目标与尚未完成的请求；②已确认的事实、决定与约束；③提到的文件路径、章节号与数字；④关键创意设定与人物信息；⑤助手给出的重要建议与结论。删除寒暄、重复与过程性内容。只输出摘要正文本身，不要评论或前后缀。";
+/** 压缩请求的 system 提示词（v0.4.14+ 文案入 TASK_PROMPTS「对话面板/上下文压缩-系统提示词」，SKILLS/系统提示词/ 盘上可编辑） */
+export function compressSystemPrompt(): string {
+	return pt("对话面板/上下文压缩-系统提示词");
+}
 
 /** 压缩请求的 user 内容：旧摘要（若有，要求合并）＋逐轮转录 */
 export function buildCompressUserPrompt(toCompress: SessionTurn[]): string {
@@ -150,7 +153,7 @@ export function buildCompressUserPrompt(toCompress: SessionTurn[]): string {
 		.map((t) => `${t.role === "user" ? "我" : "助手"}：${t.content.trim()}`)
 		.join("\n\n");
 	if (transcript) parts.push(`【待压缩对话】\n${transcript}`);
-	parts.push("请输出合并后的新摘要。");
+	parts.push(pt("对话面板/上下文压缩-输出指令"));
 	return parts.join("\n\n");
 }
 

@@ -9,12 +9,12 @@
 const STAMP_RE = /<!--\s*articlewriter:usage-doc-version\s+([0-9][^\s>]*)\s*-->/;
 
 /** 可见提示行（紧跟戳之后）：重建说明时刷新版本号；剥旧戳时一并剥掉，防多次重建叠加多行 */
-const NOTICE_RE = /^>[^\n]*本文档由 ArticleWriter 自动生成[^\n]*\r?\n?/m;
+const NOTICE_RE = /^>[^\n]*本文档由 (?:构文（)?ArticleWriter[）)]?\s*自动生成[^\n]*\r?\n?/m;
 
 /** 生成说明文档正文：注释戳＋可见提示行＋内置正文（内置正文本身不含戳，故直接前置即可；先剥再贴保证幂等） */
 export function stampUsageDoc(body: string, version: string): string {
 	const bare = body.replace(STAMP_RE, "").replace(NOTICE_RE, "").replace(/^\s+/, "");
-	return `<!-- articlewriter:usage-doc-version ${version} -->\n> 本文档由 ArticleWriter 自动生成（插件版本 ${version}）：插件升级后会自动重写本文件，需要长期保留的个人笔记请另建文档。\n\n${bare}`;
+	return `<!-- articlewriter:usage-doc-version ${version} -->\n> 本文档由 构文（ArticleWriter）自动生成（插件版本 ${version}）：插件升级后会自动重写本文件，需要长期保留的个人笔记请另建文档。\n\n${bare}`;
 }
 
 /** 读回文件里的版本戳；无戳（旧版插件写的/用户自建的同名文档）返回 null */

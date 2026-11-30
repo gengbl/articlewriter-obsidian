@@ -266,3 +266,59 @@ export function summarizeStatsFile(text: string): { segments: number; chars: num
 	}
 	return { segments, chars, pauseMs, activeMs };
 }
+
+// ---------- v0.4.14+ 码字日历（写字台「码字状态」Tab 的月历视图：纯函数，DOM 侧只渲染这张表） ----------
+
+/** 按天聚合的码字量（《码字记录.md》各行按**日期列**归日；进行中段由调用方另补） */
+export interface DailyStats {
+	chars: number; // 净增字数合计
+	activeMs: number; // 码字时长合计（跨度−停顿）
+	pauseMs: number; // 停顿合计＝该天「摸鱼时长」（＝该天跨度 − 码字时长，与写字台摸鱼同口径）
+	segments: number; // 该天行数（＝段数）
+}
+
+/** 日 key（本地时区 `YYYY-MM-DD`，与《码字记录.md》日期列同口径） */
+export function dayKeyOf(ms: number): string {
+	return fmtDate(ms);
+}
+
+/** 逐行按日期列聚合 → `{ "YYYY-MM-DD": DailyStats }`（无效行跳过；跨零点段整段算进**开始日**，与表里写的日期一致） */
+export function summarizeStatsByDay(text: string): Record<string, DailyStats> {
+	const out: Record<string, DailyStats> = {};
+	for (const line of text.split(/\r?\n/)) {
+		const date = line.trim().split("|")[1]?.trim();
+		if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? "")) continue;
+		const r = parseStatsRow(line);
+		if (!r) continue;
+		const d = out[date] ?? { chars: 0, activeMs: 0, pauseMs: 0, segments: 0 };
+		d.chars += r.chars;
+		d.activeMs += r.activeMs;
+		d.pauseMs += r.pauseMs;
+		d.segments++;
+		out[date] = d;
+	}
+	return out;
+}
+
+/** 月历单元：`date`＝日 key（本地）；`blank`＝月历网格两侧的补位（不属于本月、不显示数字） */
+export interface CalendarCell {
+	key: string;
+	blank: boolean;
+}
+
+/**
+ * 月历网格（**周一起**，与中文日历惯例一致）：头部补位＝`(getDay()+6)%7`（周日=6），尾部补到整周。
+ * `monthStartMs` 取该月任意时刻（内部只取年/月）。
+ */
+export function monthCalendarCells(monthStartMs: number): CalendarCell[] {
+	const d = new Date(monthStartMs);
+	const y = d.getFullYear();
+	const m = d.getMonth();
+	const days = new Date(y, m + 1, 0).getDate();
+	const lead = (new Date(y, m, 1).getDay() + 6) % 7;
+	const cells: CalendarCell[] = [];
+	for (let i = 0; i < lead; i++) cells.push({ key: "", blank: true });
+	for (let i = 1; i <= days; i++) cells.push({ key: `${String(y)}-${pad2(m + 1)}-${pad2(i)}`, blank: false });
+	while (cells.length % 7 !== 0) cells.push({ key: "", blank: true });
+	return cells;
+}

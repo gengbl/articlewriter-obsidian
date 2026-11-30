@@ -22,6 +22,13 @@ export interface CliAction {
 	wantsDoc?: boolean; // read_doc 的文档名参数
 	wantsQuery?: boolean; // search_vault 的检索词参数
 	textOut?: boolean; // tool 返回文本值得直接展示（读类指令＝文本面板；写作/生成类产物在生成面板）
+	covers?: string[]; // **本条 tool 动作代跑的插件命令 id**（＝派生层不再为这些命令生成候选＝去重的唯一依据）；
+	//  同时这些 id 直接参与键入匹配（见 cliActionKeys）＝敲英文 id 也走本条参数化通道，比旧派生条目（弹窗、不吃参数）更强
+}
+
+/** 候选的键入匹配词＝主动词＋别名＋covers 里的命令 id（去重后不丢英文入口） */
+export function cliActionKeys(action: CliAction): string[] {
+	return [action.verb, ...(action.alias ?? []), ...(action.covers ?? [])];
 }
 
 /** 动作表（顺序＝留空浏览时的展示顺序；动词互不前缀撞车，前缀歧义交给候选排序解决） */
@@ -34,21 +41,22 @@ export const CLI_ACTIONS: CliAction[] = [
 	{ verb: "人物关系", alias: ["人物关系面板", "relationship-panel"], kind: "cmd", target: "relationship-panel", hint: "打开人物关系面板（书/卷/章三层）" },
 	{ verb: "时间线", alias: ["时间线面板", "timeline-panel"], kind: "cmd", target: "timeline-panel", hint: "打开时间线面板（事件流，可增删改）" },
 	{ verb: "场景", alias: ["场景面板", "scene-panel"], kind: "cmd", target: "scene-panel", hint: "打开场景面板（卡片/画布视图）" },
-	// —— LLM 写作命令（tool 通道；产物进「生成过程」面板，保存按钮人证不变）——
-	{ verb: "审阅", alias: ["review"], kind: "tool", target: "review_chapter", hint: "审阅 12 ［要点］；不写章号＝当前章", needsChapter: true },
-	{ verb: "续写", alias: ["continue"], kind: "tool", target: "continue_writing", hint: "续写 ［要点］；对当前章末尾续写", needsChapter: true },
-	{ verb: "重写", alias: ["rewrite"], kind: "tool", target: "rewrite_chapter", hint: "重写 12 ［要点］", needsChapter: true },
-	{ verb: "编写", alias: ["write", "写章", "创作"], kind: "tool", target: "write_chapter", hint: "编写 3 ［创作要点］；按章大纲写整章", needsChapter: true },
-	{ verb: "润色", alias: ["polish"], kind: "tool", target: "polish_chapter", hint: "润色 12 ［要求］", needsChapter: true },
-	{ verb: "去AI味", alias: ["deai", "去味"], kind: "tool", target: "deai_chapter", hint: "去AI味 12", needsChapter: true },
-	{ verb: "连续编写", alias: ["consecutive"], kind: "tool", target: "write_chapters_consecutive", hint: "连续编写；逐章生成并自动保存（弹窗问范围）" },
+	// —— LLM 写作命令（tool 通道；产物进「生成过程」面板，保存按钮人证不变。
+	//    covers＝该 tool 代跑的命令 id＝派生层不再重复出候选，见 CliAction.covers 注释）——
+	{ verb: "审阅", alias: ["review"], kind: "tool", target: "review_chapter", hint: "审阅 12 ［要点］；不写章号＝当前章", needsChapter: true, covers: ["review-chapter"] },
+	{ verb: "续写", alias: ["continue"], kind: "tool", target: "continue_writing", hint: "续写 ［要点］；对当前章末尾续写", needsChapter: true, covers: ["continue-writing"] },
+	{ verb: "重写", alias: ["rewrite"], kind: "tool", target: "rewrite_chapter", hint: "重写 12 ［要点］", needsChapter: true, covers: ["rewrite-chapter"] },
+	{ verb: "编写", alias: ["write", "写章", "创作"], kind: "tool", target: "write_chapter", hint: "编写 3 ［创作要点］；按章大纲写整章", needsChapter: true, covers: ["write-chapter"] },
+	{ verb: "润色", alias: ["polish"], kind: "tool", target: "polish_chapter", hint: "润色 12 ［要求］", needsChapter: true, covers: ["polish-text"] },
+	{ verb: "去AI味", alias: ["deai", "去味"], kind: "tool", target: "deai_chapter", hint: "去AI味 12", needsChapter: true, covers: ["deai-clean"] },
+	{ verb: "连续编写", alias: ["consecutive"], kind: "tool", target: "write_chapters_consecutive", hint: "连续编写；逐章生成并自动保存（弹窗问范围）", covers: ["write-chapters-consecutive"] },
 	// —— 生成类命令（tool 通道）——
-	{ verb: "生成世界观", alias: ["worldview"], kind: "tool", target: "generate_worldview", hint: "生成世界观" },
-	{ verb: "生成策划", alias: ["planning"], kind: "tool", target: "generate_planning_guide", hint: "生成策划指南" },
-	{ verb: "生成大纲", kind: "tool", target: "generate_book_outline", hint: "生成全书大纲" },
-	{ verb: "生成卷大纲", kind: "tool", target: "generate_vol_outline", hint: "生成当前卷大纲" },
-	{ verb: "展开大纲", alias: ["分章"], kind: "tool", target: "outline_to_chapters", hint: "卷大纲→逐章章大纲" },
-	{ verb: "生成时间线", alias: ["timeline"], kind: "tool", target: "generate_timeline", hint: "生成时间线" },
+	{ verb: "生成世界观", alias: ["worldview"], kind: "tool", target: "generate_worldview", hint: "生成世界观", covers: ["worldview-generate"] },
+	{ verb: "生成策划", alias: ["planning"], kind: "tool", target: "generate_planning_guide", hint: "生成策划指南", covers: ["planning-guide-worldview"] },
+	{ verb: "生成大纲", kind: "tool", target: "generate_book_outline", hint: "生成全书大纲", covers: ["book-outline-generate"] },
+	{ verb: "生成卷大纲", kind: "tool", target: "generate_vol_outline", hint: "生成当前卷大纲", covers: ["vol-outline-generate"] },
+	{ verb: "展开大纲", alias: ["分章"], kind: "tool", target: "outline_to_chapters", hint: "卷大纲→逐章章大纲", covers: ["volume-outline-to-chapters"] },
+	{ verb: "生成时间线", alias: ["timeline"], kind: "tool", target: "generate_timeline", hint: "生成时间线", covers: ["timeline-generate"] },
 	// —— 读类指令（tool 通道；返回文本→文本面板）——
 	{ verb: "读章", alias: ["read"], kind: "tool", target: "read_chapter", hint: "读章 12；正文全文", needsChapter: true, textOut: true },
 	{ verb: "读文档", alias: ["doc"], kind: "tool", target: "read_doc", hint: "读文档 世界观｜大纲｜人物关系｜时间线｜策划指南｜故事状态", wantsDoc: true, textOut: true },
@@ -106,9 +114,15 @@ export function cliActionFromCommand(cmd: CliCommandDef): CliAction {
 	return { verb: short, alias: [cmd.id], kind: "cmd", target: cmd.id, hint: cmd.name };
 }
 
-/** 合并候选＝手写表在前（浏览顺序稳定）＋派生命令补全未覆盖的命令（按 target 去重＝手写动词优先于派生短名） */
+/** 合并候选＝手写表在前（浏览顺序稳定）＋派生命令补全未覆盖的命令。
+ *  去重两条依据：①`target` 相同（手写 cmd 条目已指向该命令 id）；②该命令 id 出现在某条 tool 条目的 `covers` 里
+ *  （＝tool 通道已代跑该命令，再派生一条＝用户看到的「重写 / 重写本章」式重复，v0.4.15+ 收口） */
 export function mergedCliActions(actions: CliAction[], cmds: CliCommandDef[]): CliAction[] {
-	const covered = new Set(actions.map((a) => a.target));
+	const covered = new Set<string>();
+	for (const a of actions) {
+		covered.add(a.target);
+		for (const id of a.covers ?? []) covered.add(id); // flatMap 属 ES2019 黑名单（lint no-restricted-properties）＝显式两层循环
+	}
 	return actions.concat(cmds.filter((c) => !covered.has(c.id)).map(cliActionFromCommand));
 }
 
@@ -165,10 +179,10 @@ export interface CliMatch {
 
 const norm = (s: string): string => (s ?? "").trim().toLowerCase();
 
-/** 动词命中文本长度（动词或别名是输入前缀＝「审阅 12」；输入是动词前缀＝打了一半「审阅」）。0=不命中 */
+/** 动词命中文本长度（动词/别名/covers 里的命令 id 是输入前缀＝「审阅 12」；输入是它们的前缀＝打了一半「审阅」）。0=不命中 */
 function verbHitLen(action: CliAction, q: string): number {
 	if (!q) return 0;
-	const words = [action.verb, ...(action.alias ?? [])];
+	const words = cliActionKeys(action);
 	let best = 0;
 	for (const w of words) {
 		const wl = norm(w);
@@ -190,7 +204,7 @@ export function cliSuggestions(query: string, actions: CliAction[] = CLI_ACTIONS
 			.sort((x, y) => y.len - x.len)
 			.map((x) => x.a);
 	}
-	return actions.filter((a) => norm(a.hint).includes(q) || (a.alias ?? []).some((w) => norm(w).includes(q)));
+	return actions.filter((a) => norm(a.hint).includes(q) || cliActionKeys(a).some((w) => norm(w).includes(q)));
 }
 
 /** 执行前解析：动词前缀命中→取剩余参数文本（「审阅 12 逻辑顺一点」→rest="12 逻辑顺一点"）。歧义前缀取最长动词 */
@@ -200,7 +214,7 @@ export function parseCliInput(input: string, actions: CliAction[] = CLI_ACTIONS)
 	const raw = (input ?? "").trim();
 	let best: { action: CliAction; rest: string; verbLen: number } | null = null;
 	for (const a of actions) {
-		for (const w of [a.verb, ...(a.alias ?? [])]) {
+		for (const w of cliActionKeys(a)) {
 			const wl = norm(w);
 			if (wl && q.startsWith(wl) && (!best || wl.length > best.verbLen)) {
 				best = { action: a, rest: raw.slice(wl.length).trim(), verbLen: wl.length };
@@ -208,6 +222,21 @@ export function parseCliInput(input: string, actions: CliAction[] = CLI_ACTIONS)
 		}
 	}
 	return best ? { action: best.action, rest: best.rest } : null;
+}
+
+/** tool 通道跑完后是否还要开「文本面板」（main.ts runCliInvocation 消费）：
+ *  ①读类指令（`textOut`）＝返回文本本身就是产物，照开；
+ *  ②写作/生成类＝产物已经在「生成过程」面板里（还有保存确认闸门），只有当返回文本是失败/软失败说明时才开——
+ *    成功回灌再弹一份全文＝重复展示、盖住生成面板（v0.4.15+ 修：`textOut` 字段此前声明了但没人消费）。
+ *  ⚠️ 成功口径与 main.ts `runChatWritingTool`/`runChatGenerationTool` 的回灌措辞耦合（成功文本含「结果已在」或「已执行完毕」，
+ *  失败/软失败文本不含）＝改那两处措辞须同步改 `CLI_TOOL_OK_MARKS`，`src/cli_palette.test.ts` 钉住两侧样例。 */
+export const CLI_TOOL_OK_MARKS = ["结果已在", "已执行完毕"];
+
+export function cliShouldShowToolOutput(action: CliAction, out: string): boolean {
+	const t = (out ?? "").trim();
+	if (!t) return false;
+	if (action.textOut === true) return true;
+	return !CLI_TOOL_OK_MARKS.some((m) => t.includes(m));
 }
 
 /** 把剩余参数文本组装成 chatExecTool 的 args（键名＝对话面板同一套宽松键）：

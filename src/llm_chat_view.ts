@@ -1,9 +1,10 @@
 import { ItemView, Notice, TFile, TFolder, WorkspaceLeaf } from "obsidian";
-import { filterEnabledLlmConfigs, type LlmConfigDoc, type PluginConfig, selectEnabledLlmName } from "./plugin_config";
+import { filterEnabledLlmConfigs, type LlmConfigDoc, type PluginConfig, PLUGIN_LABEL, selectEnabledLlmName } from "./plugin_config";
 import { chatStream, describeLlmError, normalizeBaseURL } from "./llm_client";
 import type { ChatToolCall, Message } from "./llm_client";
 import { CHAT_GENERATION_TOOLS, CHAT_TOOLS_PAYLOAD, CHAT_WRITING_TOOLS, MAX_TOOL_ROUNDS, MAX_TRUNCATION_CONTINUES, TOOL_RESULT_MAX_CHARS } from "./chat_tools";
 import { isPureChatter } from "./chat_intent";
+import { pt, ptT } from "./prompts"; // v0.4.14+ 对话面板固定消息文案走 TASK_PROMPTS（SKILLS/系统提示词/对话面板/ 盘上可编辑）
 import { errMsg } from "./err";
 import { ensureParentFolders, SessionPickerModal, type SessionPickerItem } from "./modals";
 import {
@@ -19,7 +20,7 @@ import {
 	compressible,
 	COMPRESS_KEEP_ROUNDS,
 	COMPRESS_MIN_TURNS,
-	COMPRESS_SYSTEM_PROMPT,
+	compressSystemPrompt,
 	DEFAULT_CHAT_WINDOW,
 	estimatePromptTokens,
 	estimateTokens,
@@ -464,7 +465,7 @@ export class LlmChatView extends ItemView {
 		if (!text) return;
 		const cfg = this.cfgs[this.activeIdx];
 		if (!cfg.name && !cfg.base_url) {
-			this.setStatus("未找到 LLM 配置：请在 Obsidian 设置 → ArticleWriter 的「LLM 模型配置」区填写", true);
+			this.setStatus(`未找到 LLM 配置：请在 Obsidian 设置 → ${PLUGIN_LABEL} 的「LLM 模型配置」区填写`, true);
 			return;
 		}
 		// 对话专用系统提示词（对齐 CLI _chat_reply），前置到本轮请求（失败不阻断对话，仅降级为模型默认行为）
@@ -581,7 +582,7 @@ export class LlmChatView extends ItemView {
 						truncRounds++;
 						answerAll = answerAll ? `${answerAll}\n${full}` : full;
 						messages.push({ role: "assistant", content: full });
-						messages.push({ role: "user", content: "上一条回复因输出长度上限被截断。请紧接着中断处继续输出剩余内容：不要重复已输出部分、不要重新开头、不要加解释或前后缀。" });
+						messages.push({ role: "user", content: pt("对话面板/截断续写") });
 						this.setStatus(`输出达到 max_tokens 上限，自动续写（第 ${String(truncRounds)}/${String(MAX_TRUNCATION_CONTINUES)} 次）…`);
 						continue;
 					}
@@ -595,7 +596,7 @@ export class LlmChatView extends ItemView {
 					if (!nudged && this.execTool && !toolsDropped && full.trim() && full.length <= 300 && !isPureChatter(text) && !/[?？]\s*$/.test(full.trim()) && /(我先|让我|我来|接下来我|下面我|我将|即将|马上|这就|稍等|先看)/.test(full)) {
 						nudged = true;
 						messages.push({ role: "assistant", content: full });
-						messages.push({ role: "user", content: "请继续：直接调用工具完成你刚才说要做的查看/执行（不要只描述计划）。如当前模型/服务确实发不出工具调用，请说明并基于已有信息直接作答。" });
+						messages.push({ role: "user", content: pt("对话面板/工具催办") });
 						this.setStatus("模型宣告了操作但未发起工具调用，已催办续轮…", true);
 						continue;
 					}
@@ -617,7 +618,7 @@ export class LlmChatView extends ItemView {
 						messages.push({
 							role: "tool",
 							tool_call_id: c.id,
-							content: `插件已拦下「${c.function.name}」：用户这条消息只是问候/闲聊，没有下达执行指令，写作与生成类命令（改稿件、跑长流程）不会擅自执行。请简短回应用户，并问清他想做什么，等他明确下指令后再调用工具。`,
+							content: ptT("对话面板/问候拦截回执", { tool_name: c.function.name }),
 						});
 						continue;
 					}
@@ -925,7 +926,7 @@ export class LlmChatView extends ItemView {
 		const block = this.summaryBlock();
 		if (block) sys = `${sys}\n\n【此前对话摘要（更早轮次已压缩，不再逐轮发送）】\n${block}`;
 		const ccfg = this.cfgs[this.activeIdx];
-		if (this.execTool && (ccfg?.chat_tools ?? "").trim() !== "off") sys = `${sys}\n\n【工具调用规则】①用户这条消息若只是问候/寒暄/闲聊/能力询问（例如「hi」「你好」「谢谢」「你是谁」「你能做什么」），**不得调用任何写作类或生成类命令**（审阅本章、续写当前章、重写本章、按大纲创作章节、润色整章、去 AI 味、连续编写、生成世界观/策划指南/时间线/书籍大纲/卷大纲、从卷大纲生成章节都算）；只简短回应并问清用户想做什么，意图含糊就先问一句、不要先动手。②用户已明确下达动作指令时，需要查看稿件内容或执行写作/生成命令的，必须在本次回复中直接发起工具调用（tool_calls）完成，绝不能只输出「我先看看…」「接下来我将…」之类的意图文字就结束。③违反①的调用会被插件拦下并回一条拒绝结果，别反复重试。④若确实无法调用工具，请如实告知用户当前模型/服务不支持工具调用，并基于已有上下文作答。⑤**只能调用 tools 清单里列出的工具名**，不存在 read_file / list_files / grep / write_file / open 这类通用 agent 工具名（调了会被拦下并回一条候选提示）；要读《时间线.md》《世界观.md》《大纲.md》《人物关系.md》《策划指南.md》《故事状态.md》一律调 read_doc(doc_name=…)。`;
+		if (this.execTool && (ccfg?.chat_tools ?? "").trim() !== "off") sys = `${sys}\n\n${pt("对话面板/工具调用规则")}`; // v0.4.14+ 规则文案入 TASK_PROMPTS「对话面板/工具调用规则」（SKILLS/系统提示词/对话面板/ 盘上可编辑；条目文本自带【工具调用规则】头）
 		return sys.trim();
 	}
 
@@ -1002,7 +1003,7 @@ export class LlmChatView extends ItemView {
 		}
 		const cfg = this.cfgs[this.activeIdx];
 		if (!cfg.name && !cfg.base_url) {
-			const msg = "未找到 LLM 配置：请在 Obsidian 设置 → ArticleWriter 的「LLM 模型配置」区填写";
+			const msg = `未找到 LLM 配置：请在 Obsidian 设置 → ${PLUGIN_LABEL} 的「LLM 模型配置」区填写`;
 			this.setStatus(msg, true);
 			return { ok: false, aborted: false, message: msg };
 		}
@@ -1016,7 +1017,7 @@ export class LlmChatView extends ItemView {
 		try {
 			summary = await chatStream(
 				cfg,
-				[{ role: "system", content: COMPRESS_SYSTEM_PROMPT }, { role: "user", content: buildCompressUserPrompt(toCompress) }],
+				[{ role: "system", content: compressSystemPrompt() }, { role: "user", content: buildCompressUserPrompt(toCompress) }],
 				(d) => {
 					summary += d;
 					this.setStatus(`正在压缩上下文… ${String(summary.length)} 字（可停止，历史不动）`);

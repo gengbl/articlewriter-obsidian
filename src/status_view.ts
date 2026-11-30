@@ -3,7 +3,7 @@ import { addTreeCaretPh, addTreeIcon, attachOutsideClose } from "./modals"; // v
 import { formatLocalDateTime } from "./story_types";
 import { PROMPT_DOCS_CHAPTER, PROMPT_DOCS_ROOT, PROMPT_DOCS_VOLUME } from "./prompts";
 import { INSPIRATION_FOLDER_NAME } from "./inspiration"; // v0.4.3+：「案头资料/灵感」文件夹行的「灵感工具包…」入口（inspiration.ts 纯数据模块）
-import { durText } from "./typing_stats"; // v0.4.5+：写字台底部「写作状态」区复用打字统计纯模块的时长人读化（同一措辞口径）
+import { durText, monthCalendarCells, type DailyStats } from "./typing_stats"; // v0.4.5+：写字台底部「写作状态」区复用打字统计纯模块的时长人读化（同一措辞口径）；v0.4.14+ monthCalendarCells＝月历网格、DailyStats＝按天聚合的格子口径（字数/码字/摸鱼/段数）
 
 /** v0.4.5+ 「写作状态」区时间戳：今天内＝HH:MM，跨天＝MM-DD HH:MM */
 function fmtTypingStamp(ms: number, withDate: boolean): string {
@@ -105,6 +105,8 @@ export interface StatusSnapshot {
 	/** v0.4.13+「系统技能」小节数据＝<work_dir>/SKILLS/ 顶层 .md＋子文件夹（内置播种＋用户自建，含 题材/编写类型/系统提示词 子目录）；
 	 *  工作目录级唯一，渲染在当前激活书树下与「案头资料」「书稿」同级。缺失/空＝SKILLS/ 未播种 */
 	skills?: StatusSkillsGroup;
+	/** v0.4.14+ 设置项「写字台右键挂 AI 命令」生效值（缺省/未定义＝关）：开＝各菜单补回 AI 入口（编写/续写/润色/转成剧本、生成书籍大纲、自动生成卷大纲、连续编写、从书级大纲生成卷） */
+	aiContextMenu?: boolean;
 }
 /** v0.4.13+ 系统技能小节条目：文件/文件夹形态与案头资料同款（StatusFileEntry/StatusFolderEntry），仅打开与开合、不带书籍级右键动作 */
 export interface StatusSkillsGroup {
@@ -133,6 +135,9 @@ export interface StatusTyping {
 	avgSpeed: number | null;
 	/** 本次会话内最近一个已完成段（无 → null） */
 	lastSeg: { start: number; end: number; chars: number; speed: number | null } | null;
+	/** v0.4.14+ 此刻是不是正在敲字：距本次最后一次有效键入 ≤ `typing_stats.PAUSE_MS`（30 秒）＝真（码字），否则＝假（摸鱼）。
+	 *  本次未开始（还没有首次键入）一律＝假＝「摸鱼」。写字台 10 秒刷新一次，标签最长滞后 10 秒 */
+	typingNow: boolean;
 	/** 写作总时长＝《码字记录.md》全部段的活跃时长＋当前未落盘段（本书口径） */
 	totalActiveMs: number;
 	/** 本书累计字数＝《码字记录.md》全部段的净增字数＋当前未落盘段（与 totalActiveMs 同口径，不只读文件以免恒落后一个段长） */
@@ -141,6 +146,10 @@ export interface StatusTyping {
 	segmentMin: number;
 	/** 该书《码字记录.md》路径（点标题行打开） */
 	recordPath: string;
+	/** v0.4.14+ 码字日历：按天聚合的码字量（key＝本地 `YYYY-MM-DD`，《码字记录.md》各行＋未落盘当前段）；无记录的日期不在表内 */
+	daily: Record<string, DailyStats & { live?: boolean }>;
+	/** 今天（本地 `YYYY-MM-DD`）＝日历里「当天」格的高亮依据 */
+	todayKey: string;
 }
 
 /** 状态页右键快捷菜单触发的写操作（由 main.ts handleStatusAction 执行，语义与对应命令一致） */
@@ -156,16 +165,18 @@ export type StatusAction =
 	| { kind: "activate-volume"; story: string; id: string } // 行尾 Radio 选中：设 current_volume 并跳到该卷最后一章（对齐 /volume use）
 	| { kind: "export-volume"; story: string; id: string } // 卷节点右键「导出…」：该卷内所选范围《章节.md》正文合一 MD——只问一个范围输入框（不预填、留空/all=该卷全部章节），不问输出路径/不支持改名，默认 <书名>-<卷名>-范围.md（经 packStory forcedVolId 锁定本卷）
 	| { kind: "export-story"; story: string } // 「书稿」小节标题右键「导出书稿…」：整本书稿口径——问范围〔留空/all=整本〕+输出路径两问，有卷模式输出含「第N卷 · 卷名」标题行；限定某卷时默认名 <书名>-<卷名>-范围.md、整本 <书名>-书稿.md
-	| { kind: "vol-outline-generate"; story: string } // 「书稿」小节标题行右键「自动生成卷大纲…」：书级语义（无卷→按书级《大纲.md》声明自动建卷并逐卷生成；有卷→当前卷或选择器），与命令面板同义
-	| { kind: "book-outline-generate"; story: string } // 「书稿」小节标题行右键「生成书籍大纲…」：依据全局设定与已有章节 AI 生成书级《大纲.md》——平铺模式逐章规划、有卷模式输出卷声明，两模式通用，与命令面板同义
+	// v0.4.14+：以下 AI 类动作只在设置项「写字台右键挂 AI 命令」（快照 `aiContextMenu`）开启时才挂菜单；关闭时菜单不渲染这些项，一律走命令面板同名命令
+	| { kind: "vol-outline-generate"; story: string } // 「书稿」标题行右键「自动生成卷大纲…」：书级语义（无卷→按书级《大纲.md》声明自动建卷并逐卷生成；有卷→当前卷或选择器）
+	| { kind: "book-outline-generate"; story: string } // 「书稿」标题行右键「生成书籍大纲…」：AI 生成书级《大纲.md》——平铺逐章规划、有卷输出卷声明，两模式通用
+	| { kind: "write-consecutive"; story: string; id?: string } // 「连续编写」：id=卷节点右键限该卷；缺省=「书稿」标题行右键全书语义
+	| { kind: "book-outline-to-volumes"; story: string } // 「书籍列表」标题行右键「从书级大纲生成卷…」：解析卷声明逐卷建卷并生成卷大纲（缺失卷自动创建、只补缺失章）
+	| { kind: "chapter-to-screenplay"; story: string; key: string } // 章节行右键「转成剧本…」：该章正文生成“原文件名+剧本.md”
+	| { kind: "llm-write" | "llm-continue" | "llm-polish"; story: string; key: string } // 章节行右键「编写本章…／续写本章…／润色本章…」：先激活该书/章再走对应命令交互流程
 	| { kind: "vol-outline-to-chapters"; story: string; id?: string } // 卷节点右键「从卷大纲生成章节」：按「第N章」标记拆分本卷《卷大纲.md》并创建缺失章节；id 缺省=平铺（无卷）模式「书稿」标题行右键「从书级大纲生成章节…」——拆书级《大纲.md》、章节落书根
 	| { kind: "vol-outline-sync"; story: string; id: string } // 卷节点右键「同步卷大纲章节」：本卷大纲追加后把新增「第N章」标记建成新章
-	| { kind: "write-consecutive"; story: string; id?: string } // 「连续编写」：id=卷节点右键——限该卷内连续编写（当前章属本卷则从之、否则从本卷首章，停在第一个无大纲章或卷末）；缺省=「书稿」标题行右键——全书语义（与命令面板同义）
-	| { kind: "book-outline-to-volumes"; story: string } // 「书籍列表」标题行右键「从书级大纲生成卷…」：解析书级《大纲.md》卷声明，逐卷生成全部卷及其卷大纲（缺失卷自动创建、只补缺失章）
 	| { kind: "rename-chapter"; story: string; key: string } // 改写章名：重命名目录并同步文档引用（对齐 /chapter rename）；key=复合键
 	| { kind: "delete-chapter"; story: string; key: string }
 	| { kind: "new-file"; story: string; key: string | null; folder?: string } // key=null → 书根目录；否则该章节目录；folder 指定 → 在该文件夹内新建（案头资料文件夹行右键）
-	| { kind: "chapter-to-screenplay"; story: string; key: string } // 章节行右键「转成剧本」：针对某章节正文文件生成“原文件名+剧本.md”
 	| { kind: "sensitive-check"; story: string; key: string } // v0.4.6+ 章节行右键「检测敏感词」：零 LLM 扫描该章正文、命中落标色标记
 	| { kind: "delete-file"; path: string }
 	| { kind: "delete-folder"; path: string } // 案头资料文件夹行右键「删除」：整个文件夹移入回收站（先确认框）
@@ -182,8 +193,7 @@ export type StatusAction =
 	| { kind: "complete-chapter-docs"; story: string; key: string } // 章节行右键「补全文档」：检查该章节目录缺失的标准模板文档（章节/章节大纲/人物/人物关系/场景/章节信息/时间线七件套）并按模板创建，已存在不覆盖
 	| { kind: "insert-chapter"; story: string; key: string; pos: "before" | "after" } // 章节行右键在其之前/之后插入新空章（本容器内后续号自动顺延）
 	| { kind: "open-typing-record" } // v0.4.5+ 底部「写作状态」标题行点击／右键：在编辑器打开该书《案头资料/码字记录.md》
-	| { kind: "open-panel"; panel: "timeline" | "relationship" | "scene" | "llm" } // v0.4.14+ 快捷行按钮＝调出时间线／人物关系／场景／LLM 对话面板（四个常驻面板 ribbon 图标均已移除＝这里是主入口，命令面板/命令行同效）
-	| { kind: "llm-write" | "llm-continue" | "llm-polish"; story: string; key: string }; // 章节行右键调用 LLM 写作命令（先激活该书/章，再走对应命令交互流程）
+	| { kind: "open-panel"; panel: "timeline" | "relationship" | "scene" | "llm" }; // v0.4.14+ 快捷行按钮＝调出时间线／人物关系／场景面板（四个常驻面板 ribbon 图标均已移除＝走快捷行或命令面板/命令行）；「AI对话」（panel "llm"）与右键 AI 入口同受设置项 deskAiMenu 控制，关闭时该按钮不渲染
 
 /**
  * 写字台面板（自定义 ItemView，可停靠任意区域、重载保留位置）：
@@ -207,13 +217,23 @@ export class StatusView extends ItemView {
 	private topEl!: HTMLElement;
 	/** 可滚动树主体区（案头资料 / 书稿小节）：仅此区域内部滚动 */
 	private treeEl!: HTMLElement;
-	/** v0.4.5+ 「小说状态 / 码字状态」Tab（会话内保持、不落盘；默认码字状态）。STATUS_TAB_KEY 为该区折叠键 */
-	private tab: "story" | "typing" = "typing";
+	/** v0.4.5+ 「小说状态 / 码字状态 / 码字日历」Tab（会话内保持、不落盘；默认码字状态）。STATUS_TAB_KEY 为该区折叠键 */
+	private tab: "story" | "typing" | "cal" = "typing";
 	/** 当前 Tab 页正文容器（render() 建立、renderTyping() 只写它；Tab=小说状态或区收起时为 null） */
 	private typingBox: HTMLElement | null = null;
 	private typingTimer: number | null = null;
 	private typingBusy = false;
 	private lastTyping: StatusTyping | null = null;
+	/** v0.4.14+ 码字日历正在查看的月（epoch ms＝该月某时刻）；0＝跟随当前月（点 ←/→ 翻月后不再自动跟今天） */
+	private calMonth = 0;
+	/** v0.4.14+ 码字日历「选中」的日期（点按切换、再点取消；只会话内保持、不落盘，与 `calMonth` 同口径）。空＝无选中 */
+	private calSelectedKey = "";
+	/** v0.4.14+ 「本次码字」行尾状态标签的 span（`renderTyping` 里赋值；切页/重渲染即置 null）。敲字事件靠它就地改字 */
+	private typingStateEl: HTMLElement | null = null;
+	/** v0.4.14+ 码字日历格子的**自绘详情卡**（body 下浮层）＋其拆除句柄（「点外部即收」＋滚动即收）。
+	 *  不用内核 `setTooltip`＝它只接 string（`aria-label`），多行文案挤成一行、排版无法控制 */
+	private calTipEl: HTMLElement | null = null;
+	private calTipOff: (() => void) | null = null;
 	private busy = false;
 	/** 折叠状态（会话内保持，不落盘；各书小节/章节键均带书名前缀互不连动）：collapsed 键="stories"/"gdocs:<书名>"/"chapters:<书名>"（分组标题收起态）、"vol:<书名>:<卷ID>"（卷节点下章节列表收起态，默认展开），expanded 键="c:<书名>:<章号>"（章节文件列表，默认折叠）、"gf:<书名>:<文件夹路径>"（案头资料文件夹文件列表 v0.2.23+，默认折叠）。小说切换只走「书籍列表」标题行下拉框，组内仅渲染当前激活小说的小节 */
 	private collapsed = new Set<string>();
@@ -223,6 +243,8 @@ export class StatusView extends ItemView {
 	private seenSections = new Set<string>();
 	/** 最近一次成功拉取的快照：开合是纯展示态，优先用它本地重渲染、不再读盘（getData 要逐章统计字数，手机上明显卡顿） */
 	private lastSnap: StatusSnapshot | null = null;
+	/** v0.4.14+ 设置项「写字台挂 AI 入口」在本次渲染的生效值（render 里从快照刷新）＝各右键菜单是否追加 AI 项、快捷行是否挂「AI对话」按钮的唯一判定 */
+	private aiMenu = false;
 	private menuEl: HTMLElement | null = null;
 	private menuDetach: (() => void) | null = null; // 「点外部即收」的拆除句柄（共用件 attachOutsideClose＝pointerdown＋activeDocument）
 	private escKeyHandler = (e: KeyboardEvent): void => {
@@ -261,6 +283,7 @@ export class StatusView extends ItemView {
 
 	async onClose(): Promise<void> {
 		this.closeMenu();
+		this.hideCalTip(); // 详情卡挂在 body 上＝面板卸载不会自动带走，必须显式收（含其 document 级监听）
 		if (this.typingTimer != null) {
 			window.clearInterval(this.typingTimer);
 			this.typingTimer = null;
@@ -292,10 +315,11 @@ export class StatusView extends ItemView {
 
 	/** 某目录下「新建」类右键项（标签不带位置提示；文章级与章节级之间用横线隔开；不含任何删除——删除只挂在被点中的条目自身）。volId=该条目所在卷（新建章节落该卷；缺省走当前卷/书根） */
 	private createItems(story: string, key: string | null, volId?: string): Array<{ label: string; run: () => void } | { sep: true }> {
+		// v0.4.14+：章节节点右键＝「新建章节…」置顶（最常点的动作排最前），其后才是目录级「新建文章…」
 		return [
-			{ label: "新建文章…", run: () => this.runStatusAction({ kind: "new-file", story, key }) },
-			{ sep: true },
 			{ label: "新建章节…", run: () => this.runStatusAction(volId ? { kind: "new-chapter", story, volId } : { kind: "new-chapter", story }) }, // 在该章所在卷内新建（与右键对象同容器），缺省才走当前卷
+			{ sep: true },
+			{ label: "新建文章…", run: () => this.runStatusAction({ kind: "new-file", story, key }) },
 		];
 	}
 
@@ -327,6 +351,7 @@ export class StatusView extends ItemView {
 	 * v0.4.5+ 只重绘「码字状态」Tab 正文（不碰树区，避免打断滚动/重算字数）；
 	 * 触发源＝打开写字台、10 秒定时器、打字统计落盘后（main.ts 主动调）。
 	 * Tab 停在「小说状态」或该区收起时只缓存数据，切回 Tab／展开时由 render() 用缓存立即补画。
+	 * Tab＝「码字日历」时同一份数据只画月历（v0.4.14+ 月历独立成页）。
 	 */
 	async refreshTyping(): Promise<void> {
 		if (!this.built || this.typingBusy) return;
@@ -341,26 +366,49 @@ export class StatusView extends ItemView {
 		}
 	}
 
+	/**
+	 * v0.4.14+ 状态标签（「本次码字」行尾的 码字／摸鱼）就地改字：由 main.ts 在**敲字事件**上调用
+	 * （摸鱼→码字 立刻可见，不等 10 秒定时器）；反向（码字→摸鱼）由定时器重渲染兜，故这里只写文字。
+	 * 标签 span 不在页上（其它 Tab／区收起／未激活书）＝什么都不做。
+	 */
+	markTypingActivity(typing: boolean): void {
+		const el = this.typingStateEl;
+		if (!el || !el.isConnected) return;
+		el.setText(typing ? "码字" : "摸鱼");
+		el.toggleClass("is-typing", typing);
+	}
+
 	private renderTyping(t: StatusTyping | null): void {
 		const box = this.typingBox;
 		if (!box) return; // 当前 Tab 不是「码字状态」（或整区收起）：数据已缓存，等切回时再画
+		this.hideCalTip(); // 重渲染＝旧格子连同其悬停详情卡一起作废（格子被摘掉后 mouseleave 不会触发）
+		this.typingStateEl = null; // 旧标签 span 随 box.empty() 摘掉＝不能再用它改字
 		box.empty();
 		if (!t) {
 			box.createDiv({ text: "无法统计本次写作：尚未激活小说（用下方「书籍列表」标题行右侧的下拉框选择激活）。", cls: "aw-dim aw-st-hint" });
 			return;
 		}
+		if (this.tab === "cal") {
+			// v0.4.14+ 「码字日历」Tab：整页＝月历（不重复六行读数，也不加页头说明段）
+			this.renderCalendar(box, t);
+			return;
+		}
 		// 本次尚未开始（懒锚定）：本次各项给占位，「写作总时长」仍按《码字记录.md》如实显示
 		if (!t.started) box.createDiv({ text: "本次未开始：在正文里敲下第一个字即开始计时（打开/重开写字台、切书、或停笔超过一个段长＝结束本次）。", cls: "aw-dim aw-st-hint" });
-		const row = (k: string, v: string, sub?: string, cls?: string): void => {
+		const row = (k: string, v: string, sub?: string, cls?: string): HTMLElement | null => {
 			const r = box.createDiv({ cls: "aw-st-typing-row" + (cls ? ` ${cls}` : "") });
 			r.createSpan({ text: k, cls: "aw-st-typing-k" });
 			const val = r.createSpan({ cls: "aw-st-typing-v" });
 			val.appendText(v);
-			if (sub) val.createSpan({ text: sub, cls: "aw-st-typing-sub" });
+			if (!sub) return null;
+			return val.createSpan({ text: sub, cls: "aw-st-typing-sub" }); // 返回旁注 span＝状态标签可被敲字事件就地改字
 		};
 		const dash = (v: string): string => (t.started ? v : "—"); // 未开始＝本次各值无意义，统一「—」
 		row("本次开始", t.started ? (new Date(t.sessionStartAt).toDateString() !== new Date().toDateString() ? fmtTypingStamp(t.sessionStartAt, true) : fmtTypingStamp(t.sessionStartAt, false)) : "未开始");
-		row("本次码字", dash(`${String(t.sessionChars)} 字`));
+		// 「本次码字」行尾＝此刻的状态标签（距最后一次有效键入 ≤30 秒＝码字，否则＝摸鱼；本次未开始＝摸鱼）。
+		// 记进 typingStateEl＝敲字事件可就地改字（摸鱼→码字 不等 10 秒刷新）；反向由刷新重渲染兜
+		this.typingStateEl = row("本次码字", dash(`${String(t.sessionChars)} 字`), t.typingNow ? "码字" : "摸鱼");
+		this.typingStateEl?.toggleClass("is-typing", t.typingNow);
 		row("本次时长", dash(durText(t.sessionActiveMs)), "码字（不含停顿）");
 		row("总时长", dash(durText(t.wallMs)), "开始至现在");
 		row("码字速度", t.avgSpeed == null ? "—" : `${String(t.avgSpeed)} 字/小时`, t.lastSeg ? `最近段 ${t.lastSeg.speed == null ? "—" : String(t.lastSeg.speed)}` : "本次平均");
@@ -378,12 +426,185 @@ export class StatusView extends ItemView {
 		foot.appendText("点击段长标记查看原始记录");
 	}
 
+	/**
+	 * v0.4.14+ 码字日历（写字台第三个 Tab 页＝「码字日历」，排在「码字状态」之后）：月历网格（周一起），每格＝日期号＋下方小字净增字数；
+	 * 悬停（触屏＝点按，走 obsidian setTooltip 的 touch_tips 通道）＝当天码字状态（净增字数／码字时长／段数／平均速度／未落盘标记）。
+	 * 数据源＝StatusTyping.daily（《码字记录.md》按日期列聚合＋当前未落盘段），翻月只改会话内的 calMonth、不落盘。
+	 * 抬头右侧＝当月小结（字数／有记录天数／码字时长）。
+	 */
+	private renderCalendar(box: HTMLElement, t: StatusTyping): void {
+		const now = new Date();
+		const viewMs = this.calMonth > 0 ? this.calMonth : new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+		const vd = new Date(viewMs);
+		const isThisMonth = vd.getFullYear() === now.getFullYear() && vd.getMonth() === now.getMonth();
+		const cells = monthCalendarCells(new Date(vd.getFullYear(), vd.getMonth(), 1).getTime());
+		let monChars = 0;
+		let monActive = 0;
+		let monPause = 0;
+		let monDays = 0;
+		for (const c of cells) {
+			const d = t.daily[c.key];
+			if (!d) continue;
+			monChars += d.chars;
+			monActive += d.activeMs;
+			monPause += d.pauseMs; // 本月摸鱼＝当月各段停顿合计（与格子详情卡同口径）
+			if (d.chars > 0) monDays++;
+		}
+		const wrap = box.createDiv({ cls: "aw-st-cal" });
+		const head = wrap.createDiv({ cls: "aw-st-cal-head" });
+		const nav = (label: string, cls: string, run: () => void, title: string): void => {
+			const b = head.createEl("button", { cls: "aw-st-cal-nav " + cls, text: label });
+			setTooltip(b, title);
+			b.addEventListener("click", (e) => {
+				e.stopPropagation();
+				run();
+			});
+		};
+		nav("‹", "aw-st-cal-prev", () => {
+			this.calMonth = new Date(vd.getFullYear(), vd.getMonth() - 1, 1).getTime();
+			this.renderTyping(this.lastTyping);
+		}, "上一月");
+		nav("›", "aw-st-cal-next", () => {
+			this.calMonth = new Date(vd.getFullYear(), vd.getMonth() + 1, 1).getTime();
+			this.renderTyping(this.lastTyping);
+		}, isThisMonth ? "下一月（当月之后没有记录）" : "下一月");
+		head.createSpan({ text: `${String(vd.getFullYear())} 年 ${String(vd.getMonth() + 1)} 月`, cls: "aw-st-cal-title" });
+		if (!isThisMonth) {
+			const back = head.createEl("button", { cls: "aw-st-cal-nav aw-st-cal-back", text: "本月" });
+			setTooltip(back, "回到当前月");
+			back.addEventListener("click", (e) => {
+				e.stopPropagation();
+				this.calMonth = 0;
+				this.renderTyping(this.lastTyping);
+			});
+		}
+		head.createSpan({
+			text: `本月 ${String(monChars)} 字 · ${String(monDays)} 天有记录 · 码字 ${durText(monActive)} · 摸鱼 ${durText(monPause)}`,
+			cls: "aw-st-cal-sum",
+		});
+		const grid = wrap.createDiv({ cls: "aw-st-cal-grid" });
+		for (const w of ["一", "二", "三", "四", "五", "六", "日"]) grid.createDiv({ text: w, cls: "aw-st-cal-wd" });
+		for (const cell of cells) {
+			if (cell.blank) {
+				grid.createDiv({ cls: "aw-st-cal-cell aw-st-cal-blank" });
+				continue;
+			}
+			const c = grid.createDiv({
+				cls: "aw-st-cal-cell"
+					+ (cell.key === t.todayKey ? " aw-st-cal-today" : "")
+					+ (cell.key === this.calSelectedKey ? " aw-st-cal-sel" : ""), // 选中态与会话内的 calSelectedKey 绑定（翻月不丢，切回该月仍在）
+			});
+			c.dataset.key = cell.key; // 详情卡走网格级委托＝格子重建也不用重新挂监听
+			c.createDiv({ text: String(Number(cell.key.slice(8))), cls: "aw-st-cal-day" });
+			const d = t.daily[cell.key];
+			if (d && d.chars > 0) c.createDiv({ text: String(d.chars), cls: "aw-st-cal-num" });
+		}
+		// 详情卡＝网格级委托（`mouseover` 冒泡＝移到格内的日期号/字数小字上也算悬停；`mouseleave` 只在离开网格时收）
+		grid.addEventListener("mouseover", (e) => this.onCalCellEvent(e, false));
+		grid.addEventListener("mouseleave", () => this.hideCalTip());
+		grid.addEventListener("click", (e) => {
+			e.stopPropagation();
+			this.onCalCellEvent(e, true); // 触屏没有 hover＝点按日期显卡；桌面点按额外切换「选中」态
+		});
+	}
+
+	/**
+	 * 点按日期＝切换该格的「选中」外框（再点同一格＝取消）。只改 class、不重渲染＝不打断详情卡与滚动位置；
+	 * 外框颜色与「今天」分开（今天＝强调色实线，选中＝另一色＋内圈环，两者同时命中时两种标记都看得见）。
+	 */
+	private toggleCalSelect(grid: HTMLElement, key: string): void {
+		this.calSelectedKey = this.calSelectedKey === key ? "" : key;
+		for (const el of grid.findAll(".aw-st-cal-cell")) el.toggleClass("aw-st-cal-sel", (el.dataset.key ?? "") === this.calSelectedKey);
+	}
+
+	/** 定位到格子并弹它的详情卡（`mouseover`/`click` 共用）；补位格与星期头没有 `data-key`＝直接忽略。`fromClick`＝额外切换选中态 */
+	private onCalCellEvent(ev: Event, fromClick: boolean): void {
+		const target = ev.target;
+		if (!(target instanceof HTMLElement)) return;
+		const cell = target.closest<HTMLElement>(".aw-st-cal-cell");
+		if (!cell) return;
+		const key = cell.dataset.key ?? "";
+		if (!key) return;
+		if (fromClick) {
+			const grid = ev.currentTarget; // 委托挂在网格上＝currentTarget 就是网格
+			if (grid instanceof HTMLElement) this.toggleCalSelect(grid, key);
+		}
+		this.showCalTip(cell, key, this.lastTyping?.daily[key] ?? { chars: 0, activeMs: 0, pauseMs: 0, segments: 0 });
+	}
+
+	/** 显／换当前详情卡：先收旧的，再按格子位置定位（下方放不下就翻到上方，左右夹在视口内） */
+	private showCalTip(cell: HTMLElement, key: string, d: StatusTyping["daily"][string]): void {
+		this.hideCalTip();
+		if (!cell.isConnected) return;
+		const doc = cell.doc;
+		// ⚠️ 不能写 `doc.createDiv({cls, parent: doc.body})`：Obsidian `createEl` 在 Document 上调用时会把节点
+		// appendChild 到 document 本身＝抛 HierarchyRequestError（"Only one element on document allowed"）＝卡片弹不出来。
+		// 正解＝直接在 body 上创建（`Node.createDiv` 走正常分支，popout 窗下也指对文档）。
+		const el = doc.body.createDiv({ cls: "aw-st-cal-tip" });
+		const [y, mo, dd] = key.split("-").map(Number);
+		el.createDiv({ text: `${key}（周${"日一二三四五六"[new Date(y, mo - 1, dd).getDay()]}）`, cls: "aw-st-cal-tip-title" });
+		const tipRow = (k: string, v: string): void => {
+			const r = el.createDiv({ cls: "aw-st-cal-tip-row" });
+			r.createSpan({ text: k, cls: "aw-st-cal-tip-k" });
+			r.createSpan({ text: v, cls: "aw-st-cal-tip-v" });
+		};
+		if (!d.segments) el.createDiv({ text: "当天没有码字记录", cls: "aw-st-cal-tip-note" }); // 无记录日也给一张卡＝悬停有反馈，不至于「什么都没弹」
+		else {
+			tipRow("净增字数", `${String(d.chars)} 字`);
+			tipRow("码字时长", durText(d.activeMs));
+			tipRow("摸鱼时长", durText(d.pauseMs)); // ＝该天各段停顿合计（当天跨度 − 码字时长），与「码字状态」页摸鱼时长同口径
+			tipRow("段数", `${String(d.segments)} 段`);
+			if (d.activeMs > 0 && d.chars > 0) tipRow("平均速度", `${String(Math.round((d.chars * 3_600_000) / d.activeMs))} 字/小时`);
+			if (d.live) el.createDiv({ text: "含尚未落盘的当前段", cls: "aw-st-cal-tip-note" });
+		}
+		el.style.position = "fixed"; // 定位三件套写在内联样式里＝哪怕 styles.css 没随插件重载，卡片也能弹在格子旁（只是没配色）；`visibility:hidden` 保证测量那一帧不闪
+		el.style.zIndex = "999";
+		el.style.pointerEvents = "none";
+		el.style.visibility = "hidden";
+		const r = cell.getBoundingClientRect();
+		const vw = doc.documentElement.clientWidth;
+		const vh = doc.documentElement.clientHeight;
+		const w = el.offsetWidth;
+		const h = el.offsetHeight;
+		let left = r.left + r.width / 2 - w / 2;
+		if (left < 6) left = 6;
+		if (left + w > vw - 6) left = vw - w - 6;
+		let top = r.bottom + 6;
+		if (top + h > vh - 6) top = r.top - h - 6;
+		if (top < 6) top = 6;
+		el.style.left = `${String(Math.round(left))}px`;
+		el.style.top = `${String(Math.round(top))}px`;
+		el.style.visibility = "";
+		this.calTipEl = el;
+		const onScroll = (): void => this.hideCalTip();
+		doc.addEventListener("scroll", onScroll, true); // 捕获阶段＝面板内层滚动也收得来
+		const offOut = attachOutsideClose(el, () => this.hideCalTip(), [cell]);
+		this.calTipOff = (): void => {
+			doc.removeEventListener("scroll", onScroll, true);
+			offOut();
+		};
+	}
+
+	/** 收详情卡（翻月／重渲染／滚动／点别处／移开鼠标都走这里；拆除句柄一次性的，收完即置空） */
+	private hideCalTip(): void {
+		if (this.calTipOff) {
+			this.calTipOff();
+			this.calTipOff = null;
+		}
+		if (this.calTipEl) {
+			this.calTipEl.remove();
+			this.calTipEl = null;
+		}
+	}
+
 	private render(snap: StatusSnapshot): void {
 		const savedScroll = this.treeEl.scrollTop; // 自动刷新重渲染后恢复树区滚动位置，不打断用户浏览
 		this.topEl.empty(); // 固定头部与工作目录行、小说状态、书籍列表标题行（含下拉框）
 		this.treeEl.empty(); // 滚动主体与案头资料 / 书稿树
-		// v0.4.14+ 面板快捷行（工作目录行之上）：一行四个按钮＝调出时间线／人物关系／场景／LLM 对话面板，
+		this.aiMenu = snap.aiContextMenu === true; // v0.4.14+ 每次渲染刷新 AI 右键入口开关（菜单构建函数读 this.aiMenu）
+		// v0.4.14+ 面板快捷行（工作目录行之上）：调出时间线／人物关系／场景面板（＋开关开启时的「AI对话」），
 		// 与命令面板「打开××面板」同一打开实现（main.ts handleStatusAction "open-panel"）；未设工作目录时不渲染（面板无数据源）
+		// v0.4.14+：第四按钮「AI对话」（panel: "llm"）与右键 AI 入口同一开关＝设置项 deskAiMenu（快照 aiContextMenu→this.aiMenu）；关＝LLM 对话走命令面板/命令行 `llm-chat`
 		if (snap.workDir) {
 			const pbar = this.topEl.createDiv({ cls: "aw-st-panelbar" });
 			const panelBtn = (label: string, icon: string, panel: "timeline" | "relationship" | "scene" | "llm"): void => {
@@ -395,7 +616,7 @@ export class StatusView extends ItemView {
 			panelBtn("时间线", "history", "timeline");
 			panelBtn("人物关系", "users", "relationship");
 			panelBtn("场景地图", "map", "scene");
-			panelBtn("AI对话", "message-square", "llm");
+			if (this.aiMenu) panelBtn("AI对话", "message-square", "llm"); // 开关开启才挂（与右键 AI 入口同步）
 		}
 		// 工作目录行常驻（未设置/无小说时也保留，路径缺省显「-」），右侧「刷新」按钮始终可用；异常状态提示统一放在该行下方
 		const wd = this.topEl.createDiv({ cls: "aw-st-workdir" });
@@ -409,8 +630,9 @@ export class StatusView extends ItemView {
 			return;
 		}
 
-		// 「小说状态 / 码字状态」合并区（v0.4.5+）：一个标题行、两个 Tab 按钮（默认「码字状态」，切换会话内保持、不落盘）；
-		// 行首 caret 控制整区折叠/展开（与「案头资料」「书稿」小节同款开合），点 Tab 不触发折叠。与工作目录行、书籍列表各以横线分隔
+		// 「小说状态 / 码字状态 / 码字日历」区（v0.4.5+ 合并码字状态，v0.4.14+ 月历再独立成页）：一个标题行、三个 Tab 按钮
+		// （默认「码字状态」，切换会话内保持、不落盘）；行首 caret 控制整区折叠/展开（与「案头资料」「书稿」小节同款开合），
+		// 点 Tab 不触发折叠。与工作目录行、书籍列表各以横线分隔
 		const active = snap.stories.find((s) => s.active);
 		const ad = active ? snap.details[active.name] : undefined;
 		const statusKey = "status-info";
@@ -422,7 +644,7 @@ export class StatusView extends ItemView {
 			this.toggleCollapse(statusKey); // 点标题行空白处/caret＝折叠展开（Tab 按钮自身 stopPropagation，不冲突）
 			this.rerenderLocal();
 		});
-		const tabBtn = (id: "story" | "typing", label: string, icon: string): void => {
+		const tabBtn = (id: "story" | "typing" | "cal", label: string, icon: string): void => {
 			const b = statusHead.createEl("button", { cls: "aw-st-tab-btn" + (this.tab === id ? " is-active" : "") });
 			this.addIcon(b, icon);
 			b.appendText(label);
@@ -436,16 +658,22 @@ export class StatusView extends ItemView {
 				this.tab = id;
 				this.collapsed.delete(statusKey); // 切页顺带展开，避免切到空白
 				this.rerenderLocal(); // 本地重渲染不读盘：只换 Tab 正文
-				if (id === "typing") void this.refreshTyping(); // 切回码字页立刻取最新（时长/速度可能已走动）
+				if (id === "typing" || id === "cal") void this.refreshTyping(); // 切到码字/日历页立刻取最新（时长、字数与月历小字可能已走动）
 			});
 		};
 		tabBtn("story", "小说状态", "book-open");
 		tabBtn("typing", "码字状态", "feather");
+		tabBtn("cal", "码字日历", "calendar"); // v0.4.14+：月历独立成页（排在码字状态之后），数据与码字状态同源
 		this.typingBox = null; // 每次重渲染都重建正文容器，旧引用作废
 		if (statusOpen) {
 			if (this.tab === "typing") {
 				this.typingBox = statBox.createDiv({ cls: "aw-st-typing" });
 				this.renderTyping(this.lastTyping); // 先用上次取到的数据同步画（自动刷新/折叠重渲染时不留白），定时器与落盘跟进再由 refreshTyping 覆盖
+			} else if (this.tab === "cal") {
+				// v0.4.14+ 「码字日历」Tab：只画月历（数据同 `getStatusTyping`，10 秒定时器与落盘跟进都照旧走 refreshTyping）
+				this.typingBox = statBox.createDiv({ cls: "aw-st-typing aw-st-calbox" });
+				if (this.lastTyping) this.renderTyping(this.lastTyping);
+				else this.typingBox.createDiv({ text: "正在读取《码字记录.md》…", cls: "aw-dim aw-st-hint" });
 			} else if (!ad) {
 				statBox.createDiv({ text: active ? `未能加载「${active.title}」的状态` : "暂无当前小说：用下方「书籍列表」标题行右侧的下拉框选择激活。", cls: "aw-dim aw-st-hint" });
 			} else {
@@ -462,7 +690,7 @@ export class StatusView extends ItemView {
 				const volMode = ad?.useVolumes !== false; // v0.0.16+：仅「有卷模式」才提供建卷入口（无卷=纯 书→章）
 				if (volMode) {
 					arr.push({ label: "新建卷…", run: () => this.runStatusAction({ kind: "create-volume", story: active.name }) }); // 对当前激活书建卷（无激活书/无卷模式时不显示，无处可挂）
-					arr.push({ label: "从书级大纲生成卷…", run: () => this.runStatusAction({ kind: "book-outline-to-volumes", story: active.name }) }); // 解析书级《大纲.md》卷声明，逐卷生成全部卷及其卷大纲（缺失卷自动创建、只补缺失章）
+					if (this.aiMenu) arr.push({ label: "从书级大纲生成卷…", run: () => this.runStatusAction({ kind: "book-outline-to-volumes", story: active.name }) }); // v0.4.14+ AI 入口＝设置项「写字台右键挂 AI 命令」开启才挂（解析书级《大纲.md》卷声明，逐卷生成全部卷及其卷大纲）
 				}
 				arr.push(
 					{ sep: true },
@@ -576,22 +804,22 @@ export class StatusView extends ItemView {
 		const chBody = this.sectionHead(parent, `书稿（${String(d.chapters.length)}）`, `chapters:${d.storyName}`, (e) =>
 			this.showContextMenu(e, [
 				// 新建项随工作模式切换：无卷（平铺）书稿标题的新建=「新建章节…」（落书根），有卷=「新建卷…」
+				// v0.4.14+：AI 入口（生成书籍大纲／自动生成卷大纲／连续编写）按设置项「写字台右键挂 AI 命令」条件挂载（关＝只走命令面板同名命令）
 				...(d.useVolumes === false
 					? [
 						{ label: "新建章节…", run: () => this.runStatusAction({ kind: "new-chapter", story: d.storyName }) },
-						// v0.2.x+：平铺模式书级入口——AI 生成书级《大纲.md》（逐章规划），配套拆章步骤=「从书级大纲生成章节」
-						{ label: "生成书籍大纲…", run: () => this.runStatusAction({ kind: "book-outline-generate", story: d.storyName }) },
-						{ label: "从书级大纲生成章节…", run: () => this.runStatusAction({ kind: "vol-outline-to-chapters", story: d.storyName }) }, // id 缺省 → 拆书级《大纲.md》、章节落书根
+						...(this.aiMenu ? [{ label: "生成书籍大纲…", run: () => this.runStatusAction({ kind: "book-outline-generate", story: d.storyName }) }] : []), // AI 生成书级《大纲.md》（平铺＝逐章规划）
+						{ label: "从书级大纲生成章节…", run: () => this.runStatusAction({ kind: "vol-outline-to-chapters", story: d.storyName }) }, // id 缺省 → 拆书级《大纲.md》、章节落书根（确定性拆分、非 AI）
 					]
 					: [
 						{ label: "新建卷…", run: () => this.runStatusAction({ kind: "create-volume", story: d.storyName }) },
-						// v0.2.x+：书级入口——无卷时按书级《大纲.md》声明自动建卷并逐卷生成；有卷时走当前卷/选择器（与命令面板同语义）
-						{ label: "自动生成卷大纲…", run: () => this.runStatusAction({ kind: "vol-outline-generate", story: d.storyName }) },
-						// v0.2.x+：有卷模式书级入口——AI 生成书级《大纲.md》（全书主线 + 卷声明 + 结局），可被「从书级大纲生成卷」解析
-						{ label: "生成书籍大纲…", run: () => this.runStatusAction({ kind: "book-outline-generate", story: d.storyName }) },
+						...(this.aiMenu ? [
+							{ label: "自动生成卷大纲…", run: () => this.runStatusAction({ kind: "vol-outline-generate", story: d.storyName }) }, // 书级语义：无卷→按书级《大纲.md》声明自动建卷并逐卷生成；有卷→当前卷/选择器
+							{ label: "生成书籍大纲…", run: () => this.runStatusAction({ kind: "book-outline-generate", story: d.storyName }) }, // AI 生成含卷声明行的书级《大纲.md》，供「从书级大纲生成卷」建卷
+						] : []),
 					]),
 				...(!d.prologueFiles.length ? [{ label: "新建引言…", run: () => this.runStatusAction({ kind: "new-prologue", story: d.storyName }) }] : []), // 书根建「引言」文件夹+正文（尚无引言时才显示）
-				{ label: "连续编写", run: () => this.runStatusAction({ kind: "write-consecutive", story: d.storyName }) }, // 全书语义：从当前章起按阅读序逐章推进（与命令面板同义）
+				...(this.aiMenu ? [{ label: "连续编写", run: () => this.runStatusAction({ kind: "write-consecutive", story: d.storyName }) }] : []), // 全书语义：从当前章起按阅读序逐章推进（与命令面板同义）
 				{ label: "补全大纲资料…", run: () => this.runStatusAction({ kind: "complete-outline-docs", story: d.storyName }) }, // 大纲/策划指南/世界观/人物关系 缺失者按模板补建（已存在不覆盖）
 				{ label: "导出书稿…", run: () => this.runStatusAction({ kind: "export-story", story: d.storyName }) }, // 全部/所选范围章节《章节.md》正文合一 MD，有卷模式带卷号+卷名标题行
 			]), undefined, "feather");
@@ -631,9 +859,9 @@ export class StatusView extends ItemView {
 			{ label: `在本卷新建章节…`, run: () => this.runStatusAction({ kind: "new-chapter", story: d.storyName, volId: v.id }) },
 			{ label: "新建卷…", run: () => this.runStatusAction({ kind: "create-volume", story: d.storyName }) },
 			{ sep: true },
-			{ label: "从卷大纲生成章节", run: () => this.runStatusAction({ kind: "vol-outline-to-chapters", story: d.storyName, id: v.id }) }, // 按「第N章」标记拆分本卷大纲建缺失章
+			{ label: "从卷大纲生成章节", run: () => this.runStatusAction({ kind: "vol-outline-to-chapters", story: d.storyName, id: v.id }) }, // 按「第N章」标记拆分本卷大纲建缺失章（确定性、非 AI）
 			{ label: "同步卷大纲章节", run: () => this.runStatusAction({ kind: "vol-outline-sync", story: d.storyName, id: v.id }) }, // 大纲追加后把新增「第N章」建成新章
-			{ label: "连续编写", run: () => this.runStatusAction({ kind: "write-consecutive", story: d.storyName, id: v.id }) }, // 限本卷内连续编写：当前章属本卷则从之、否则从本卷首章
+			...(this.aiMenu ? [{ label: "连续编写", run: () => this.runStatusAction({ kind: "write-consecutive", story: d.storyName, id: v.id }) }] : []), // v0.4.14+ AI 入口按设置项开关挂载：限本卷内连续编写（当前章属本卷则从之、否则从本卷首章）
 			{ sep: true },
 			{ label: "重命名本卷…", run: () => this.runStatusAction({ kind: "rename-volume", story: d.storyName, id: v.id }) },
 			{ label: "导出…", run: () => this.runStatusAction({ kind: "export-volume", story: d.storyName, id: v.id }) }, // 只问范围（留空/all=该卷全章），默认 <书名>-<卷名>-范围.md；空卷由 manager 报错提示先整理归位
@@ -816,10 +1044,13 @@ export class StatusView extends ItemView {
 					{ label: `在本章前插入章节…（成为第${String(c.num)}章）`, run: () => this.runStatusAction({ kind: "insert-chapter", story: storyName, key: c.key, pos: "before" }) }, // 本容器内≥本号的各章 +1、引用同步
 					{ label: `在本章后插入章节…（成为第${String(c.num + 1)}章）`, run: () => this.runStatusAction({ kind: "insert-chapter", story: storyName, key: c.key, pos: "after" }) },
 					{ sep: true },
-					{ label: "编写本章…", run: () => this.runStatusAction({ kind: "llm-write", story: storyName, key: c.key }) }, // /write：先激活该书/章再走创作流程
-					{ label: "续写本章…", run: () => this.runStatusAction({ kind: "llm-continue", story: storyName, key: c.key }) }, // /continue
-					{ label: "润色本章…", run: () => this.runStatusAction({ kind: "llm-polish", story: storyName, key: c.key }) }, // /polish
-					{ label: "转成剧本…", run: () => this.runStatusAction({ kind: "chapter-to-screenplay", story: storyName, key: c.key }) },
+					// v0.4.14+：AI 入口（编写本章／续写本章／润色本章／转成剧本）按设置项「写字台右键挂 AI 命令」条件挂载（关＝走命令面板 write-chapter / continue-writing / polish-text / chapter-to-screenplay）
+					...(this.aiMenu ? [
+						{ label: "编写本章…", run: () => this.runStatusAction({ kind: "llm-write", story: storyName, key: c.key }) }, // /write：先激活该书/章再走创作流程
+						{ label: "续写本章…", run: () => this.runStatusAction({ kind: "llm-continue", story: storyName, key: c.key }) }, // /continue
+						{ label: "润色本章…", run: () => this.runStatusAction({ kind: "llm-polish", story: storyName, key: c.key }) }, // /polish
+						{ label: "转成剧本…", run: () => this.runStatusAction({ kind: "chapter-to-screenplay", story: storyName, key: c.key }) },
+					] : []),
 					{ label: "检测敏感词", run: () => this.runStatusAction({ kind: "sensitive-check", story: storyName, key: c.key }) }, // v0.4.6+：零 LLM 扫描该章正文（词表＝SKILLS/敏感词清单.md），命中落标色标记
 					{ sep: true },
 					{ label: "重命名本章…", run: () => this.runStatusAction({ kind: "rename-chapter", story: storyName, key: c.key }) }, // /chapter rename：改写章名，同步目录与文档引用
