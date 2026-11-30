@@ -775,6 +775,10 @@
 	font-size: var(--font-ui-smaller);
 	line-height: 1.45;
 	pointer-events: none; /* 浮层不吞悬停＝移开日期即收，也不会把自己撑在鼠标下 */
+	visibility: hidden; /* 先建再测尺寸：这一帧不可见，加 `.is-cal-tip-shown` 才显示（代码只写坐标，不写内联静态样式） */
+}
+.aw-st-cal-tip.is-cal-tip-shown {
+	visibility: visible;
 }
 .aw-st-cal-tip-title {
 	margin-bottom: 4px;

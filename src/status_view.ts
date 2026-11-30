@@ -557,10 +557,8 @@ export class StatusView extends ItemView {
 			if (d.activeMs > 0 && d.chars > 0) tipRow("平均速度", `${String(Math.round((d.chars * 3_600_000) / d.activeMs))} 字/小时`);
 			if (d.live) el.createDiv({ text: "含尚未落盘的当前段", cls: "aw-st-cal-tip-note" });
 		}
-		el.style.position = "fixed"; // 定位三件套写在内联样式里＝哪怕 styles.css 没随插件重载，卡片也能弹在格子旁（只是没配色）；`visibility:hidden` 保证测量那一帧不闪
-		el.style.zIndex = "999";
-		el.style.pointerEvents = "none";
-		el.style.visibility = "hidden";
+		// 定位/显隐全在 styles.css：`.aw-st-cal-tip` 带 position:fixed＋z-index＋pointer-events＋visibility:hidden
+		// （＝测量那一帧不闪），加上 `.is-cal-tip-shown` 才可见；这里只算坐标（动态值走 setCssStyles，不写内联静态样式）。
 		const r = cell.getBoundingClientRect();
 		const vw = doc.documentElement.clientWidth;
 		const vh = doc.documentElement.clientHeight;
@@ -572,9 +570,8 @@ export class StatusView extends ItemView {
 		let top = r.bottom + 6;
 		if (top + h > vh - 6) top = r.top - h - 6;
 		if (top < 6) top = 6;
-		el.style.left = `${String(Math.round(left))}px`;
-		el.style.top = `${String(Math.round(top))}px`;
-		el.style.visibility = "";
+		el.setCssStyles({ left: `${String(Math.round(left))}px`, top: `${String(Math.round(top))}px` });
+		el.addClass("is-cal-tip-shown");
 		this.calTipEl = el;
 		const onScroll = (): void => this.hideCalTip();
 		doc.addEventListener("scroll", onScroll, true); // 捕获阶段＝面板内层滚动也收得来
