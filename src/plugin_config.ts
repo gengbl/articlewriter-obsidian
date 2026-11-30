@@ -4,12 +4,16 @@
 // 注意：本插件依赖桌面端运行环境与 LLM 接口，且 api_key 以明文存于 data.json。
 // 为了避免移动端环境/本地服务兼容性问题，插件声明为 desktop-only；请勿将 .obsidian 同步/共享到不可信位置。
 
-/** 插件显示名（v0.4.15+ 中文名＝构文）：与 manifest.name/displayName 同口径——Obsidian「设置 → 第三方插件列表」按 manifest.name 显示，
- *  所有面向用户的「设置 → …」提示统一引用本常量，避免界面标签与提示文案漂移。改中文名只改这里＋manifest.json 两处。 */
+/** 插件中文名（v0.4.15+ ＝构文）：只用于文档标题、「关于」页与 manifest.description 文案。
+ *  ⚠️ **不能进 manifest.name**：Obsidian 社区插件目录只接受 ASCII 插件名，写中文名会被校验器
+ *  判定「The name … is not allowed in the directory」并把条目从市场隐藏（v0.4.15 实测踩坑）。 */
 export const PLUGIN_NAME_CN = "构文";
-export const PLUGIN_LABEL = `ArticleWriter ${PLUGIN_NAME_CN}`;
+/** 市场/设置侧栏/第三方插件列表里显示的名字＝manifest.name（务必保持与之一致）；
+ *  所有面向用户的「Obsidian 设置 → …」提示统一引用本常量，避免提示与界面对不上。 */
+export const PLUGIN_LABEL = "ArticleWriter";
 
-export const LLM_PROVIDER_OPTIONS = ["openai-compatible", "deepseek", "qwen"] as const;export type LlmProviderType = (typeof LLM_PROVIDER_OPTIONS)[number];
+export const LLM_PROVIDER_OPTIONS = ["openai-compatible", "deepseek", "qwen"] as const;
+export type LlmProviderType = (typeof LLM_PROVIDER_OPTIONS)[number];
 
 export function normalizeLlmProvider(value?: string): LlmProviderType {
 	const raw = (value ?? "").trim().toLowerCase();
