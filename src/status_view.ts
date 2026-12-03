@@ -1,4 +1,5 @@
 import { ItemView, setTooltip, TFile, WorkspaceLeaf } from "obsidian"; // activeDocument（＝当前活动文档，popout 窗下才是 document）是 obsidian.d.ts 的全局声明＝直接引用
+import { AW_ICON_ID } from "./icons"; // v0.4.20+：写字台 tab 头图标＝自绘品牌图标（与 ribbon 同源，icons.ts 无依赖＝无循环 import）
 import { addTreeCaretPh, addTreeIcon, attachOutsideClose } from "./modals"; // v0.4.11+：树节点前导图标／隐形 caret 占位＋「点外部即收」共用件＝与弹窗里的场景树同一套（modals 不 import 本文件＝无循环依赖）
 import { formatLocalDateTime, storyDisplayName } from "./story_types";
 import { PROMPT_DOCS_CHAPTER, PROMPT_DOCS_ROOT, PROMPT_DOCS_VOLUME } from "./prompts";
@@ -268,7 +269,7 @@ export class StatusView extends ItemView {
 	}
 
 	getIcon(): string {
-		return "book-open";
+		return AW_ICON_ID; // v0.4.20+：写字台 tab 头图标换成自绘品牌图标（与左侧 ribbon 同一个 addIcon 注册项＝改图标只改 src/icons.ts 一处）
 	}
 
 	async onOpen(): Promise<void> {

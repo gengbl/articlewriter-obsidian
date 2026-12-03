@@ -9,7 +9,7 @@
 | 原始素材（入库，`res/`） | `res/logo.png`（1536² 3D 瓷砖稿）、`res/Sidebar.png`（1536² 深色浮雕版）、`res/head.png`（2752×928 图标＋「构文」字标横幅） | ⚠️ 三张都**没有 alpha**：「透明背景」是画上去的浅灰棋盘／白底（四角 ≈(240,240,245)／(254,254,254)）。直接当图标＝带一块灰底 |
 | 生成脚本 | `scripts/make_icons.py` | 确定性流水线（不调模型）。`python3 scripts/make_icons.py [--src-dir res] [--out res/icons] [--docs-out …] [--head-out …] [--head-width 720]` |
 | 中间产物（`res/icons/`，**全部 .gitignore**） | `master-1024.png`／`articlewriter-{16..512}.png`／`flat-*`／`mono-{dark,light,brand}-*`／`brand-tile-1024.png`／`fullbleed-{256,512,1024}.png`／`head-transparent.png`／`articlewriter.ico`／`articlewriter-flat.ico`／`favicon.ico`／`articlewriter.icns` | 需要时可重产＝不入库；见下方脚本要点 |
-| 矢量源（手写，入库） | `res/icons/articlewriter-glyph.svg`（彩色扁平）、`res/icons/articlewriter-glyph-mono.svg`（`stroke="currentColor"` 描线） | **小尺寸与 UI 的唯一真相**：16/24px 下 3D 渲染稿会糊，描线版不糊 |
+| 矢量源（手写，入库） | `res/icons/articlewriter-glyph.svg`（彩色扁平＝光栅化成 `flat-*.png`）、`articlewriter-glyph-mono.svg`（`stroke="currentColor"` 描线）、`articlewriter-ribbon.svg`（彩色＋`var()` 主题化＝`src/icons.ts` 的主图设计稿） | **小尺寸与 UI 的唯一真相**：16/24px 下 3D 渲染稿会糊，矢量版不糊 |
 | **入库成品（唯一进 git 的两张图）** | `docs/articlewriter-icon.png`（256px 方形图标，≈60KB）、`docs/articlewriter-head.png`（754×316 横幅卡片，≈157KB） | 都走 esbuild `.png=dataurl` 内联进 `release/main.js`（base64 约 80KB／210KB＝**加图要算 main.js 体积**）；README `<img>` 也 src 前者 |
 
 脚本关键处理（踩过的坑都在里面）：
@@ -37,12 +37,15 @@
 - `ArticleWriterSettingTab.getSettingDefinitions()` **首项**＝`render` 形态（`SettingDefinitionRender`）：`name`/`desc` 由声明式框架渲染（名称＝`构文（ArticleWriter）`、描述＝版本＋一句话），`render(setting)` 只做两件事——给行挂 `.aw-settings-brand`、把 `<img class="aw-brand-icon" src=USAGE_ICON_DATA_URL>` 建在 `setting.infoEl` 再 `insertBefore(img, infoEl.firstChild)` 挪到名称之前（⚠️ `SettingDefinitionBase.name` 是必填、没有 hideName，别用空串占名＝搜索里出现空行；图标插 `infoEl` 而不是 `settingEl`，样式才走 `.setting-item-info` 的 flex）。
 - 样式＝`styles.css` 的 `.aw-settings-brand`（`.setting-item-info` 改 flex＋`gap:14px`；图标 56px、圆角 12px；`.is-phone` 降到 44px）。注意设置页里 `.aw-settings-form .setting-item-info` 有两条同名规则（max-width 80% 那条在前），别改错处。
 
-## 出口 3：ribbon 与命令图标（矢量）
+## 出口 3：ribbon／写字台 tab／命令图标（矢量＝`res/icons/articlewriter-ribbon.svg`）
 
-- `src/icons.ts`：`AW_ICON_ID = "articlewriter"`、`AW_ICON_SVG`＝**只放 `<svg>` 内部内容**（Obsidian 自己外套 `viewBox="0 0 24 24"`＋`fill=none`＋`stroke=currentColor`）。组上写 `stroke-width="1.7"`＝18px 瓷砖里放四组元素仍读得清。
-- `onload()` 里先 `addIcon(AW_ICON_ID, AW_ICON_SVG)`（obsidian 模块级 API），再 `this.addRibbonIcon(AW_ICON_ID, …)`（替掉旧的 `book-open`）。
-- `awCmd(id, name, cb, opts)` 新增 `opts.icon`→仅对进命令面板白名单（`PALETTE_COMMAND_IDS`，现只有 `cli`）的命令有意义：`addCommand({id, name, icon, callback})`＝系统 Ctrl+P 列表里带自绘图标。
-- 改图标几何＝同时改 `res/icons/articlewriter-glyph-mono.svg` 与 `src/icons.ts`（两者必须同口径，SVG 文件是设计稿、`icons.ts` 是运行时事实源）。
+- `src/icons.ts` 两个常量：`AW_ICON_ID = "articlewriter"`；**`AW_ICON_SVG`＝品牌彩色主图**（深色瓷砖＋白纸折角＋两条紫色滑杆，无星芒＝24px 下星芒会糊成一个十字）；**`AW_ICON_MONO_SVG`＝单色描线版**（吃 currentColor，留给面板内 16px 小图标）。两者都**只放 `<svg>` 内部内容**（Obsidian 外套 `viewBox="0 0 24 24"`＋`fill=none`＋`stroke=currentColor`）。
+- **颜色走 CSS 变量**：`addIcon()` 注入的是**内联 SVG**＝插件 `styles.css` 的变量会级联进来，所以瓷砖/纸/折角/紫色件写成 `var(--aw-icon-tile,#2B303C)` 这种「变量＋兜底色」。`styles.css` 里 `body`（浅主题）／`body.theme-dark`（深主题＝瓷砖提到 `#464F61`）各一档 ⚠️ **Obsidian 把 `theme-dark`/`theme-light` 挂在 `<body>` 上**＝必须写 `body.theme-dark`，写 `.theme-dark body` 匹配不到。不改的话深侧栏底下 `#2B303C` 的瓷砖会化进背景（只剩白纸）。
+- 接线点（三处，全部同一个 ID＝改图标只改 `src/icons.ts`）：`main.ts` ribbon `addRibbonIcon(AW_ICON_ID, "打开写字台…")`；**`status_view.getIcon()` 返回 `AW_ICON_ID`**＝写字台 tab 头图标（旧值 `book-open`）；`awCmd("cli", …, { icon: AW_ICON_ID })`＝系统命令面板那一条的图标。
+- 改几何＝同步 `res/icons/articlewriter-ribbon.svg`（设计稿，var 写法与 TS 一致）与 `src/icons.ts`；两者一致性可用「剥掉空白后字符串相等」核（脚本：抽 `AW_ICON_SVG` 数组里的字符串字面量拼回，注意数组元素**单双引号混用**＝正则要同时吃 `'…'` 与 `"…"`）。
+- 注册时机：`onload()` 里**先** `addIcon(AW_ICON_ID, AW_ICON_SVG)`（obsidian 模块级 API）、再 `addRibbonIcon(...)`／`getIcon()` 才认这个 ID。
+- `awCmd(id, name, cb, opts)` 的 `opts.icon` 只对进命令面板白名单（`PALETTE_COMMAND_IDS`，现只有 `cli`）的命令有意义：`addCommand({id, name, icon, callback})`＝系统 Ctrl+P 列表里带自绘图标；其余命令不进系统面板＝`icon` 无意义。
+- 单色描线版的设计稿＝`res/icons/articlewriter-glyph-mono.svg`（与 `AW_ICON_MONO_SVG` 同口径）；彩色位图小尺寸套（`flat-*.png`）由 `res/icons/articlewriter-glyph.svg` 光栅化，供 Obsidian 之外的宿主用。
 
 ## 出口 4：README / README_ZN
 

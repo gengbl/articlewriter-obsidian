@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+  <!-- ribbon／写字台 tab 用＝品牌彩色版；与 src/icons.ts 的 AW_ICON_SVG 同一几何（改一处必改另一处）。
+       颜色写成 var(--aw-icon-*, 兜底色)＝Obsidian 里 addIcon 注入的是内联 SVG，插件 styles.css 的变量会级联进来，
+       深浅主题各调一档（深底上深色瓷砖会化进背景）。瓷砖外圈 stroke=currentColor＝跟随主题的细描边。 -->
+  <g stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.7" y="2.7" width="18.6" height="18.6" rx="5.2" fill="var(--aw-icon-tile,#2B303C)" stroke="currentColor"/>
+    <path d="M8.3 5.9h5.6l2.4 2.4v9.8a1.5 1.5 0 0 1-1.5 1.5H8.3A1.5 1.5 0 0 1 6.8 18.1V7.4A1.5 1.5 0 0 1 8.3 5.9z" fill="var(--aw-icon-paper,#FDFDFC)" stroke="none"/>
+    <path d="M13.9 5.9l2.4 2.4h-2.4z" fill="var(--aw-icon-fold,#D5D9E2)" stroke="none"/>
+    <path d="M7.6 12.1h8.8M7.6 16.4h8.8" stroke="var(--aw-icon-accent,#8B5CF6)" stroke-width="1.6"/>
+    <rect x="9.4" y="10.7" width="3.2" height="2.8" rx="1.1" fill="var(--aw-icon-knob,#7C5CF7)" stroke="none"/>
+    <rect x="12.6" y="15" width="3.2" height="2.8" rx="1.1" fill="var(--aw-icon-knob,#7C5CF7)" stroke="none"/>
+  </g>
+</svg>
