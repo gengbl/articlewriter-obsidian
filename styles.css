@@ -2182,26 +2182,6 @@
 	max-width: 80%; /* 放宽左侧文字说明（基础 .aw-form 的 60% 封顶在设置页放宽） */
 }
 
-/* v0.4.20+ 品牌图标（ribbon／写字台 tab＝`addIcon()` 注入的内联 SVG）配色变量：
-   SVG 内写 `var(--aw-icon-tile,#2B303C)` 之类＝兜底色在浅主题用，深色主题整体提一档
-   （实测深色侧栏底下 #2B303C 的瓷砖会化进背景，提到 #464F61 才保得住轮廓）。
-   ⚠️ Obsidian 把 `theme-dark`/`theme-light` 挂在 `<body>` 上＝选择器要写 `body.theme-dark`，不是 `.theme-dark body`。 */
-body {
-	--aw-icon-tile: #2b303c;
-	--aw-icon-paper: #fdfdfc;
-	--aw-icon-fold: #d5d9e2;
-	--aw-icon-accent: #8b5cf6;
-	--aw-icon-knob: #7c5cf7;
-}
-
-body.theme-dark {
-	--aw-icon-tile: #464f61;
-	--aw-icon-paper: #fbfbfd;
-	--aw-icon-fold: #c7cdd8;
-	--aw-icon-accent: #a78bfa;
-	--aw-icon-knob: #8b5cf6;
-}
-
 /* v0.4.20+ 设置页顶部品牌块＝插件图标＋名称/版本（图片事实源＝docs/articlewriter-icon.png，随包内 dataurl 直接喂 `<img>`；
    名称/描述由声明式框架渲染（name/desc），render 只把 `<img>` 插到 info 列最前＝info 改成图标＋文字并排） */
 .aw-settings-form .setting-item.aw-settings-brand {

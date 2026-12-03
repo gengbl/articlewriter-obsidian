@@ -1,8 +1,7 @@
-import { addIcon, App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type Hotkey, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
+import { App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type Hotkey, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
 import { ActionItem, ActionMenuModal, AddCharacterModal, RelationshipModal, AwGuideModal, AwModal, AutoBookConfigInput, AutoBookConfigModal, AutoBookInput, AutoBookModal, BookSkillPhaseModal, ChapterListModal, CharacterEditModal, CliPaletteModal, type CliInvocation, ConfirmModal, DocEditConfirmModal, ExportPromptsSelectModal, FixRefsReviewModal, FolderPickerModal, InspirationKitModal, MergeCharacterModal, MultiFieldModal, NewFilePickerModal, NewStoryInput, NewStoryModal, PanelLine, SaveReplyModal, SceneEditModal, type SceneEditResult, type SceneRelEdit, SkillEditModal, SkillPickerModal, SkillRangeModal, StoryMetaModal, StoryMetaInput, StoryPickerModal, TextAreaPrompt, TextPanelModal, TextInputModal, VaultFilePickerModal, VolumeBatchCreateModal, ensureParentFolders } from "./modals";
 import { buildToolArgs, CLI_ACTIONS, cliFilterAiActions, cliShouldShowToolOutput, hotkeyToString, mergedCliActions, parseHotkeyString } from "./cli_palette"; // v0.4.13+（cli-driver）命令行面板＝参数解析＋热键串解析纯口径（动作表＋候选合并由 modals.CliPaletteModal 消费，见该文件头注；v0.4.20+ cliFilterAiActions＝「启用AI」关闭时摘掉 AI 候选）
 import { errMsg } from "./err"; // v0.4.13+ 命令行执行异常转文本共用件
-import { AW_ICON_ID, AW_ICON_SVG } from "./icons"; // v0.4.20+ 自绘图标（瓷砖＋白纸折角＋滑杆）＝ribbon／命令图标事实源
 import type { AddCharacterResult, RelationshipFormResult, CharacterEditResult, CharacterScopeOption, MergeCharacterResult, MergeCharacterTargetOption, MultiSelGroup, SaveReplyResult, SkillEditResult, SkillLevel } from "./modals";
 import { parseBookSkill, type BookSkillSpec } from "./book_skill"; // v0.4.1+ 旧「案头资料/」建书技能文件解析（仅供一次性迁移；建书配置已并入《故事状态.md》auto_book 块）
 import { LlmChatView } from "./llm_chat_view";
@@ -245,11 +244,10 @@ export default class ArticleWriterPlugin extends Plugin {
 	private static readonly PALETTE_IDS = PALETTE_COMMAND_IDS;
 
 	/** 统一注册入口：一律进 awCommands 表；仅 PALETTE_IDS 命中的同时 addCommand 进核心命令面板（默认热键另走 applyCliHotkey）。
-	 *  v0.4.20+ `opts.ai`＝需要 LLM 的命令打此标记（AI 关闭时「命令行」不出该候选；执行侧另有 getPhaseLlmSetup 硬关兜底）；
-	 *  `opts.icon`＝核心面板里该命令的图标 ID（只对进白名单的命令有意义） */
-	private awCmd(id: string, name: string, callback: () => unknown, opts?: { ai?: boolean; icon?: string }): void {
+	 *  v0.4.20+ `opts.ai`＝需要 LLM 的命令打此标记（AI 关闭时「命令行」不出该候选；执行侧另有 getPhaseLlmSetup 硬关兜底） */
+	private awCmd(id: string, name: string, callback: () => unknown, opts?: { ai?: boolean }): void {
 		this.awCommands.set(id, { name, callback, ...(opts?.ai === true ? { ai: true } : {}) });
-		if (ArticleWriterPlugin.PALETTE_IDS.has(id)) this.addCommand({ id, name, icon: opts?.icon, callback }); // 默认热键不经 addCommand 传入（obsidianmd/no-default-hotkeys 建议＋eslint-comments 禁定向 disable）＝由 applyCliHotkey 走核心 addDefaultHotkeys 挂
+		if (ArticleWriterPlugin.PALETTE_IDS.has(id)) this.addCommand({ id, name, callback }); // 默认热键不经 addCommand 传入（obsidianmd/no-default-hotkeys 建议＋eslint-comments 禁定向 disable）＝由 applyCliHotkey 走核心 addDefaultHotkeys 挂
 	}
 
 	/** v0.4.15+ 命令面板收口的升级回落：老版本（≤0.4.14）曾把 12 条核心命令 addCommand，退出白名单后核心侧可能仍留着这些注册
@@ -425,7 +423,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("relationship-panel", "打开人物关系面板（汇总书/卷/章三层关系，按类型·状态带图标展示，点击打开来源文档）", () => void this.openRelationshipPanel());
 		this.awCmd("timeline-panel", "打开时间线面板（汇总书/卷/章三层《时间线.md》事件流，按时间点数值升序自上而下展示，支持节点增删改与关联跳转）", () => void this.openTimelinePanel());
 		this.awCmd("scene-panel", "打开场景面板（汇总书/卷/章三层《场景.md》，卡片式展示）", () => void this.openScenePanel()); // v0.4.7+ 场景面板
-		this.awCmd("cli", "命令行", () => this.openCliPalette(), { icon: AW_ICON_ID }); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注。v0.4.15+ 起＝系统命令面板里本插件唯一一条，名字保持短（用法提示在模态框 placeholder 与候选 hint 里）；v0.4.20+ 带自绘图标
+		this.awCmd("cli", "命令行", () => this.openCliPalette()); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注。v0.4.15+ 起＝系统命令面板里本插件唯一一条，名字保持短（用法提示在模态框 placeholder 与候选 hint 里）
 		this.retirePaletteCommands(); // v0.4.15+ 清掉老版本注册进 Ctrl+P 的其余 ArticleWriter 命令（白名单只剩「命令行」）
 		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
 
@@ -437,9 +435,9 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerView(TimelineView.VIEW_TYPE, (leaf) => new TimelineView(leaf, () => this.getTimelineSnapshot(), () => this.getTimelineCharOptions())); // v0.2.x+：时间线面板；v0.3.3+ 合并大事件：可编辑（节点增删改写回《时间线.md》），人物候选走 getTimelineCharOptions
 		this.registerView(SceneView.VIEW_TYPE, (leaf) => new SceneView(leaf, () => this.getSceneSnapshot(), (moved) => this.moveSceneFlow(moved), (at) => this.addSceneFlow(undefined, at), (row) => this.editSceneFlow(row), (row) => this.deleteSceneFlow(row), (row, at) => this.addSceneFlow(row, at), (name) => this.openTimelineEventFlow(name))); // v0.4.7+：场景面板（卡片画布；写回＝整组位置拖动/新增/编辑/删除/添加子场景五流程；v0.4.9+ 新增可带画布落点＝空白处右键「在此添加场景」；v0.4.8+ 卡片「🕐」区事件点击＝跳时间线面板定位）
 		// v0.4.14+ LLM 对话／人物关系／时间线／场景四面板的 ribbon 图标均已移除＝入口收口到写字台「面板快捷行」（＋「命令行」）
-		// v0.4.20+：ribbon 图标换成自绘图标（先注册进图标库＝addIcon 是 obsidian 模块级 API；ID 也用作 Command.icon）
-		addIcon(AW_ICON_ID, AW_ICON_SVG);
-		this.addRibbonIcon(AW_ICON_ID, "打开写字台（当前书/章节/文件）", () => void this.openStatusPanel());
+		// v0.4.20+ 曾把 ribbon 换成自绘品牌图标（addIcon＋status_view.getIcon），用户看过后要求换回系统图标＝不再自绘；
+		//   设计稿仍留在 res/icons/articlewriter-ribbon.svg（想接回＝恢复 addIcon＋两处 AW_ICON_ID，一行即可）
+		this.addRibbonIcon("book-open", "打开写字台（当前书/章节/文件）", () => void this.openStatusPanel());
 		// v0.4.14+ 人物关系／时间线／场景三面板的 ribbon 图标已移除＝入口收口到写字台「三面板快捷行」（＋「命令行」）
 		this.addSettingTab(new ArticleWriterSettingTab(this));
 
