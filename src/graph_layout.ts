@@ -31,9 +31,15 @@ const LABEL_ROOM = 62;
 /** 两轴铺满画布时长宽比最多放大到几倍（再大就把图拽歪了） */
 const ASPECT_CAP = 2;
 
-/** 退火后的硬碰撞消解：轮数上限与「两个圆点之间至少留的空隙」（这点空隙也是给角色名的呼吸位） */
+/** 退火后的硬碰撞消解：轮数上限与「两个圆点之间至少留的空隙」。
+ *  v0.4.18+（用户两轮反馈＝「人物多的时候画上去还是拥挤」）＝这个 20px 只够圆点不互相压着，**角色名（3～8 个汉字宽 36～144px）照样糊在一片**；
+ *  实测 80 人物在窄侧栏里最小圆心距只剩 13.6px。抬到 40（＝两个人物最近隔 `2r+40` ≈ 68～108px，名字有横向呼吸位），
+ *  并导出给单测钉住（`graphContentBox` 的面积估算与这里**同一个间距口径**，两处必须一致，否则「该开多大画布」与实际摆开的最小间距脱节）。 */
 const COLLIDE_PASSES = 24;
-const COLLIDE_GAP = 20;
+export const COLLIDE_GAP = 40;
+
+/** 「消碰撞 ⇄ 摊满画布」交替的轮数（v0.4.18+＝两者互相拆台，一轮做不干净；末轮必须是摊满） */
+const FIT_PASSES = 3;
 
 /** 度数→节点圆半径：连线越多（＝越像主角）点越大，幅度放得比较开，一眼能看出主次（上下限固定，最大不超过小图里一个角色名的宽度） */
 export function nodeRadius(degree: number): number {
@@ -177,6 +183,52 @@ export interface ForceLayoutParams {
 	centerName?: string;
 }
 
+/** v0.4.18+ 画布最多放大到视口的几倍：需求再大也不无限撑（过大＝100% 下要走很远）。
+ *  2.5 倍在 40 人物以上就**卡住**（撑不够→硬碰撞被压缩→还是挤），抬到 6 倍：人物多＝老老实实把画布拉到两三千米见方去滚动/平移，
+ *  而不是把点压在一起；面板可视区不变＝多出来的一截由 `CanvasPanel` 的滚动/虚拟平移消化。 */
+const CONTENT_EXPAND_CAP = 6;
+
+/** 面积估算的富余系数：力导向不是最密堆积（弧线要空间、角色名要呼吸），在密铺面积上再乘这一截 */
+const PACK_SLACK = 1.7;
+
+/** 三角密铺下「每个点占多大地方」的面积系数（中心间距 d 时＝(√3/2)·d² ≈ 0.866·d²） */
+const HEX_AREA_FACTOR = 0.866;
+
+/** `graphContentBox` 参数（与 `forceLayout` 的 pad 用同一个值，两处的内框口径才对得上） */
+export interface ContentBoxParams {
+	pad?: number;
+	cap?: number;
+}
+
+/**
+ * **画布该开多大**（v0.4.18+＝用户要求「关系网很大时把绘制范围也扩大，不要挤成一团」）：
+ * 面板可视区装不下这么多人物时，把**内容框**按比例扩大（面板本身不变＝超出部分走滚动/平移，或「适应全图」整体缩小看全貌）。
+ * 估算口径：每个人物按 `2r_i + COLLIDE_GAP` 要一个中心间距（＝硬碰撞真正要求的两圆心最近距离），
+ * 人数 × 三角密铺面积 × `PACK_SLACK` 富余 ＝ 需求面积；需求 > 视口内框面积（横向已含 `LABEL_ROOM` 给名字让位）
+ * 就把两轴同比例放大 √(需求/现有)（同比例＝长宽比不变、构图不歪），倍率封顶 `cap`（默认 `CONTENT_EXPAND_CAP`）。
+ * 人数 <2 或视口小到内框都不成立（≤0）＝原样返回不放大（交给面板下限与力导向自己的夹取）。
+ */
+export function graphContentBox(
+	nodes: GraphRankNode[],
+	vw: number,
+	vh: number,
+	params: ContentBoxParams = {},
+): { W: number; H: number; expanded: boolean } {
+	const pad = params.pad ?? 56;
+	const cap = params.cap ?? CONTENT_EXPAND_CAP;
+	const innerW = vw - 2 * (pad + LABEL_ROOM);
+	const innerH = vh - 2 * pad;
+	if (nodes.length < 2 || innerW <= 0 || innerH <= 0) return { W: vw, H: vh, expanded: false };
+	let dsum = 0;
+	for (const n of nodes) dsum += 2 * nodeRadius(n.degree) + COLLIDE_GAP;
+	const d = dsum / nodes.length;
+	const need = HEX_AREA_FACTOR * nodes.length * d * d * PACK_SLACK;
+	const avail = innerW * innerH;
+	if (need <= avail) return { W: vw, H: vh, expanded: false };
+	const f = Math.min(cap, Math.sqrt(need / avail));
+	return { W: Math.round(vw * f), H: Math.round(vh * f), expanded: true };
+}
+
 /** 确定性伪随机（同输入同输出：切筛选/重渲染不会跳位） */
 function lcg(seed: number): () => number {
 	let s = seed % 2147483648;
@@ -305,28 +357,38 @@ export function forceLayout(nodes: GraphRankNode[], edges: GraphEdgeLike[], para
 	// （横向内框已含 LABEL_ROOM 给角色名让位；上下限按锚点分别算，所以「把主角提上去」不会把顶上的人挤出画布）。
 	const anchorX = W / 2;
 	const anchorY = hasCenter ? H / 2 : H / 2 - hubUp * (H / 2 - pad); // 指定中心人物＝钉在画布正中；度数枢纽沿用 hubUp 上提
-	const hubX = x[hub];
-	const hubY = y[hub];
-	let sx = Infinity;
-	let sy = Infinity;
-	for (let i = 0; i < n; i++) {
-		const rx = x[i] - hubX;
-		const ry = y[i] - hubY;
-		if (rx > 0) sx = Math.min(sx, (W - padX - anchorX) / rx);
-		else if (rx < 0) sx = Math.min(sx, (anchorX - padX) / -rx);
-		if (ry > 0) sy = Math.min(sy, (H - pad - anchorY) / ry);
-		else if (ry < 0) sy = Math.min(sy, (anchorY - pad) / -ry);
+	/** 把当前点集按「刚好不出内框」的最大比例摊开（**以枢纽为不动点**＝摊完枢纽恰好落在锚点上）。
+	 *  v0.4.18+ 抽成闭包＝下面要与硬碰撞交替跑：两者互相拆台（摊满会把点挤到一起、消碰撞又把点推出内框），
+	 *  旧版只做一轮「摊满→消碰撞」＝点集溢出内框→`alignShift` 整体挪回时把中心人物从正中推歪、边缘点还要被最后那道夹保压扁。 */
+	const fitToBox = (): void => {
+		const hubX = x[hub];
+		const hubY = y[hub];
+		let sx = Infinity;
+		let sy = Infinity;
+		for (let i = 0; i < n; i++) {
+			const rx = x[i] - hubX;
+			const ry = y[i] - hubY;
+			if (rx > 0) sx = Math.min(sx, (W - padX - anchorX) / rx);
+			else if (rx < 0) sx = Math.min(sx, (anchorX - padX) / -rx);
+			if (ry > 0) sy = Math.min(sy, (H - pad - anchorY) / ry);
+			else if (ry < 0) sy = Math.min(sy, (anchorY - pad) / -ry);
+		}
+		if (!Number.isFinite(sx)) sx = 1; // 全都重合在枢纽上（如只有一个角色）：没有展开的余地，保持原样
+		if (!Number.isFinite(sy)) sy = 1;
+		const tighter = Math.min(sx, sy); // 长宽比最多拉 ASPECT_CAP 倍，免得一条直线被拽成满屏
+		sx = Math.min(sx, tighter * ASPECT_CAP);
+		sy = Math.min(sy, tighter * ASPECT_CAP);
+		for (let i = 0; i < n; i++) {
+			x[i] = anchorX + (x[i] - hubX) * sx;
+			y[i] = anchorY + (y[i] - hubY) * sy;
+		}
+	};
+	// 交替收敛（v0.4.18+）＝消碰撞→摊满→消碰撞→摊满，**最后一趟必须是摊满**：点集必落在内框内＝`alignShift` 与夹保都不再形变布局，
+	// 中心人物也真的钉在正中。大图＝画布已经按人数撑大过（`graphContentBox` 与这里同一个间距口径）＝摊满比例≈1＝间距不被压缩。
+	for (let round = 0; round < FIT_PASSES; round++) {
+		relaxCollisions();
+		fitToBox();
 	}
-	if (!Number.isFinite(sx)) sx = 1; // 全都重合在枢纽上（如只有一个角色）：没有展开的余地，保持原样
-	if (!Number.isFinite(sy)) sy = 1;
-	const tighter = Math.min(sx, sy); // 长宽比最多拉 ASPECT_CAP 倍，免得一条直线被拽成满屏
-	sx = Math.min(sx, tighter * ASPECT_CAP);
-	sy = Math.min(sy, tighter * ASPECT_CAP);
-	for (let i = 0; i < n; i++) {
-		x[i] = anchorX + (x[i] - hubX) * sx;
-		y[i] = anchorY + (y[i] - hubY) * sy;
-	}
-	relaxCollisions(); // 摊开后可能又挤到一起，再消解一轮
 	let topY = Infinity;
 	let bottomY = -Infinity;
 	let leftX = Infinity;

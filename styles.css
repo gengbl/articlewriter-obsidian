@@ -3119,6 +3119,11 @@
 	font-size: var(--font-ui-small);
 	font-weight: var(--font-semibold);
 }
+/* v0.4.18+ 设置行说明只留短句、完整口径挂 title 悬停看：光标变问号＝提示可悬停
+   （手机端没有 hover＝短句本身已够用，故不做 nowrap/ellipsis，允许自然换行） */
+.aw-hint {
+	cursor: help;
+}
 .aw-llm-input,
 .aw-llm-select {
 	flex: 1 1 auto;
@@ -3853,3 +3858,652 @@
 	white-space: pre-wrap;
 	font-size: 0.9em;
 }
+
+/* v0.4.18+ 对话工具改文档的人证确认框：逐处 ± 预览（等宽、限高可滚动，长 diff 不撑爆弹窗） */
+.aw-edit-diff {
+	max-height: 46vh;
+	overflow: auto;
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-family: var(--font-monospace);
+	font-size: 0.85em;
+	line-height: 1.5;
+	margin: 8px 0;
+	padding: 8px 10px;
+	border-radius: var(--radius-s);
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+}
+
+/* v0.4.19+ 仪表盘：文档区自绘视图（当前状态·环状编写进度·码字统计·卷状态·码字日历） */
+.aw-st-status-title-clickable {
+	cursor: pointer;
+	user-select: none;
+}
+
+.aw-st-status-title-clickable:hover {
+	color: var(--text-accent);
+}
+
+.aw-db-doc {
+	max-width: 780px;
+	margin: 0 auto;
+	padding: 28px 36px 72px;
+}
+
+.aw-db-view-head {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 10px;
+}
+
+.aw-db-view-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 1.6em;
+	font-weight: 700;
+	letter-spacing: 0.01em;
+}
+
+.aw-db-view-icon {
+	display: flex;
+	align-items: center;
+	color: var(--text-accent);
+}
+
+.aw-db-view-icon svg {
+	width: 26px;
+	height: 26px;
+}
+
+.aw-db-view-sub {
+	color: var(--text-muted);
+	font-size: 0.9em;
+}
+
+.aw-db-refresh {
+	margin-left: auto;
+	white-space: nowrap;
+}
+
+.aw-db-body {
+	display: block;
+}
+
+.aw-db-section {
+	margin: 0 0 26px;
+}
+
+.aw-db-sec-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 0 0 10px;
+	padding: 0 0 6px;
+	font-size: 1.12em;
+	font-weight: 600;
+	border-bottom: 1px solid var(--background-modifier-border);
+	cursor: pointer; /* v0.4.19+：整块可折叠＝点标题行开合 */
+	user-select: none;
+}
+
+/* 折叠 caret（▾/▸）：固定宽＝开合时标题不左右跳 */
+.aw-db-sec-caret {
+	flex: 0 0 auto;
+	width: 0.8em;
+	color: var(--text-faint);
+	font-size: 0.9em;
+}
+
+/* 折叠态：正文隐藏、标题下边距收窄（只剩一行标题） */
+.aw-db-section.is-collapsed .aw-db-sec-head {
+	margin-bottom: 0;
+}
+
+.aw-db-section.is-collapsed .aw-db-sec-body {
+	display: none;
+}
+
+.aw-db-sec-icon {
+	display: flex;
+	align-items: center;
+	color: var(--text-muted);
+}
+
+.aw-db-sec-icon svg {
+	width: 16px;
+	height: 16px;
+}
+
+.aw-db-sec-body {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.aw-db-kv {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	padding: 2px 0;
+	border-top: 1px dashed var(--background-modifier-border);
+}
+
+.aw-db-kv:first-child {
+	border-top: none;
+}
+
+.aw-db-k {
+	flex: 0 0 6.5em;
+	color: var(--text-muted);
+	font-size: 0.92em;
+}
+
+.aw-db-v {
+	flex: 1;
+	min-width: 0;
+	word-break: break-word;
+}
+
+/* 环状编写进度：全书 / 当前章两环并排，窄屏自动换行 */
+.aw-db-rings {
+	display: flex;
+	gap: 24px;
+	flex-wrap: wrap;
+}
+
+.aw-db-ring-card {
+	display: flex;
+	flex: 1 1 220px;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	min-width: 200px;
+}
+
+/* v0.4.19+：可双击的环卡片（当前章进度＝打开当前章准备写作） */
+.aw-db-ring-card.is-clickable {
+	cursor: pointer;
+	border-radius: var(--radius-m);
+}
+
+.aw-db-ring-card.is-clickable:hover .aw-db-ring-title {
+	color: var(--text-accent);
+}
+
+.aw-db-ring {
+	position: relative;
+	width: 150px;
+	height: 150px;
+}
+
+.aw-db-ring-svg {
+	width: 150px;
+	height: 150px;
+	transform: rotate(-90deg);
+}
+
+.aw-db-ring-bg {
+	fill: none;
+	stroke: var(--background-modifier-border);
+	stroke-width: 10;
+}
+
+.aw-db-ring-fg {
+	fill: none;
+	stroke: var(--interactive-accent);
+	stroke-width: 10;
+	stroke-linecap: round;
+	transition: stroke-dashoffset 0.4s ease;
+}
+
+.aw-db-ring-label {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+}
+
+.aw-db-ring-pct {
+	font-size: 1.55em;
+	font-weight: 700;
+	line-height: 1.1;
+}
+
+.aw-db-ring-cap {
+	color: var(--text-muted);
+	font-size: 0.78em;
+}
+
+.aw-db-ring-title {
+	font-weight: 600;
+}
+
+.aw-db-ring-sub {
+	max-width: 280px;
+	color: var(--text-muted);
+	font-size: 0.85em;
+	line-height: 1.5;
+	text-align: center;
+}
+
+.aw-db-list {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.aw-db-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 2px;
+	border-top: 1px dashed var(--background-modifier-border);
+}
+
+.aw-db-row:first-child {
+	border-top: none;
+}
+
+.aw-db-row.is-current {
+	background: var(--background-modifier-hover);
+	border-radius: var(--radius-s);
+}
+
+.aw-db-row-main {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.aw-db-row-tag {
+	flex: 0 0 auto;
+	max-width: 8em;
+	color: var(--text-muted);
+	font-size: 0.85em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.aw-db-row-meta {
+	flex: 0 0 auto;
+	color: var(--text-muted);
+	font-size: 0.88em;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.aw-db-badge {
+	flex: 0 0 auto;
+	padding: 0 6px;
+	border-radius: 999px;
+	font-size: 0.78em;
+	line-height: 1.7;
+	color: var(--text-on-accent);
+	background: var(--interactive-accent);
+}
+
+.aw-db-note {
+	margin-top: 4px;
+	color: var(--text-muted);
+	font-size: 0.88em;
+}
+
+.aw-db-empty {
+	padding: 6px 0;
+	color: var(--text-muted);
+}
+
+.aw-db-error {
+	color: var(--text-error);
+}
+
+/* 码字柱状图（v0.4.19+）：三项指标同图不同色，横向滚动；左轴字数、右轴分钟 */
+.aw-db-chart {
+	--aw-db-color-chars: var(--interactive-accent);
+	--aw-db-color-active: var(--color-green);
+	--aw-db-color-pause: var(--color-blue, #4d8fd6); /* 摸鱼改用蓝：原橙与「码字时长」的绿过近，柱状图上难区分 */
+	margin-top: 12px;
+	padding-top: 10px;
+	border-top: 1px dashed var(--background-modifier-border);
+}
+
+.aw-db-chart-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 8px;
+}
+
+.aw-db-chart-units {
+	display: flex;
+	gap: 2px;
+}
+
+.aw-db-chart-unit {
+	padding: 1px 8px;
+	font-size: 0.82em;
+	line-height: 1.6;
+	border-radius: var(--radius-s);
+}
+
+.aw-db-chart-unit.is-active {
+	color: var(--text-on-accent);
+	background: var(--interactive-accent);
+}
+
+.aw-db-chart-legend {
+	display: flex;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-left: auto;
+	color: var(--text-muted);
+	font-size: 0.8em;
+}
+
+.aw-db-chart-legend-item {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	white-space: nowrap;
+}
+
+.aw-db-chart-dot {
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 2px;
+}
+
+.aw-db-chart-dot.is-chars {
+	background: var(--aw-db-color-chars);
+}
+
+.aw-db-chart-dot.is-active {
+	background: var(--aw-db-color-active);
+}
+
+.aw-db-chart-dot.is-pause {
+	background: var(--aw-db-color-pause);
+}
+
+.aw-db-chart-main {
+	display: flex;
+	align-items: flex-start;
+	gap: 4px;
+}
+
+.aw-db-chart-yaxis {
+	display: flex;
+	flex: 0 0 44px;
+	flex-direction: column;
+	justify-content: space-between;
+	align-items: flex-end;
+	height: 180px;
+}
+
+.aw-db-chart-axis-val {
+	color: var(--text-faint);
+	font-size: 0.68em;
+	line-height: 1;
+	white-space: nowrap;
+}
+
+.aw-db-chart-scroll {
+	flex: 1;
+	min-width: 0;
+	overflow-x: auto;
+	overflow-y: hidden;
+	padding-bottom: 2px;
+	cursor: grab;
+	user-select: none;
+}
+
+.aw-db-chart-scroll.is-dragging {
+	cursor: grabbing;
+}
+
+.aw-db-chart-plot {
+	position: relative;
+}
+
+.aw-db-chart-grid {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	height: 180px;
+	pointer-events: none;
+}
+
+.aw-db-chart-gridline {
+	height: 0;
+	border-top: 1px dashed var(--background-modifier-border);
+}
+
+.aw-db-chart-bars {
+	position: relative;
+	display: flex;
+	align-items: flex-end;
+	height: 180px;
+}
+
+.aw-db-chart-group {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: flex-end;
+	justify-content: center;
+	gap: 2px;
+	height: 100%;
+	padding: 0 2px;
+	box-sizing: border-box;
+}
+
+.aw-db-bar {
+	flex: 1 1 0;
+	max-width: 12px;
+	min-width: 2px;
+	border-radius: 2px 2px 0 0;
+	transition: height 0.25s ease;
+}
+
+.aw-db-bar.is-chars {
+	background: var(--aw-db-color-chars);
+}
+
+.aw-db-bar.is-active {
+	background: var(--aw-db-color-active);
+}
+
+.aw-db-bar.is-pause {
+	background: var(--aw-db-color-pause);
+}
+
+.aw-db-chart-labels {
+	display: flex;
+	align-items: flex-start;
+	height: 22px;
+}
+
+.aw-db-chart-xlabel {
+	flex: 0 0 auto;
+	padding-top: 2px;
+	overflow: hidden;
+	color: var(--text-faint);
+	font-size: 0.68em;
+	text-align: center;
+	white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+	.aw-db-chart-legend {
+		margin-left: 0;
+	}
+
+	.aw-db-chart-yaxis {
+		flex-basis: 38px;
+	}
+}
+
+@media (max-width: 600px) {
+	.aw-db-doc {
+		padding: 20px 16px 56px;
+	}
+
+	.aw-db-view-head {
+		align-items: center;
+	}
+
+	.aw-db-refresh {
+		margin-left: 0;
+	}
+
+	.aw-db-ring {
+		width: 130px;
+		height: 130px;
+	}
+
+	.aw-db-ring-svg {
+		width: 130px;
+		height: 130px;
+	}
+
+	.aw-db-k {
+		flex-basis: 5em;
+	}
+}
+
+/* 底部三块只读缩略图（v0.4.19+：人物关系 / 场景 / 事件）：
+   `.aw-db-atlas` 为 flex-wrap 容器——宽度够就一行三张（各 flex:1 1 240px 均分），不够自动换行；三张卡同一套样式 */
+.aw-db-atlas {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 16px;
+}
+
+.aw-db-atlas-card {
+	display: flex;
+	flex: 1 1 240px;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 220px;
+	padding: 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary-alt);
+	cursor: pointer; /* v0.4.19+：双击卡片＝打开对应面板 */
+}
+
+.aw-db-atlas-card:hover {
+	border-color: var(--interactive-accent);
+}
+
+.aw-db-atlas-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.aw-db-atlas-title {
+	font-weight: 600;
+}
+
+.aw-db-atlas-sub {
+	color: var(--text-faint);
+	font-size: 0.78em;
+	white-space: nowrap;
+}
+
+.aw-db-atlas-canvas {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-height: 110px;
+}
+
+.aw-db-atlas-svg {
+	display: block;
+	width: 100%;
+	height: 150px;
+}
+
+/* 关系缩略图：连线＝淡灰弧线（缩略图不细分级色，靠点与名字识别人物） */
+.aw-db-atlas-edge {
+	fill: none;
+	stroke: var(--text-faint);
+	stroke-width: 1;
+	opacity: 0.55;
+}
+
+.aw-db-atlas-dot {
+	fill: var(--interactive-accent);
+}
+
+.aw-db-atlas-label {
+	fill: var(--text-muted);
+	font-size: 9px;
+}
+
+/* 场景缩略图：小方块（有地形/自定义色时由 JS 写 fill），关联/父子关系用点线 */
+.aw-db-atlas-link {
+	stroke: var(--text-faint);
+	stroke-width: 0.6;
+	stroke-dasharray: 2 2;
+	opacity: 0.5;
+}
+
+.aw-db-atlas-scene {
+	fill: var(--background-modifier-border);
+	stroke: var(--text-faint);
+	stroke-width: 0.5;
+}
+
+/* 事件缩略图：纵向列表（限高滚动，色点＝泳道配色） */
+.aw-db-atlas-events {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: 150px;
+	overflow-y: auto;
+}
+
+.aw-db-atlas-ev {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 0.82em;
+	line-height: 1.5;
+}
+
+.aw-db-atlas-evdot {
+	flex: 0 0 auto;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+}
+
+.aw-db-atlas-evtime {
+	flex: 0 0 auto;
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+
+.aw-db-atlas-evname {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+

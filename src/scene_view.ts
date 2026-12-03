@@ -851,9 +851,9 @@ export class SceneView extends ItemView {
 				onMove(mv);
 			};
 			const endTracked = (): void => {
-				document.removeEventListener("pointermove", track);
-				document.removeEventListener("pointerup", endTracked);
-				document.removeEventListener("pointercancel", endTracked);
+				this.containerEl.doc.removeEventListener("pointermove", track);
+				this.containerEl.doc.removeEventListener("pointerup", endTracked);
+				this.containerEl.doc.removeEventListener("pointercancel", endTracked);
 				this.drag = null;
 				if (!d.active) return;
 				this.canvas.suppressClicks(400);
@@ -886,9 +886,9 @@ export class SceneView extends ItemView {
 				if (!moved.length) return; // 原地释放不写回
 				void this.onMoveScenes?.(moved);
 			};
-			document.addEventListener("pointermove", track);
-			document.addEventListener("pointerup", endTracked);
-			document.addEventListener("pointercancel", endTracked);
+			this.containerEl.doc.addEventListener("pointermove", track);
+			this.containerEl.doc.addEventListener("pointerup", endTracked);
+			this.containerEl.doc.addEventListener("pointercancel", endTracked);
 		});
 	}
 

@@ -1,9 +1,11 @@
 import { ItemView, Menu, TFile, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
 import { docLocationLabel, relationshipStatusKind } from "./md_docs";
 import type { RelationshipEntry } from "./md_docs";
-import { adjacencyMap, edgeCurvePath, forceLayout, labelFontSize } from "./graph_layout";
+import { adjacencyMap, edgeCurvePath, forceLayout, graphContentBox, labelFontSize } from "./graph_layout";
 import type { GraphLayoutNode } from "./graph_layout";
-import { CanvasPanel, PANEL_ZOOM_MAX, PANEL_ZOOM_MIN } from "./panel_canvas"; // v0.4.11+ 图面缩放/平移**整体改用画布共用设施**（与场景/时间线同一份实现，不再自写 transform 数学）
+import { CanvasPanel, PANEL_ZOOM_MAX, PANEL_ZOOM_MIN, fitZoomTo } from "./panel_canvas";
+import { HOVER_DWELL_MS, dwellMovedTooFar, moveHoverDwell, startHoverDwell } from "./hover_dwell";
+import type { HoverDwell } from "./hover_dwell"; // v0.4.11+ 图面缩放/平移**整体改用画布共用设施**（与场景/时间线同一份实现，不再自写 transform 数学）
 
 /** 关系所属层级（书根 / 卷 / 章） */
 export type RelScope = "book" | "volume" | "chapter";
@@ -145,10 +147,19 @@ const CHARINFO_GRAPH_MIN = 120;
  *  滚动条出现/消失只带来十几 px 的宽度抖动，低于该阈值就交给 `apply()` 重算尺寸即可（见 `lastGraphBoxW`） */
 const GRAPH_RELAYOUT_MIN_DX = 20;
 
+/** 触屏点按＝「有意查看」（v0.4.18+）：非鼠标 pointerdown 之后这个窗口内到达的 mouseenter（Blink 合成的那一下）＝tip **不等停留直接弹**，
+ *  否则手机点一下人物要空等 `HOVER_DWELL_MS`＝触屏上 tip 像失灵（桌面悬停才走停留口径） */
+const TOUCH_TIP_IMMEDIATE_MS = 800;
+
+/** 取景留白与「看得清」门槛（v0.4.18+＝内容框被撑大后的初始取景）：适应全图的倍率低于这个值＝角色名会缩到读不清，
+ *  这时初始画面改按 100% 居中到中心人物，看全貌交给「适应全图」（那条不看这个门槛＝用户明确要看整张图） */
+const GRAPH_FIT_PAD = 14;
+const GRAPH_FIT_READABLE_ZOOM = 0.85;
+
 /** 「线型说明」图例行折叠口径（v0.4.11+ 用户要求＝该行可折叠）：收起态只剩线型一句话，
  *  加粗规则与滚轮/拖动/双击等操作说明收进点开部分；默认收起＝把竖直空间还给图面（图尺寸＝固定行之外剩余高度） */
 const LEGEND2_SHORT = "线型：实线=进行中 · 虚线=铺垫中 · 点线=已结束";
-const LEGEND2_REST = "；加粗=同一对角色在多处登记；Ctrl＋滚轮＝以鼠标为中心缩放（同场景/时间线面板，普通滚轮＝滚动画面）· 按住图面拖动＝平移（拖过边缘也能继续挪，双击空白处＝适应全图）· 空白处右键＝适应全图/刷新 · 头部倍率标签点一下＝回 100% · 鼠标停在人物上＝显示该人物的设定信息，单击＝下方「人物状态」区展示";
+const LEGEND2_REST = "；加粗=同一对角色在多处登记；Ctrl＋滚轮＝以鼠标为中心缩放（同场景/时间线面板，普通滚轮＝滚动画面）· 按住图面拖动＝平移（拖过边缘也能继续挪，双击空白处＝适应全图）· 空白处右键＝适应全图/刷新 · 头部倍率标签点一下＝回 100% · 鼠标**停在**人物或连线上约半秒＝弹出其信息浮层（一挪就收，停下来会再出；触屏＝点一下即出）· 单击人物＝下方「人物状态」区展示";
 
 /** 关系类型 → 图视图边色 class */
 export function relationshipTypeClass(type: string): string {
@@ -161,14 +172,14 @@ export function relationshipTypeClass(type: string): string {
 const STATUS_RANK: Record<string, number> = { active: 0, pending: 1, ended: 2, unknown: 3 };
 
 /** 图视图节点：三层同名角色合并为一个节点 */
-interface GraphNode {
+export interface GraphNode {
 	name: string;
 	degree: number; // 相连的关系条数（合并后的边数）
 	sources: string[]; // 涉及该角色的来源文档（去重，用于点击打开）
 }
 
 /** 图视图边：同一对角色跨层重复登记合并为一条（count 记录原始条数） */
-interface GraphEdge {
+export interface GraphEdge {
 	a: string;
 	b: string;
 	type: string;
@@ -178,6 +189,62 @@ interface GraphEdge {
 	count: number;
 	scope: RelScope; // 首次出现的层级
 	sourcePath: string;
+}
+
+/**
+ * 关系行 → 图视图节点/边（v0.4.19+ 从 RelationshipView 抽出＝面板图表与仪表盘缩略图共用同一套聚合口径）：
+ * 三层同名角色合并为一个节点；同一对角色重复登记合并为一条边（count 累加、类型/描述取首个非空、状态取优先级最高者）。
+ * 纯函数：不读盘、不碰 DOM，节点按度数倒序（枢纽在前）。
+ */
+export function buildRelationGraph(rows: RelRow[]): { nodes: GraphNode[]; edges: GraphEdge[] } {
+	const nodes = new Map<string, GraphNode>();
+	const edges = new Map<string, GraphEdge>();
+	const touch = (name: string, path: string): GraphNode => {
+		let n = nodes.get(name);
+		if (!n) {
+			n = { name, degree: 0, sources: [path] };
+			nodes.set(name, n);
+		} else if (!n.sources.includes(path)) n.sources.push(path);
+		return n;
+	};
+	for (const r of rows) {
+		const a = r.a.trim();
+		if (!a) continue;
+		const na = touch(a, r.sourcePath);
+		const b = r.b.trim();
+		if (!b) continue; // 单角色条目：只贡献一个孤立节点（无边）
+		const nb = touch(b, r.sourcePath);
+		const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+		const cur = edges.get(key);
+		if (!cur) {
+			edges.set(key, {
+				a,
+				b,
+				type: r.type.trim(),
+				status: r.status.trim(),
+				kind: relationshipStatusKind(r.status),
+				desc: r.desc,
+				count: 1,
+				scope: r.scope,
+				sourcePath: r.sourcePath,
+			});
+			na.degree += 1;
+			nb.degree += 1;
+			continue;
+		}
+		cur.count += 1; // 同一对角色在多层/多处登记：合并计数、类型取首个非空、状态取优先级最高者
+		if (!cur.type) cur.type = r.type.trim();
+		if (!cur.desc) cur.desc = r.desc;
+		const kind = relationshipStatusKind(r.status);
+		if ((STATUS_RANK[kind] ?? 9) < (STATUS_RANK[cur.kind] ?? 9)) {
+			cur.kind = kind;
+			cur.status = r.status.trim();
+		}
+	}
+	return {
+		nodes: Array.from(nodes.values()).sort((x, y) => y.degree - x.degree || x.name.localeCompare(y.name, "zh")),
+		edges: Array.from(edges.values()),
+	};
 }
 
 /** 某行是否命中筛选词（角色名/类型/状态/描述全字段匹配） */
@@ -216,11 +283,20 @@ export class RelationshipView extends ItemView {
 	private graphTipEl: HTMLDivElement | null = null;
 	/** 当前 tip 的归属（节点 `<g>`／连线 `<g>` 的元素引用）＝共用一份浮层后，节点与连线在交叠处彼此进出时只隐藏「自己那一份」，不会把对方刚显示的 tip 误关掉 */
 	private graphTipOwner: Element | null = null;
+	/** v0.4.18+ 图 tip 改**停留式**（用户要求＝悬浮一会儿才出现、移动后消失）：停留状态（纯函数层 `hover_dwell.ts`）＋未到点的计时器＋该计时归属的元素 */
+	private tipDwell: HoverDwell | null = null;
+	private tipDwellTimer: number | null = null;
+	private tipDwellOwner: Element | null = null;
+	/** 最近一次非鼠标 pointerdown 的时刻（＝触屏点按＝有意查看，tip 跳过停留直接弹，见 `TOUCH_TIP_IMMEDIATE_MS`） */
+	private touchTipAt = 0;
 	private busy = false;
 	private lastSnap: RelSnapshot | null = null;
 	/** v0.4.11+（「适应全图后一直闪」修正）＝上次建图时画布视口的 clientWidth：观察器回调里宽度变化小于
 	 *  `GRAPH_RELAYOUT_MIN_DX` 不重渲染＝滚动条出现/消失带来的十几 px 抖动不再触发「重渲染→再抖动」的反馈环 */
 	private lastGraphBoxW = 0;
+	/** v0.4.18+ 本次建图的**内容框**尺寸（＝svg 的 width/height/viewBox 尺寸）。人数多时它比画布视口大
+	 *  （`graphContentBox` 按比例撑大＝不挤成一团），「适应全图」与自动 fit 都按它算 */
+	private graphContentBoxSize: { W: number; H: number } | null = null;
 	/** v0.4.11+ 「线型说明」图例行是否展开（用户要求＝可折叠；会话内保持不落盘，默认收起）＝收起态只留线型一句话，点开补出加粗规则与操作口径；
 	 *  切换走整帧重渲染＝图高按新固定行高度重取（力导向确定性＝节点位置不跳，只是画布拉高/压矮） */
 	private legendHelpOpen = false;
@@ -306,6 +382,7 @@ export class RelationshipView extends ItemView {
 
 	async onClose(): Promise<void> {
 		this.cancelCharPick(); // 「单击选中」还没落地就关面板＝别在背后重渲染
+		this.cancelTipDwell(); // v0.4.18+ 停留计时还没到点就关面板＝别在背后把 tip 弹出来
 		this.endCharResize(); // v0.4.11+ 正在拖状态区分隔条就关面板＝摘掉 document 级 move/up（否则残留监听会指向已拆除的分隔条）
 		this.graphCanvas?.dispose(); // v0.4.11+ 断开画布尺寸观察器（观察器会持有已移除的 DOM 引用）
 		this.graphCanvas = null;
@@ -358,18 +435,20 @@ export class RelationshipView extends ItemView {
 		// 按在同一触发元素（人物 `<g>`／连线 `<g>`）上＝不收＝随后 Blink 合成的 mouseenter 会把这份 tip 重新弹出来（＝触屏点一下看得见）
 		this.graphCanvas.bodyEl.addEventListener("pointerdown", (ev: PointerEvent) => {
 			if (ev.pointerType === "mouse") return;
+			this.touchTipAt = Date.now(); // v0.4.18+＝触屏这一按＝有意查看＝随后合成的 mouseenter 跳过停留直接弹 tip
 			const owner = this.graphTipOwner;
 			// 判「按在原触发元素上」用 elementFromPoint 而不是 ev.target（target 的 instanceof 判定在 popout 窗会误判＝内核 prefer-instanceof 的顾虑）
 			const hit = owner ? activeDocument.elementFromPoint(ev.clientX, ev.clientY) : null;
 			if (owner && hit && owner.contains(hit)) return;
 			this.hideGraphTip();
 		});
-		// 图表 tip 浮层（自定义 HTML＝人物节点与连线共用同一份同一样式，不用 SVG <title>）：挂在 document.body 上，避开侧栏祖先的 transform/contain/overflow 把 position:fixed 变成局部定位或裁切导致看不见
-		this.graphTipEl = document.body.createDiv({ cls: "aw-rel-gtip" });
+		// 图表 tip 浮层（自定义 HTML＝人物节点与连线共用同一份同一样式，不用 SVG <title>）：挂在**面板所在窗的 body**（`containerEl.doc.body`）上，避开侧栏祖先的 transform/contain/overflow 把 position:fixed 变成局部定位或裁切导致看不见；popout 窗里挂全局 document 会挂到主窗＝浮层看不见
+		this.graphTipEl = this.containerEl.doc.body.createDiv({ cls: "aw-rel-gtip" });
 		// 主体空白双击＝适应全图的兜底监听（挂在常驻 treeEl＝一次绑定，不随重渲染累加）
 		this.treeEl.addEventListener("dblclick", (ev: MouseEvent) => {
 			if (this.mode !== "graph") return;
-			if (ev.target instanceof Element && ev.target.closest(".aw-rel-graph, .aw-rel-charinfo, .aw-rel-charresizer")) return;
+			const t = ev.targetNode; // 跨窗安全（popout 窗里 `instanceof Element` 会假阴性＝双击空白不再适应全图）
+			if (t && t.instanceOf(Element) && t.closest(".aw-rel-graph, .aw-rel-charinfo, .aw-rel-charresizer")) return;
 			this.resetGraphView();
 		});
 	}
@@ -443,11 +522,32 @@ export class RelationshipView extends ItemView {
 		btns.createEl("button", { text: "刷新" }).addEventListener("click", () => void this.refresh());
 	}
 
+	/** v0.4.18+ 画布被撑大后的**初始取景**（只在视图还是初始态时用，不抢用户手动缩放/平移过的视野）：
+	 *  适应全图后仍看得清（倍率 ≥ `GRAPH_FIT_READABLE_ZOOM`）＝直接看整张图；
+	 *  再大就把文字缩糊＝改按 100% 把内容框中心（≈中心人物）对准视口中央＝先看清一屏，整图交给「适应全图」按钮/双击空白 */
+	private frameGraphInitially(W: number, H: number): void {
+		const c = this.graphCanvas;
+		if (!c) return;
+		const rect = { x: 0, y: 0, w: W, h: H };
+		const fit = fitZoomTo(rect, c.bodyEl.clientWidth, c.bodyEl.clientHeight, GRAPH_FIT_PAD, PANEL_ZOOM_MIN, 1);
+		if (fit && fit.zoom >= GRAPH_FIT_READABLE_ZOOM) c.fitToRect(rect, GRAPH_FIT_PAD);
+		else c.centerOnRect(rect, 1);
+	}
+
 	/** v0.4.11+ **复位图面视图**＝直接调画布设施的 `resetView()`（倍率回 100%＋虚拟平移归零＋滚动回原点）。
 	 *  画布三层元素常驻不随重渲染销毁＝不需要再「重画一次图来兜底」（旧版只往可能已脱离文档的旧 svg 写 transform＝「双击也没回来」的成因，
 	 *  换设施后该坑在结构上不存在）。入口＝头部「适应全图」按钮、双击图面空白处、图面空白处右键菜单、头部倍率标签点击 */
 	private resetGraphView(): void {
-		this.graphCanvas?.resetView();
+		const c = this.graphCanvas;
+		if (!c) return;
+		const box = this.graphContentBoxSize;
+		// v0.4.18+＝图被撑大时「适应全图」＝真的把整张图缩进视口（旧口径回 100%＋回原点＝只回到撑大画布的左上角）；
+		//  没撑大（内容框 ≤ 视口）＝逐字沿用旧行为：100%、平移与滚动归零
+		if (box && (box.W > c.bodyEl.clientWidth || box.H > c.bodyEl.clientHeight)) {
+			c.fitToRect({ x: 0, y: 0, w: box.W, h: box.H }, GRAPH_FIT_PAD);
+			return;
+		}
+		c.resetView();
 	}
 
 	/** 主体区按当前展示方式分派：卡片列表（renderTree）或节点连线图（renderGraph） */
@@ -554,58 +654,6 @@ export class RelationshipView extends ItemView {
 
 	// ---------- 节点连线图（「图表」展示方式） ----------
 
-	/** 筛选后的关系行 → 节点/边：三层同名角色合并为一个节点，同一对角色重复登记合并为一条边 */
-	private buildGraph(rows: RelRow[]): { nodes: GraphNode[]; edges: GraphEdge[] } {
-		const nodes = new Map<string, GraphNode>();
-		const edges = new Map<string, GraphEdge>();
-		const touch = (name: string, path: string): GraphNode => {
-			let n = nodes.get(name);
-			if (!n) {
-				n = { name, degree: 0, sources: [path] };
-				nodes.set(name, n);
-			} else if (!n.sources.includes(path)) n.sources.push(path);
-			return n;
-		};
-		for (const r of rows) {
-			const a = r.a.trim();
-			if (!a) continue;
-			const na = touch(a, r.sourcePath);
-			const b = r.b.trim();
-			if (!b) continue; // 单角色条目：只贡献一个孤立节点（无边）
-			const nb = touch(b, r.sourcePath);
-			const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-			const cur = edges.get(key);
-			if (!cur) {
-				edges.set(key, {
-					a,
-					b,
-					type: r.type.trim(),
-					status: r.status.trim(),
-					kind: relationshipStatusKind(r.status),
-					desc: r.desc,
-					count: 1,
-					scope: r.scope,
-					sourcePath: r.sourcePath,
-				});
-				na.degree += 1;
-				nb.degree += 1;
-				continue;
-			}
-			cur.count += 1; // 同一对角色在多层/多处登记：合并计数、类型取首个非空、状态取优先级最高者
-			if (!cur.type) cur.type = r.type.trim();
-			if (!cur.desc) cur.desc = r.desc;
-			const kind = relationshipStatusKind(r.status);
-			if ((STATUS_RANK[kind] ?? 9) < (STATUS_RANK[cur.kind] ?? 9)) {
-				cur.kind = kind;
-				cur.status = r.status.trim();
-			}
-		}
-		return {
-			nodes: Array.from(nodes.values()).sort((x, y) => y.degree - x.degree || x.name.localeCompare(y.name, "zh")),
-			edges: Array.from(edges.values()),
-		};
-	}
-
 	/**
 	 * 图表主体：力导向布局的节点连线图（筛选后节点集变化即重排）。
 	 * 布局与分级全在 graph_layout.ts（`forceLayout` 出坐标：枢纽≈主角居中偏上、按连线数放大圆点与字号；`edgeCurvePath` 出弧线 path），
@@ -661,7 +709,7 @@ export class RelationshipView extends ItemView {
 		const q = this.filterText.trim().toLowerCase();
 		const rows: RelRow[] = [];
 		for (const g of snap.groups) for (const r of g.rows) if (!q || matchRow(r, q)) rows.push(r);
-		const { nodes, edges } = this.buildGraph(rows);
+		const { nodes, edges } = buildRelationGraph(rows);
 		if (this.selectedChar && !nodes.some((n) => n.name === this.selectedChar)) this.selectedChar = null; // 筛选后选中角色不在图内则清除
 		if (this.graphCenter && !nodes.some((n) => n.name === this.graphCenter)) this.graphCenter = null; // 中心人物被筛掉＝回默认
 		if (!nodes.length) {
@@ -705,8 +753,15 @@ export class RelationshipView extends ItemView {
 		this.renderCharInfo(info, snap);
 
 		const NS = "http://www.w3.org/2000/svg";
-		const mk = (tag: string): SVGElement => document.createElementNS(NS, tag);
-		const { W, H } = this.graphBoxSize(); // v0.4.11+＝图按画布可视区取尺寸（viewBox＝真实像素＝画布换算与力导向坐标同一坐标系）
+		const mk = (tag: string): SVGElement => this.treeEl.doc.createElementNS(NS, tag); // 用承载元素的 doc＝popout 窗里 SVG 与宿主同一文档（全局 document 造的元素插进去会渲染异常）
+		const view = this.graphBoxSize(); // v0.4.11+＝画布可视区尺寸（viewBox＝真实像素＝画布换算与力导向坐标同一坐标系）
+		// v0.4.18+（用户要求＝「关系网很大时把绘制范围也扩大，不要挤到一团」）＝**内容框**按人数/点大小撑大：
+		//  视口装得下＝逐字沿用视口尺寸（旧行为不变）；装不下＝两轴同比例放大（最多 `CONTENT_EXPAND_CAP` 倍），
+		//  多出来的一截走画布滚动/平移，并由下面的「初始态自动适应全图」先给看全貌。力导向与 svg 都吃这一对尺寸＝点不再被压扁。
+		const box = graphContentBox(nodes.map((n) => ({ name: n.name, degree: n.degree })), view.W, view.H, { pad: GRAPH_FORCE_PAD });
+		const W = box.W;
+		const H = box.H;
+		this.graphContentBoxSize = { W, H };
 		this.lastGraphBoxW = this.graphCanvas?.bodyEl.clientWidth ?? 0; // 记住本次建图的视口宽＝观察器阈值门卫的基准
 		const cx = W / 2;
 		const cy = H / 2;
@@ -754,9 +809,9 @@ export class RelationshipView extends ItemView {
 			g.addEventListener("mouseenter", (ev: MouseEvent) => {
 				if (this.graphPanning) return; // v0.4.8+ 按下起拖后不再响应悬停：拖图扫过节点/连线不高亮、不弹 tip
 				this.focusGraph(e.a, e.b);
-				this.showGraphTip(g, tipText, ev);
+				this.hoverGraphTip(g, tipText, ev); // v0.4.18+＝停留式 tip：停一会儿才弹、移动即收（口径在 hover_dwell.ts）
 			});
-			g.addEventListener("mousemove", (ev: MouseEvent) => { if (this.graphPanning) return; this.moveGraphTip(ev); });
+			g.addEventListener("mousemove", (ev: MouseEvent) => { if (this.graphPanning) return; this.hoverGraphTipMove(g, tipText, ev); });
 			g.addEventListener("mouseleave", () => {
 				if (this.graphPanning) return;
 				this.focusGraph(null, null);
@@ -817,9 +872,9 @@ export class RelationshipView extends ItemView {
 			g.addEventListener("mouseenter", (ev: MouseEvent) => {
 				if (this.graphPanning) return; // 起拖期间不高亮、不弹 tip
 				this.focusGraph(n.name, null);
-				this.showGraphTip(g, nodeTip, ev);
+				this.hoverGraphTip(g, nodeTip, ev); // v0.4.18+＝停留式 tip（与连线同一套口径）
 			});
-			g.addEventListener("mousemove", (ev: MouseEvent) => { if (this.graphPanning) return; this.moveGraphTip(ev); });
+			g.addEventListener("mousemove", (ev: MouseEvent) => { if (this.graphPanning) return; this.hoverGraphTipMove(g, nodeTip, ev); });
 			g.addEventListener("mouseleave", () => {
 				if (this.graphPanning) return;
 				this.focusGraph(null, null);
@@ -855,6 +910,9 @@ export class RelationshipView extends ItemView {
 			this.graphCanvas.setContentWidth(W); // 面板比画布窄时也要撑出横向滚动/拖动范围（apply 取 max(视口宽, 内容宽)＝侧栏较窄时图右缘不会滚不到）
 			this.graphCanvas.zoomEl.appendChild(svg);
 			this.graphCanvas.apply(); // 重渲染后按当前倍率重算 sizer 尺寸（画布视口与三层元素常驻＝倍率与平移在筛选/刷新后保持，跟场景/时间线面板一致）
+			// v0.4.18+＝内容框比视口大（图被撑大）且视图还是初始态（用户没手动缩放/平移过）＝先「适应全图」，
+			//  否则一进来只看到撑大后画布的左上角；用户手动动过就保持他的视野（筛选/刷新不抢）
+			if (box.expanded && this.graphCanvas.viewPristine()) this.frameGraphInitially(W, H);
 		}
 
 		// 双击**图面空白处**＝适应全图（`CanvasPanel.resetView()`＝倍率 100%＋平移归零＋滚动回原点）。
@@ -1161,9 +1219,9 @@ export class RelationshipView extends ItemView {
 		ev.stopPropagation();
 		this.charResize = { startY: ev.clientY, startH: this.charInfoH };
 		this.charResizerEl?.addClass("is-resizing");
-		document.addEventListener("pointermove", this.onCharResizeMove);
-		document.addEventListener("pointerup", this.endCharResize);
-		document.addEventListener("pointercancel", this.endCharResize);
+		this.containerEl.doc.addEventListener("pointermove", this.onCharResizeMove);
+		this.containerEl.doc.addEventListener("pointerup", this.endCharResize);
+		this.containerEl.doc.addEventListener("pointercancel", this.endCharResize);
 	}
 
 	private onCharResizeMove = (ev: PointerEvent): void => {
@@ -1188,9 +1246,9 @@ export class RelationshipView extends ItemView {
 	}
 
 	private endCharResize = (): void => {
-		document.removeEventListener("pointermove", this.onCharResizeMove);
-		document.removeEventListener("pointerup", this.endCharResize);
-		document.removeEventListener("pointercancel", this.endCharResize);
+		this.containerEl.doc.removeEventListener("pointermove", this.onCharResizeMove);
+		this.containerEl.doc.removeEventListener("pointerup", this.endCharResize);
+		this.containerEl.doc.removeEventListener("pointercancel", this.endCharResize);
 		this.charResize = null;
 		this.charResizerEl?.removeClass("is-resizing");
 	};
@@ -1222,7 +1280,59 @@ export class RelationshipView extends ItemView {
 	}
 
 	/** 自定义图 tip（人物节点／关系连线共用同一份浮层与样式）：填内容并显示，跟手定位；越界则翻向鼠标左/上避免被视口裁切。必须先 addClass 显示，否则 display:none 下读到的 offsetWidth/Height 恒为 0，翻转判断失效会让长 tip 溢出视口底部看不见。`owner`＝触发它的 `<g>`（记进 `graphTipOwner`，供 `hideGraphTip` 判归属） */
-	private showGraphTip(owner: Element, text: string, ev: MouseEvent): void {
+	/** v0.4.18+ **停留式 tip 的进入通道**（用户要求＝鼠标在圆点／连线上**悬浮一会儿才出现 tip、移动后消失**；旧口径一进就弹＋一路跟手＝扫过图面时满屏浮层乱闪）。
+	 *  进入＝建停留状态＋起计时；触屏（刚有过非鼠标 pointerdown＝有意点按）跳过停留直接弹＝手机点一下人物不会像失灵。
+	 *  阈值与时长都在纯函数层 `hover_dwell.ts`（有 node 单测）。`owner`／`text`＝触发元素与其 tip 文案。 */
+	private hoverGraphTip(owner: Element, text: string, ev: MouseEvent): void {
+		this.cancelTipDwell();
+		this.tipDwell = startHoverDwell(ev.clientX, ev.clientY);
+		if (Date.now() - this.touchTipAt < TOUCH_TIP_IMMEDIATE_MS) {
+			this.showGraphTip(owner, text, ev);
+			return;
+		}
+		this.armTipDwell(owner, text);
+	}
+
+	/** 停留式 tip 的 mousemove 通道（节点／连线共用）：原地微动（累计位移 ≤ 阈值）＝已显示的 tip 继续跟手；
+	 *  真移动＝**收起**已显示的 tip 并把停留计时从当前点重新开始（停下来还会再弹，不用离开元素重进）；没显示就只是挪起点继续等。 */
+	private hoverGraphTipMove(owner: Element, text: string, ev: MouseEvent): void {
+		if (!this.tipDwell) { this.hoverGraphTip(owner, text, ev); return; } // 合成事件里没有 mouseenter 兜底
+		const d = moveHoverDwell(this.tipDwell, ev.clientX, ev.clientY);
+		this.tipDwell = d;
+		const shown = this.graphTipOwner === owner && !!this.graphTipEl?.hasClass("is-show");
+		if (!dwellMovedTooFar(d)) {
+			if (shown) this.moveGraphTip(ev);
+			return;
+		}
+		if (shown) this.hideGraphTip(owner);
+		this.armTipDwell(owner, text);
+	}
+
+	/** 起／重起停留计时＝到点按停留状态里记的最新指针位置弹出 tip（位置存在 `tipDwell` 里＝定时器回调拿不到当时的 MouseEvent） */
+	private armTipDwell(owner: Element, text: string): void {
+		const d = this.tipDwell;
+		if (!d) return;
+		this.cancelTipDwell(owner);
+		this.tipDwellOwner = owner;
+		this.tipDwellTimer = window.setTimeout(() => {
+			this.tipDwellTimer = null;
+			if (this.graphPanning) return; // 到点时正在拖图＝不弹
+			this.showGraphTip(owner, text, { clientX: d.x, clientY: d.y });
+		}, HOVER_DWELL_MS);
+	}
+
+	/** 取消未到点的停留计时（离开元素／起拖／出菜单／重渲染／关面板共用）。传 `owner`＝只清它自己那一份＝节点与连线在交叠处进出时不误伤对方的等待 */
+	private cancelTipDwell(owner?: Element): void {
+		if (owner && this.tipDwellOwner && this.tipDwellOwner !== owner) return;
+		if (this.tipDwellTimer != null) {
+			window.clearTimeout(this.tipDwellTimer);
+			this.tipDwellTimer = null;
+		}
+		this.tipDwell = null;
+		this.tipDwellOwner = null;
+	}
+
+	private showGraphTip(owner: Element, text: string, ev: { clientX: number; clientY: number }): void {
 		const el = this.graphTipEl;
 		if (!el) return;
 		el.setText(text);
@@ -1231,8 +1341,8 @@ export class RelationshipView extends ItemView {
 		this.moveGraphTip(ev);
 	}
 
-	/** 图 tip 跟手：默认放鼠标右下，右侧/下方越界则翻到左/上 */
-	private moveGraphTip(ev: MouseEvent): void {
+	/** 图 tip 跟手：默认放鼠标右下，右侧/下方越界则翻到左/上（坐标而非事件＝停留计时到点时没有事件可传） */
+	private moveGraphTip(ev: { clientX: number; clientY: number }): void {
 		const el = this.graphTipEl;
 		if (!el || !el.hasClass("is-show")) return;
 		const tipW = el.offsetWidth;
@@ -1252,6 +1362,7 @@ export class RelationshipView extends ItemView {
 
 	/** 隐藏图 tip（节点／连线共用＝同一时刻只会有一份）。传 `owner`＝只有「当前显示的就是它那一套」时才隐藏（节点与连线在交叠处进出时不误伤对方）；不传＝无条件清（拖图松手、右键出菜单、视图卸载） */
 	private hideGraphTip(owner?: Element): void {
+		this.cancelTipDwell(owner); // v0.4.18+＝还没到点的停留计时一并取消（否则鼠标都走了、450ms 后 tip 又自己冒出来）
 		if (owner && this.graphTipOwner !== owner) return;
 		this.graphTipOwner = null;
 		this.graphTipEl?.removeClass("is-show");

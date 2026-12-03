@@ -46,6 +46,19 @@ export function isLlmConfigEnabled(config?: { enabled?: boolean } | null): boole
 	return config?.enabled !== false;
 }
 
+/**
+ * v0.4.18+ 对话工具调用开关的最终判定（仅 LLM 对话面板读取）：
+ * 模型配置 `chat_tools` 是**覆盖项**——"off"＝该模型不带工具、"on"＝该模型始终带；留空＝跟随**全局** `settings.chat_tools`。
+ * 全局留空＝启用（与 v0.4.18 之前行为一致），"off"＝所有配置一律不带。
+ * 非 chat 窗口（写作命令／摘要／全自动写书）不走 function calling，故与本判定无关。
+ */
+export function resolveChatToolsMode(conf?: { chat_tools?: string } | null, cfg?: { chat_tools?: string } | null): "off" | "" {
+	const per = (cfg?.chat_tools ?? "").trim().toLowerCase();
+	if (per === "off") return "off";
+	if (per === "on") return "";
+	return (conf?.chat_tools ?? "").trim().toLowerCase() === "off" ? "off" : "";
+}
+
 export function toggleLlmConfigEnabled<T extends { enabled?: boolean }>(config: T): boolean {
 	const nextEnabled = !isLlmConfigEnabled(config);
 	config.enabled = nextEnabled;
@@ -116,7 +129,8 @@ export interface LlmConfigDoc {
 	/** v0.4.6+ 模型支持的上下文窗口（token 数，如 128000）——LLM 对话面板「自动上下文压缩」判定预算用；
 	 *  留空回落模型名 NNK 后缀启发式（如 llama-3.1-8b-instruct-128k）；两者皆无＝窗口未知、自动压缩不启用（仍可手动压缩） */
 	context_window?: number;
-	/** v0.4.7+ 对话工具调用开关（仅 LLM 对话面板）："off"＝发送不带工具定义；留空＝启用。
+	/** v0.4.7+ 对话工具调用开关（仅 LLM 对话面板，v0.4.18+ 降级为**单模型覆盖**）："off"＝该模型不带工具定义；
+	 *  "on"＝该模型始终带工具（覆盖全局 off）；留空＝跟随全局 settings.chat_tools。
 	 *  部分本地小模型 GGUF 带工具语法约束时输出不稳（正文半句即停甚至全空，实测 strata Qwen3.8-Flash）——关掉即恢复完整输出；写作命令不受此开关影响 */
 	chat_tools?: string;
 }
@@ -274,6 +288,10 @@ export interface PluginConfig {
 	/** v0.4.6+ 对话自动压缩触发阈值（占模型上下文窗口的百分比 1–100，缺省 75）：发送前估算提示词 token，
 	 *  超过 窗口×比例 即先自动压缩早期轮次再发送；0＝关闭自动压缩（仅手动按钮）。依赖模型配置的 context_window（见 LlmConfigDoc） */
 	chat_compress_ratio?: number;
+	/** v0.4.18+ 对话工具调用**全局开关**（仅 LLM 对话面板）：留空＝启用（发送带 29 个工具定义 + 提示词带【工具调用规则】条款）；
+	 *  "off"＝一律不带。单模型仍可在模型配置详情页覆盖（chat_tools="off"/"on"），判定见 resolveChatToolsMode。
+	 *  只影响对话窗口：写作命令／摘要生成／全自动写书本来就不带工具，不受本开关影响 */
+	chat_tools?: string;
 	writing_phases?: WritingPhase[]; // 写作阶段模型配置（五阶段独立模型）
 }
 

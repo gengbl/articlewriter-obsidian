@@ -105,7 +105,9 @@ export const STATE_DOC_BODY = `<!-- 本文档由 ArticleWriter 插件自动维�
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
 function asStr(v: unknown): string {
-	return v == null ? "" : String(v);
+	if (typeof v === "string") return v;
+	if (typeof v === "number" || typeof v === "boolean") return String(v); // 只有标量才 stringify；对象/数组＝脏数据 → 空串（旧口径会写出 "[object Object]"）
+	return "";
 }
 
 function normalizeChapter(raw: unknown): ChapterMeta | null {

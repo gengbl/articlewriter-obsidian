@@ -25,9 +25,12 @@ import {
 	rewriteTimelineEntryTimes,
 	shiftTimelinePointBy,
 	sliceVolOutlineChapters,
+	splitOutlineByStructure,
 	stripLeadingChapterHeading,
 	timelineGenFormatOk,
 	timelineGenHasHierarchy,
+	timelineGenIssues,
+	timelineGenScan,
 	timelineLaneOf,
 	updateRelationshipBlock,
 	updateTimelineBlock,
@@ -303,6 +306,28 @@ void test("timelineGenHasHierarchy: 平铺（只有 #/##）＝false；围栏外 
 	assert.equal(timelineGenHasHierarchy("# 时间线\n## 120 甲\n```text\n### 120-03 围栏里的不算\n```\n"), false);
 });
 
+void test("v0.4.18+ timelineGenScan: 四类标题分别计数（## 大事件／### 合格子事件／###无空格／围栏内），注释与围栏边界都算对", () => {
+	const flat = "# 时间线\n## 120 甲\n- 详情：x\n## 121 乙\n- 详情：y\n";
+	assert.deepEqual(timelineGenScan(flat), { heads: 2, subheads: 0, looseSubheads: 0, fencedSubheads: 0 });
+	assert.deepEqual(timelineGenScan("# 时间线\n## 120 甲\n### 120-03 甲一\n###120-04 甲二\n```\n### 120-05 甲三\n```\n### 120-06 甲四\n"), { heads: 3, subheads: 2, looseSubheads: 1, fencedSubheads: 1 }); // 围栏外的三个「时间点」标题都计 heads（含 ###＝面板也认的事件块）
+	// 「##120 甲」这类无空格大事件：面板解析器也不认＝不计 heads（生成侧不能比面板松）
+	assert.equal(timelineGenScan("# 时间线\n##120 甲\n").heads, 0);
+	// 注释掉的子事件不算数（stripComments 先剥）
+	assert.deepEqual(timelineGenScan("# 时间线\n## 120 甲\n<!-- ### 120-03 注释 -->\n"), { heads: 1, subheads: 0, looseSubheads: 0, fencedSubheads: 0 });
+	// 3 级以上标题同时计 heads（与旧 timelineGenFormatOk 口径一致＝只有一串 ### 时间点子事件也算有格式）
+	assert.equal(timelineGenFormatOk("# 时间线\n### 120-03 甲一\n"), true);
+});
+
+void test("v0.4.18+ timelineGenIssues: 三类问题分流（format／hierarchy／fence），一次判齐供 main.ts 合并成一轮重生成", () => {
+	const flat = "# 时间线\n## 120 甲\n- 详情：x\n";
+	assert.deepEqual(timelineGenIssues(flat, false), []); // 不要求拆分＝平铺合法
+	assert.deepEqual(timelineGenIssues(flat, true), ["hierarchy"]);
+	assert.deepEqual(timelineGenIssues("# 时间线\n## 120 甲\n```\n### 120-03 甲一\n```\n", true), ["fence"]); // 拆了但写进代码块＝面板读不到
+	assert.deepEqual(timelineGenIssues("# 时间线\n## 120 甲\n###120-03 甲一\n", true), ["hierarchy"]); // 「#」后没空格＝同样读不到，走层级注记（内含该提示）
+	assert.deepEqual(timelineGenIssues("1. 120 甲\n2. 121 乙\n", true), ["format", "hierarchy"]); // 编号清单＝无标题块，两个问题一次报出
+	assert.deepEqual(timelineGenIssues("", true), []); // 空输出交由上游空结果重试处理
+});
+
 void test("timelineGenFormatOk: point headings pass; non-point bodies and fenced headings fail", () => {
 	assert.equal(timelineGenFormatOk(doc), true);
 	assert.equal(timelineGenFormatOk("# 时间线\n概述说明\n## 无时间点标题\n"), false);
@@ -356,7 +381,7 @@ void test("sliceVolOutlineChapters：按章号窗口取块，前言恒保留，�
 	assert.equal(sliceVolOutlineChapters("## 第1章 甲\n内容\n", 2, 3), "", "无前言且窗口无章块 → 空串");
 });
 
-test("多时间线命名口径（v0.4.7+）：时间线开头文档识别与泳道名解析", () => {
+void test("多时间线命名口径（v0.4.7+）：时间线开头文档识别与泳道名解析", () => {
 	assert.equal(isTimelineDocName("时间线.md"), true, "默认时间线");
 	assert.equal(isTimelineDocName("时间线-战斗线.md"), true, "扩展时间线");
 	assert.equal(isTimelineDocName("时间线-.md"), false, "「时间线-」后无名字不算");
@@ -370,7 +395,7 @@ test("多时间线命名口径（v0.4.7+）：时间线开头文档识别与泳�
 	assert.equal(timelineLaneOf("时间线-卷首-序.md"), "卷首-序", "名字里仍可含连字符（只剥第一段前缀）");
 });
 
-test("时间线字段收敛到详情（v0.4.11+）：旧 事件／描述 兼容解析、写回统一出 `- 详情：`", () => {
+void test("时间线字段收敛到详情（v0.4.11+）：旧 事件／描述 兼容解析、写回统一出 `- 详情：`", () => {
 	const legacy = ["## 120 黑市陷阱", "- 人物：张三", "- 事件：潜入黑市", "- 描述：", "```text", "旧式描述正文", "```"].join("\n");
 	const [e] = parseTimelines(legacy);
 	assert.equal(e.desc, "潜入黑市\n旧式描述正文", "旧 `- 事件：` 与 `- 描述：` 都并入详情");
@@ -528,14 +553,14 @@ void test("applyCharacterMerge：逐字段取指定登记／全部保留（去�
 
 // ---------- 正文开头章节号/章节名剥离（保存章节正文时调用，v0.4.15+）----------
 
-test("stripLeadingChapterHeading：剥正文开头的章节号行（含 Markdown 标题与中文数字）", () => {
+void test("stripLeadingChapterHeading：剥正文开头的章节号行（含 Markdown 标题与中文数字）", () => {
 	assert.equal(stripLeadingChapterHeading("第12章 北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
 	assert.equal(stripLeadingChapterHeading("## 第12章 北城雾起\n夜色压下来。", "北城雾起"), "夜色压下来。");
 	assert.equal(stripLeadingChapterHeading("第十二章：北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
 	assert.equal(stripLeadingChapterHeading("第12章\n\n夜色压下来。"), "夜色压下来。");
 });
 
-test("stripLeadingChapterHeading：剥与本章章名同名的首行与「标题：」标注行", () => {
+void test("stripLeadingChapterHeading：剥与本章章名同名的首行与「标题：」标注行", () => {
 	assert.equal(stripLeadingChapterHeading("北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
 	assert.equal(stripLeadingChapterHeading("# 北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。");
 	assert.equal(stripLeadingChapterHeading("《北城雾起》\n\n夜色压下来。", "北城 雾起"), "夜色压下来。");
@@ -543,9 +568,89 @@ test("stripLeadingChapterHeading：剥与本章章名同名的首行与「标题
 	assert.equal(stripLeadingChapterHeading("第12章 北城雾起\n北城雾起\n\n夜色压下来。", "北城雾起"), "夜色压下来。", "章节号行＋章名回声行连续剥离");
 });
 
-test("stripLeadingChapterHeading：不碰正文（首段不是标题回声、正文中间的章节号引用保留）", () => {
+void test("stripLeadingChapterHeading：不碰正文（首段不是标题回声、正文中间的章节号引用保留）", () => {
 	assert.equal(stripLeadingChapterHeading("北城雾起\n\n夜色压下来。"), "北城雾起\n\n夜色压下来。", "未传章名时不剥无名首行");
 	assert.equal(stripLeadingChapterHeading("北城雾起了吗\n\n夜色压下来。", "北城雾起"), "北城雾起了吗\n\n夜色压下来。", "与章名不同名＝正文");
 	assert.equal(stripLeadingChapterHeading("夜色压下来，他推开门。\n\n第12章 回忆", "回忆"), "夜色压下来，他推开门。\n\n第12章 回忆", "首段是完整句子、正文中间的章节号引用都不动");
 	assert.equal(stripLeadingChapterHeading("雾，夜色压下来\n\n第二行。", "雾"), "雾，夜色压下来\n\n第二行。", "带逗号＝正文叙述");
+});
+
+// ---------- v0.4.20+ splitOutlineByStructure：「启用AI」关闭时「从大纲生成章节」的确定性结构拆分 ----------
+
+void test("splitOutlineByStructure：无「第N章」标记时按 H2 标题成章，标题文本即章名、更深标题留在正文", () => {
+	const src = [
+		"# 第一卷 风起 卷大纲",
+		"",
+		"- 本卷主线：主角入世，卷入城寨权斗。",
+		"",
+		"## 起 · 入城",
+		"主角押送货物入北城，结识线人。",
+		"- 关键场景：城门盘查",
+		"",
+		"### 支线：旧案",
+		"城防旧案被翻出。",
+		"",
+		"## 承 · 立威",
+		"主角在比斗中立威，获得卷宗权限。",
+		"",
+		"## 转 · 反水",
+		"线人反水，主角被通缉。",
+	].join("\n");
+	const r = splitOutlineByStructure(src);
+	assert.equal(r.basis, "heading", "取 H2 粒度（出现 ≥2 的最浅深度）");
+	assert.equal(r.segments.length, 3);
+	assert.deepEqual(r.segments.map((s) => [s.num, s.title]), [[1, "起 · 入城"], [2, "承 · 立威"], [3, "转 · 反水"]]);
+	assert.equal(r.segments[0].content, "主角押送货物入北城，结识线人。\n- 关键场景：城门盘查\n\n### 支线：旧案\n城防旧案被翻出。", "H3 与列表都在所属段正文内");
+	assert.equal(r.preamble, "# 第一卷 风起 卷大纲\n\n- 本卷主线：主角入世，卷入城寨权斗。", "首个拆分点前内容归 preamble（H1 不是拆分点；实际调用方读入的大纲已剥 H1）");
+});
+
+void test("splitOutlineByStructure：无标题时按顶层列表项成章，子项与续行归所属项", () => {
+	const src = [
+		"本章走向如下：",
+		"",
+		"1. 入城：押货入北城，城门盘查。",
+		"   - 线人接头",
+		"   - 旧案卷宗",
+		"2. 立威：比斗中胜出，取得权限。",
+		"",
+		"3. 反水：线人出卖，全城通缉。",
+	].join("\n");
+	const r = splitOutlineByStructure(src);
+	assert.equal(r.basis, "list");
+	assert.deepEqual(r.segments.map((s) => [s.num, s.title]), [[1, "入城"], [2, "立威"], [3, "反水"]], "首句（遇冒号截断）作章名");
+	assert.equal(r.segments[0].content, "入城：押货入北城，城门盘查。\n   - 线人接头\n   - 旧案卷宗", "标记行剥离、同行剩余作首行、更深缩进子项归本项且缩进保留");
+	assert.equal(r.preamble, "本章走向如下：");
+});
+
+void test("splitOutlineByStructure：中文数字与 - 列表同样命中；缩进 ≥4 的子项不再切分", () => {
+	const r = splitOutlineByStructure("- 第一幕 相遇\n    - 雨中借伞\n- 第二幕 分离\n    - 车站告别");
+	assert.equal(r.basis, "list");
+	assert.equal(r.segments.length, 2);
+	assert.equal(r.segments[0].content, "第一幕 相遇\n    - 雨中借伞", "子项原文缩进保留");
+});
+
+void test("splitOutlineByStructure：无标题无列表 → 按空行段落组成章，首行作章名", () => {
+	const r = splitOutlineByStructure("少年背着剑走进城寨，登记时被人认出。\n他隐瞒了出身。\n\n比斗开始，对手是寨主之子。\n他赢了，也结了仇。\n\n夜里寨老召他议事，席间摊牌。");
+	assert.equal(r.basis, "paragraph");
+	assert.equal(r.segments.length, 3);
+	assert.equal(r.segments[1].title, "比斗开始，对手是寨主之子", "首行取首句（遇 ：:。！？；— 截断）作章名，逗号不切");
+	assert.equal(r.segments[2].content, "夜里寨老召他议事，席间摊牌。");
+});
+
+void test("splitOutlineByStructure：围栏内标题/列表不作拆分点；三种粒度都不足 2 段则 basis=null", () => {
+	const fenced = "说明：\n```\n## 示例A\n- 示例B\n```\n只有一段正文。";
+	const r = splitOutlineByStructure(fenced);
+	assert.equal(r.basis, null, "围栏内的 ## 与 - 不算结构");
+	assert.deepEqual(r.segments, []);
+	assert.equal(splitOutlineByStructure("## 只有一个标题\n正文。").basis, null, "单标题不足 2 段");
+	assert.equal(splitOutlineByStructure("").basis, null);
+});
+
+void test("splitOutlineByStructure：章名遇标点截断并限长、去尾部标点；空标题回落空串（建章时按「第N章」）", () => {
+	const long = "## " + "雾".repeat(40);
+	const r = splitOutlineByStructure(long + "\n正文\n\n## 第二个标题\n正文二");
+	assert.equal(r.segments[0].title.length, 30, "超长标题截断至 30 字");
+	assert.equal(splitOutlineByStructure("第一章要点：主角入城\n后续\n\n第二章要点：结仇\n后续").segments.map((s) => s.title).join("|"), "第一章要点|第二章要点");
+	const empty = splitOutlineByStructure("## ！\n正文\n\n## 第二章 起风\n正文");
+	assert.equal(empty.segments[0].title, "", "纯标点标题清空→回落「第N章」");
 });

@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { DEFAULT_SKILLS } from "./skills_default";
-import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix } from "./prompts";
+import { TIMELINE_HIERARCHY_BULLET_HARD, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2 } from "./skills_default";
+import { hardTimelineHierarchyText, stripPromptBlock, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2 } from "./prompts";
+import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, TASK_PROMPTS } from "./prompts";
 
-test("default seeded skills preserve every opt-in skill extracted from hardcoded prompts", () => {
+void test("default seeded skills preserve every opt-in skill extracted from hardcoded prompts", () => {
 	assert.ok(DEFAULT_SKILLS["编写类型与格式规则"], "story type skill must be seeded by default");
 	assert.ok(DEFAULT_SKILLS["章节写作指导"], "chapter task skill must be seeded by default");
 	assert.match(DEFAULT_SKILLS["编写类型与格式规则"] ?? "", /【编写类型确认】/);
@@ -13,7 +15,7 @@ test("default seeded skills preserve every opt-in skill extracted from hardcoded
 	assert.doesNotMatch(DEFAULT_SKILLS["章节写作指导"] ?? "", /\{\{outline_ref_clause\}\}|\{\{chapter_ref_ban\}\}/, "种子只含固定文字条文、不带动态占位符");
 });
 
-test("genre / writing-style skill folders are seeded and override the hardcoded type template", () => {
+void test("genre / writing-style skill folders are seeded and override the hardcoded type template", () => {
 	assert.ok(DEFAULT_SKILLS["题材/玄幻仙侠"], "genre folder skill must be seeded");
 	assert.ok(DEFAULT_SKILLS["编写类型/网文小说"], "writing-style folder skill must be seeded");
 	const prompt = buildStoryTypeSystemPrompt({
@@ -26,7 +28,7 @@ test("genre / writing-style skill folders are seeded and override the hardcoded 
 	assert.doesNotMatch(prompt, /请严格按网络小说的格式与风格创作/, "skill block should replace the hardcoded STORY_TYPES template");
 });
 
-test("strictCurrentOutlineOnly keeps the prompt anchored to the current volume outline only", () => {
+void test("strictCurrentOutlineOnly keeps the prompt anchored to the current volume outline only", () => {
 	const prompt = buildVolOutlineChapterPrompt({
 		targetVolumeName: "第2卷",
 		chapterCount: 3,
@@ -45,7 +47,7 @@ test("strictCurrentOutlineOnly keeps the prompt anchored to the current volume o
 	assert.ok(prompt.indexOf("【当前大纲来源（本次拆分/写作依据）】") < prompt.indexOf("生成「第2卷」"));
 });
 
-test("chapter outline expansion prompt: 1/4 length target, fixed three-part structure, prev-outline block", () => {
+void test("chapter outline expansion prompt: 1/4 length target, fixed three-part structure, prev-outline block", () => {
 	// v0.4.3+：从大纲生成章节的章大纲扩展——输入＝卷大纲拆出的该章段落，输出＝完整章大纲（长度≈该章正文目标字数 1/4）
 	const prompt = buildChapterOutlineExpandPrompt({
 		chapterNum: 3,
@@ -71,7 +73,7 @@ test("chapter outline expansion prompt: 1/4 length target, fixed three-part stru
 	assert.match(CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, /忠实/);
 });
 
-test("chapter outline expansion prompt: 上下文缺【当前大纲来源】时仍附上本段原文（引用清单配置缺失兜底）", () => {
+void test("chapter outline expansion prompt: 上下文缺【当前大纲来源】时仍附上本段原文（引用清单配置缺失兜底）", () => {
 	const prompt = buildChapterOutlineExpandPrompt({
 		chapterNum: 4,
 		outlineText: "主角在码头与旧友重逢。",
@@ -92,7 +94,7 @@ test("chapter outline expansion prompt: 上下文缺【当前大纲来源】时�
 	assert.doesNotMatch(dup, /【本章原始段落 · 待扩写】/);
 });
 
-test("chapter outline expansion prompt: castAppendix 追加人物/关系附录要求，默认不追加", () => {
+void test("chapter outline expansion prompt: castAppendix 追加人物/关系附录要求，默认不追加", () => {
 	const base = {
 		chapterNum: 3,
 		chapterTitle: "修不完的系统",
@@ -108,7 +110,7 @@ test("chapter outline expansion prompt: castAppendix 追加人物/关系附录�
 	assert.doesNotMatch(plain, /人物与关系附录/);
 });
 
-test("non-strict mode still includes broader context for normal generation", () => {
+void test("non-strict mode still includes broader context for normal generation", () => {
 	const prompt = buildVolOutlineChapterPrompt({
 		targetVolumeName: "第2卷",
 		chapterCount: 2,
@@ -121,7 +123,7 @@ test("non-strict mode still includes broader context for normal generation", () 
 	assert.doesNotMatch(prompt, /【目标卷现有大纲 · /); // 目标文档不进生成提示词（回归护栏）
 });
 
-test("vol outline chapter prompt never injects existing-chapter anchor blocks", () => {
+void test("vol outline chapter prompt never injects existing-chapter anchor blocks", () => {
 	const base = {
 		targetVolumeName: "第2卷",
 		chapterCount: 5,
@@ -137,14 +139,14 @@ test("vol outline chapter prompt never injects existing-chapter anchor blocks", 
 	assert.doesNotMatch(prompt, /【目标卷现有大纲 · /);
 });
 
-test("book outline extend prompt never injects last volume declaration anchor", () => {
+void test("book outline extend prompt never injects last volume declaration anchor", () => {
 	const base = { flatMode: false, chapterCount: 10, fromVolume: 3, toVolume: 5 };
 	const prompt = buildBookOutlineExtendPrompt(base);
 	// 回归护栏：续写不再注入最后一卷声明锚点，接续依据世界观＋策划指南等既定事实
 	assert.doesNotMatch(prompt, /【最后一卷声明 · 衔接锚点】/);
 });
 
-test("book outline gen prompt (volume mode) plans by volume, no chapter markers or ranges", () => {
+void test("book outline gen prompt (volume mode) plans by volume, no chapter markers or ranges", () => {
 	const prompt = buildBookOutlineGenPrompt({ flatMode: false, chapterCount: 40, volumeCount: 3 });
 	assert.match(prompt, /恰好 3 卷/);
 	assert.match(prompt, /## 第X卷·卷名/);
@@ -156,7 +158,7 @@ test("book outline gen prompt (volume mode) plans by volume, no chapter markers 
 
 // ---------- v0.4.3+ 全族提示词排序护栏：上下文在前、逐次易变段居中、指令压尾 ----------
 
-test("all contextDocs builders put shared context before the instruction block (prefix-cache reuse)", () => {
+void test("all contextDocs builders put shared context before the instruction block (prefix-cache reuse)", () => {
 	const ctx = "\n【书籍信息】\n书名：测试书\n\n【世界观设定】\n灵气枯竭。";
 	const cases: Array<[string, string, string]> = [
 		// [名称, prompt, 指令块里独有的字样]
@@ -180,7 +182,7 @@ test("all contextDocs builders put shared context before the instruction block (
 	}
 });
 
-test("write / continue / rewrite share the exact writing-context head (cross-command prefix reuse)", () => {
+void test("write / continue / rewrite share the exact writing-context head (cross-command prefix reuse)", () => {
 	const context = "【书籍信息】\n书名：测试书\n\n【世界观设定】\n灵气枯竭。";
 	const write = buildChapterPrompt({
 		chapterNum: 1, chapterKey: "1", context, chapterOutlineRaw: "- 本章目标：进城", wordRange: [2000, 3000],
@@ -199,7 +201,7 @@ test("write / continue / rewrite share the exact writing-context head (cross-com
 	}
 });
 
-test("去AI味 前缀复用：清洗请求与刚发出的章节请求共享同一整段前缀（连续编写逐章不断链）", () => {
+void test("去AI味 前缀复用：清洗请求与刚发出的章节请求共享同一整段前缀（连续编写逐章不断链）", () => {
 	const context = "【书籍信息】\n书名：测试书\n\n【世界观设定】\n灵气枯竭之后的修真界，宗门以灵石配额制维系统治。".repeat(20);
 	const write = buildChapterPrompt({
 		chapterNum: 1, chapterKey: "1", context, chapterOutlineRaw: "- 本章目标：进城", wordRange: [2000, 3000],
@@ -215,47 +217,47 @@ test("去AI味 前缀复用：清洗请求与刚发出的章节请求共享同�
 
 // ---------- v0.2.21+ 写作命令「正文＋<SUMMARY> 块」解析与提示词协议 ----------
 
-test("parseChapterWithSummary extracts trailing summary block and keeps body", () => {
+void test("parseChapterWithSummary extracts trailing summary block and keeps body", () => {
 	const raw = "主角走进学院，夜色正浓。\n\n<SUMMARY>\n关键情节：主角进入学院。\n人物状态：警惕。\n伏笔：地下室的门。\n</SUMMARY>";
 	const parsed = parseChapterWithSummary(raw);
 	assert.equal(parsed.summary, "关键情节：主角进入学院。\n人物状态：警惕。\n伏笔：地下室的门。");
 	assert.equal(parsed.body, "主角走进学院，夜色正浓。");
 });
 
-test("parseChapterWithSummary treats whole text as body when no complete block", () => {
+void test("parseChapterWithSummary treats whole text as body when no complete block", () => {
 	const parsed = parseChapterWithSummary("只有正文，没有任何标记。");
 	assert.equal(parsed.summary, null);
 	assert.equal(parsed.body, "只有正文，没有任何标记。");
 });
 
-test("parseChapterWithSummary tolerates reversed order by taking the longer side as body", () => {
+void test("parseChapterWithSummary tolerates reversed order by taking the longer side as body", () => {
 	const raw = "<SUMMARY>\n摘要内容。\n</SUMMARY>\n\n这是写在前面的正文，比摘要长得多，所以会被判定为正文一侧。";
 	const parsed = parseChapterWithSummary(raw);
 	assert.equal(parsed.summary, "摘要内容。");
 	assert.match(parsed.body, /这是写在前面的正文/);
 });
 
-test("parseChapterWithSummary backtracks over an empty last block to an earlier one", () => {
+void test("parseChapterWithSummary backtracks over an empty last block to an earlier one", () => {
 	const raw = "这是一段足够长的正文文本，主角进入学院并遭遇危机，随后决定深入调查真相。\n<SUMMARY>\n关键情节。\n</SUMMARY>\n<SUMMARY>\n\n</SUMMARY>";
 	const parsed = parseChapterWithSummary(raw);
 	assert.equal(parsed.summary, "关键情节。");
 	assert.match(parsed.body, /这是一段足够长的正文文本/);
 });
 
-test("parseChapterWithSummary takes the last complete block when several exist", () => {
+void test("parseChapterWithSummary takes the last complete block when several exist", () => {
 	const raw = "正文。\n<SUMMARY>\n第一份摘要\n</SUMMARY>\n<SUMMARY>\n第二份摘要\n</SUMMARY>";
 	const parsed = parseChapterWithSummary(raw);
 	assert.equal(parsed.summary, "第二份摘要");
 	assert.equal(parsed.body, "正文。");
 });
 
-test("parseChapterWithSummary returns null summary for unclosed tag", () => {
+void test("parseChapterWithSummary returns null summary for unclosed tag", () => {
 	const parsed = parseChapterWithSummary("正文。\n<SUMMARY>\n未写完的摘要");
 	assert.equal(parsed.summary, null);
 	assert.equal(parsed.body, "正文。\n<SUMMARY>\n未写完的摘要");
 });
 
-test("buildChapterPrompt appends summary protocol only when withSummary is set", () => {
+void test("buildChapterPrompt appends summary protocol only when withSummary is set", () => {
 	const base = {
 		chapterNum: 1,
 		chapterLabel: "第1章",
@@ -272,7 +274,7 @@ test("buildChapterPrompt appends summary protocol only when withSummary is set",
 	assert.doesNotMatch(withoutTail, /<SUMMARY>/);
 });
 
-test("writing rules and chapter task are skill-gated and only appear when injected", () => {
+void test("writing rules and chapter task are skill-gated and only appear when injected", () => {
 	const base = {
 		chapterNum: 1,
 		chapterLabel: "第1章",
@@ -297,7 +299,7 @@ test("writing rules and chapter task are skill-gated and only appear when inject
 	assert.doesNotMatch(injected, /5\. 每个场景有明确的目标与障碍/);
 });
 
-test("buildContinuePrompt appends summary protocol only when withSummary is set", () => {
+void test("buildContinuePrompt appends summary protocol only when withSummary is set", () => {
 	const base = {
 		chapterNum: 1,
 		chapterLabel: "第1章",
@@ -315,7 +317,7 @@ test("buildContinuePrompt appends summary protocol only when withSummary is set"
 	assert.doesNotMatch(withoutTail, /<SUMMARY>/);
 });
 
-test("buildRewritePrompt appends summary protocol only when withSummary is set", () => {
+void test("buildRewritePrompt appends summary protocol only when withSummary is set", () => {
 	const base = {
 		chapterNum: 1,
 		chapterLabel: "第1章",
@@ -330,7 +332,7 @@ test("buildRewritePrompt appends summary protocol only when withSummary is set",
 	assert.doesNotMatch(buildRewritePrompt(base), /<SUMMARY>/);
 });
 
-test("findChapterRefLeaks flags chapter-number references in prose but skips title lines", () => {
+void test("findChapterRefLeaks flags chapter-number references in prose but skips title lines", () => {
 	const content = [
 		"# 第五章 风起", // MD 标题行 → 豁免
 		"第五章：风起", // 纯文本章题行 → 豁免
@@ -344,7 +346,7 @@ test("findChapterRefLeaks flags chapter-number references in prose but skips tit
 	]);
 });
 
-test("findChapterRefLeaks returns empty for clean text and caps at 10 hits", () => {
+void test("findChapterRefLeaks returns empty for clean text and caps at 10 hits", () => {
 	assert.deepEqual(findChapterRefLeaks(""), []);
 	assert.deepEqual(findChapterRefLeaks("# 第一章\n一切如常，没有编号引用。"), []);
 	const many = Array.from({ length: 12 }, (_, i) => `第${i + 1}章又出现了。`).join("\n");
@@ -354,7 +356,7 @@ test("findChapterRefLeaks returns empty for clean text and caps at 10 hits", () 
 	assert.equal(leaks[9].line, 10);
 });
 
-test("findChapterRefSentences locates sentences with offsets, skips title lines, dedupes multi-hit sentences", () => {
+void test("findChapterRefSentences locates sentences with offsets, skips title lines, dedupes multi-hit sentences", () => {
 	const content = [
 		"# 第五章 风起", // MD 标题行 → 豁免
 		"第五章：风起", // 纯文本章题行 → 豁免
@@ -370,7 +372,7 @@ test("findChapterRefSentences locates sentences with offsets, skips title lines,
 	assert.equal(findChapterRefSentences(many).length, 10);
 });
 
-test("buildChapterRefFixPrompt lists each hit sentence with context and strict output format", () => {
+void test("buildChapterRefFixPrompt lists each hit sentence with context and strict output format", () => {
 	const text = "他想起第5章。然后到了。\n伏笔早在第十二章就埋下了。";
 	const prompt = buildChapterRefFixPrompt(text, findChapterRefSentences(text));
 	assert.ok(prompt.includes("章节编号引用修复"));
@@ -380,7 +382,7 @@ test("buildChapterRefFixPrompt lists each hit sentence with context and strict o
 	assert.ok(prompt.includes("1：改写后的句子"));
 });
 
-test("fixChapterRefs replaces sentences in place (back to front) after a single LLM round", async () => {
+void test("fixChapterRefs replaces sentences in place (back to front) after a single LLM round", async () => {
 	const text = "他想起第5章。然后到了。\n伏笔早在第十二章就埋下了。";
 	let calls = 0;
 	const r = await fixChapterRefs(text, async () => {
@@ -396,7 +398,7 @@ test("fixChapterRefs replaces sentences in place (back to front) after a single 
 	assert.deepEqual(r.report.skipped, []);
 });
 
-test("fixChapterRefs keeps original when rewrite is empty or still contains a chapter ref", async () => {
+void test("fixChapterRefs keeps original when rewrite is empty or still contains a chapter ref", async () => {
 	const text = "他想起第5章。然后到了。\n伏笔早在第十二章就埋下了。";
 	const r = await fixChapterRefs(text, async () => "2：伏笔早在第12章就埋下了。");
 	assert.equal(r.text, text);
@@ -404,7 +406,7 @@ test("fixChapterRefs keeps original when rewrite is empty or still contains a ch
 	assert.deepEqual(r.report.skipped, ["伏笔早在第十二章就埋下了。", "他想起第5章。"]);
 });
 
-test("fixChapterRefs is a no-op when no chapter refs are found", async () => {
+void test("fixChapterRefs is a no-op when no chapter refs are found", async () => {
 	let called = false;
 	const r = await fixChapterRefs("一切如常，没有编号引用。", async () => {
 		called = true;
@@ -415,7 +417,7 @@ test("fixChapterRefs is a no-op when no chapter refs are found", async () => {
 	assert.deepEqual(r.report, { replaced: [], skipped: [] });
 });
 
-test("writing prompts all carry the chapter-ref ban clause", () => {
+void test("writing prompts all carry the chapter-ref ban clause", () => {
 	const chapterInput = {
 		chapterNum: 1,
 		chapterLabel: "第1章",
@@ -453,7 +455,7 @@ test("writing prompts all carry the chapter-ref ban clause", () => {
 	assert.ok(rewritten.includes(CHAPTER_REF_BAN));
 });
 
-test("word-range placeholders in phase-4 skill text interpolate from book word_range", () => {
+void test("word-range placeholders in phase-4 skill text interpolate from book word_range", () => {
 	// v0.4.3+：applyWordRangeVars——技能文本 {{word_low}}/{{word_high}}/{{word_range}} 装配时按书级《故事状态.md》word_range 插值；{{word_range}} 口径＝中值宜写±20%
 	assert.equal(
 		applyWordRangeVars("下限{{word_low}}、上限{{word_high}}、目标{{word_range}}", [3000, 4000]),
@@ -473,7 +475,7 @@ test("word-range placeholders in phase-4 skill text interpolate from book word_r
 	assert.match(rewritten, /总字数以3500字为宜（区间中值），可上下浮动20%（约2800-4200字）/);
 });
 
-test("章节写作指导 assembled as standalone block numbered from 1 (v0.4.3+)", () => {
+void test("章节写作指导 assembled as standalone block numbered from 1 (v0.4.3+)", () => {
 	// 单独装配：主清单补第 3 条（章节号引用禁令；卷结构定位条款已移除），固定条文另起【章节写作指导】块、序号从 1 重排
 	const legacy = [
 		"3. 先判断本章在卷结构中的位置与功能（铺垫/升级/反转/高潮/收束{{outline_ref_clause}}），强度与叙事重心与之匹配", // 旧动态条款行：跳过
@@ -525,7 +527,7 @@ test("章节写作指导 assembled as standalone block numbered from 1 (v0.4.3+)
 });
 
 // v0.4.6+ C9：续写末尾衔接窗口可配（旧硬编码末尾 1000 字，长章只见开头 1/4）
-test("buildContinuePrompt honors tailChars for the continuity window (default 1000)", () => {
+void test("buildContinuePrompt honors tailChars for the continuity window (default 1000)", () => {
 	const base = { chapterNum: 1, chapterKey: "1", context: "CTX", chapterOutlineRaw: "", wordRange: [4000, 5000] as [number, number], prevOutlines: [], globalOutlineRaw: "" };
 	const long = "甲".repeat(5000);
 	const dflt = buildContinuePrompt({ ...base, existingContent: long }).prompt;
@@ -534,4 +536,44 @@ test("buildContinuePrompt honors tailChars for the continuity window (default 10
 	const wide = buildContinuePrompt({ ...base, existingContent: long, tailChars: 3000 }).prompt;
 	assert.ok(wide.includes("末尾3000字"), "标题随 tailChars");
 	assert.ok(wide.includes("甲".repeat(3000)) && !wide.includes("甲".repeat(3001)), "注入末尾 3000 字");
+});
+
+void test("「对话面板/工具调用规则」文案换代锚点（v0.4.18+）：内置＝①–④＋新⑤＋⑥，V1 只留作盘上迁移锚点", () => {
+	const cur = TASK_PROMPTS["对话面板/工具调用规则"] ?? "";
+	assert.ok(cur.length > 100);
+	assert.ok(cur.includes(CHAT_TOOL_RULES_CLAUSE_V2) && cur.includes(CHAT_TOOL_RULES_CLAUSE_V3), "⑤已是 read_file 版、⑥改文档条款已在位");
+	assert.ok(!cur.includes(CHAT_TOOL_RULES_CLAUSE_V1), "旧⑤（写着「不存在 read_file」）不得再进任何提示词");
+	assert.ok(CHAT_TOOL_RULES_CLAUSE_V1.includes("不存在 read_file"), "V1 逐字锚点是 upgradeChatToolRulesSkill 的比对依据，改动它＝存量文件不再换代");
+	assert.match(cur, /edit_file[\s\S]*?update_section[\s\S]*?append_doc/);
+	assert.match(cur, /点「应用改动」才落盘/);
+});
+
+void test("v0.4.18+ hardTimelineHierarchyText：要求拆分时把模板「层级」条款换成硬性口径（V1/V2 两代都认、已换过不动＝幂等）", () => {
+	const withTpl = "【技能 · 时间线模板】\n" + TIMELINE_HIERARCHY_BULLET_V2 + "\n\n【技能 · 其他】\nx";
+	const hard = hardTimelineHierarchyText(withTpl);
+	assert.ok(hard.includes(TIMELINE_HIERARCHY_BULLET_HARD) && !hard.includes(TIMELINE_HIERARCHY_BULLET_V2), "宽松措辞被替换");
+	assert.equal(hardTimelineHierarchyText(hard), hard, "已是硬性口径不再二次替换");
+	assert.ok(hardTimelineHierarchyText("【技能 · 时间线模板】\n" + TIMELINE_HIERARCHY_BULLET_V1).includes(TIMELINE_HIERARCHY_BULLET_HARD), "存量盘上还是 V1 措辞时也生效（本次请求不必等启动迁移）");
+	assert.equal(hardTimelineHierarchyText("【书籍信息】\n无模板"), "【书籍信息】\n无模板", "没有该条款＝原样返回");
+});
+
+void test("v0.4.18+ stripPromptBlock：摘掉指定块到下一个块头为止（层级信号不能被模板自身触发）", () => {
+	const ctx = "【书籍信息】\n书名\n【技能 · 时间线模板】\n小事件 拆分\n【技能 · 时间线生成规则】\n必须把大事件拆成小事件";
+	assert.ok(!stripPromptBlock(ctx, "【技能 · 时间线模板】").includes("小事件 拆分"), "模板块内容被摘掉");
+	assert.ok(stripPromptBlock(ctx, "【技能 · 时间线模板】").includes("必须把大事件拆成小事件"), "其余块保持原位");
+	assert.equal(stripPromptBlock(ctx, "【技能 · 不存在的块】"), ctx, "块头不存在＝原样返回");
+	assert.ok(!stripPromptBlock("【技能 · 时间线模板】\n拆分 小事件", "【技能 · 时间线模板】").includes("拆分"), "文件级最后一个块也能摘干净");
+});
+
+void test("v0.4.18+ 时间线层级要求：拆分条数按技能（未规定时 2–4 条）＋「#」后要空格、不能进代码块；纠错注记按情形分流且 V1 锚点保留", () => {
+	const hard = buildTimelineGenPrompt({ bookTitle: "测试书", contextDocs: "【技能 · 时间线模板】\nx", requireHierarchy: true });
+	const plain = buildTimelineGenPrompt({ bookTitle: "测试书", contextDocs: "【技能 · 时间线模板】\nx" });
+	assert.ok(hard.includes("技能规定了几条就拆几条") && hard.includes("技能没规定条数就拆 2–4 条"), "数量口径与用户技能（3–4 件）对齐，不再只说「至少一条」");
+	assert.ok(plain.includes("不为凑层级而拆"), "不要求拆分时保持宽松");
+	for (const p of [hard, plain]) assert.ok(p.includes("代码块里的标题不算时间线节点"), "两种情形都提醒「#」后空格／不能写进代码块");
+	assert.equal(TASK_PROMPTS["时间线-层级修正注记"], TIMELINE_FIX_NOTE_HIERARCHY_V2, "层级注记＝V2");
+	assert.ok(TIMELINE_FIX_NOTE_HIERARCHY_V2.includes("紧跟空格") && TIMELINE_FIX_NOTE_HIERARCHY_V2.includes("不要把事件块放进") && TIMELINE_FIX_NOTE_HIERARCHY_V2.includes("补 3–4 条"), "V2 说清条数与两种「拆了但不算」的写法");
+	assert.ok(!TIMELINE_FIX_NOTE_HIERARCHY_V2.includes("补 1–4 条"), "旧「补 1–4 条」口径已废");
+	assert.ok(TIMELINE_FIX_NOTE_HIERARCHY_V1.includes("补 1–4 条"), "V1 逐字锚点保留＝upgradeTimelineFixNoteSkill 的比对依据");
+	assert.match(TASK_PROMPTS["时间线-围栏修正注记"] ?? "", /代码块/);
 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildToolArgs, CLI_ACTIONS, cliActionFromCommand, cliShouldShowToolOutput, cliSuggestions, hotkeyToString, mergedCliActions, parseCliInput, parseHotkeyString } from "./cli_palette";
+import { buildToolArgs, CLI_ACTIONS, cliActionFromCommand, cliFilterAiActions, cliShouldShowToolOutput, cliSuggestions, hotkeyToString, mergedCliActions, parseCliInput, parseHotkeyString } from "./cli_palette";
 
 // v0.4.13+（cli-driver）「命令行」面板的纯口径：动词前缀命中（含别名）、歧义前缀取最长、参数文本→args
 
@@ -37,6 +37,15 @@ void test("buildToolArgs：读文档取已知文档名（人物关系 优先包�
 	assert.deepEqual(buildToolArgs(doc, ""), {}, "未指名＝工具自己回错误文本提示清单");
 	const q = { verb: "搜索", kind: "tool" as const, target: "search_vault", hint: "", wantsQuery: true };
 	assert.deepEqual(buildToolArgs(q, "主角 下山"), { query: "主角 下山" });
+});
+
+void test("buildToolArgs：读文件＝整段路径＋尾部可跟「起-止」/单行行号（v0.4.18+ read_file）", () => {
+	const f = { verb: "读文件", kind: "tool" as const, target: "read_file", hint: "", wantsPath: true };
+	assert.deepEqual(buildToolArgs(f, "AI提示词/创作章节-write.md"), { path: "AI提示词/创作章节-write.md" });
+	assert.deepEqual(buildToolArgs(f, "AI提示词/创作章节-write.md 120-200"), { path: "AI提示词/创作章节-write.md", start_line: 120, end_line: 200 });
+	assert.deepEqual(buildToolArgs(f, "案头资料/灵感/灵感.md:30"), { path: "案头资料/灵感/灵感.md", start_line: 30 });
+	assert.deepEqual(buildToolArgs(f, "带空格 的 路径"), { path: "带空格 的 路径" });
+	assert.deepEqual(buildToolArgs(f, ""), {});
 });
 
 void test("buildToolArgs：无特殊槽位的动作（生成类）＝剩余文本按 instruction 透传", () => {
@@ -144,4 +153,40 @@ void test("cliShouldShowToolOutput：读类指令总开面板；写作/生成类
 	assert.equal(cliShouldShowToolOutput(write, "参数 chapter_num 无效（应为正整数章节号）。"), true, "参数错误必须可见");
 	assert.equal(cliShouldShowToolOutput(consecutive, "「连续编写」已执行完毕（正文自动保存）：本轮新写 3 章——……"), false, "连续编写成功＝无产物面板重复");
 	assert.equal(cliShouldShowToolOutput(consecutive, "「连续编写」已执行但没有新写入正文（可能缺章节大纲或点了停止）。"), true, "软失败可见");
+});
+
+// ---------- v0.4.20+「启用AI」硬开关：AI 类候选整条摘掉（候选＋键入同一份表） ----------
+
+void test("cliFilterAiActions：AI 关闭＝写作/生成/对话类候选消失，确定性候选与 covers 去重口径不变", () => {
+	const merged = mergedCliActions(CLI_ACTIONS, CMDS);
+	const off = cliFilterAiActions(merged, false);
+	for (const verb of ["编写", "续写", "重写", "润色", "审阅", "去AI味", "连续编写", "生成大纲", "生成卷大纲", "生成世界观", "生成时间线", "对话"]) {
+		assert.equal(off.some((a) => a.verb === verb), false, `AI 关闭＝「${verb}」不出候选`);
+		assert.equal(merged.some((a) => a.verb === verb), true, `AI 开启＝「${verb}」在候选里`);
+	}
+	assert.ok(off.some((a) => a.target === "volume-outline-to-chapters") || off.some((a) => a.verb === "展开大纲"), "「展开大纲」（结构拆分）＝确定性动作，AI 关闭仍在候选");
+	assert.ok(off.some((a) => a.target === "count-all"), "确定性命令派生候选不受影响");
+	assert.equal(off.filter((a) => a.target === "rewrite-chapter").length, 0, "先合并后过滤＝covers 去重仍按全表算，被代跑的命令不会冒出派生候选");
+	assert.equal(cliSuggestions("编写", off).every((a) => a.ai !== true), true, "关掉后键入「编写」＝只剩 hint 里带这个词的确定性候选（如「设置风格」），无 AI 动作");
+	assert.equal(cliSuggestions("编写", off).some((a) => a.target === "write_chapter"), false, "AI 动作不在候选");
+	assert.equal(parseCliInput("编写 12", off), null, "关掉后键入英文/中文动词都命不中");
+	assert.equal(parseCliInput("编写 12", merged)?.action.target, "write_chapter", "开启时照旧命中");
+});
+
+void test("cliActionFromCommand：注册表的 ai 标记透传到派生候选（＝awCmd 打一次标记，候选与过滤同一事实源）", () => {
+	const on = cliActionFromCommand({ id: "typo-check", name: "错别字检测（LLM 扫描本章错字）", ai: true });
+	assert.equal(on.ai, true);
+	assert.equal(cliActionFromCommand({ id: "count-all", name: "统计全书各章字数与合计" }).ai, undefined, "未标记＝不带该字段");
+	const merged = mergedCliActions([CLI_ACTIONS[0]], [{ id: "analyze-cast", name: "分析人物与场景（逐章 LLM 分析）", ai: true }]);
+	assert.equal(cliFilterAiActions(merged, false).some((a) => a.target === "analyze-cast"), false, "派生的 AI 命令同样被摘掉");
+});
+
+void test("CLI_ACTIONS 的 ai 标记覆盖全部 LLM 动作、且不含确定性动作", () => {
+	const marked = new Set(CLI_ACTIONS.filter((a) => a.ai === true).map((a) => a.target));
+	for (const t of ["review_chapter", "continue_writing", "rewrite_chapter", "write_chapter", "polish_chapter", "deai_chapter", "write_chapters_consecutive", "generate_worldview", "generate_planning_guide", "generate_book_outline", "generate_vol_outline", "generate_timeline", "llm-chat", "analyze-cast", "typo-check", "auto-book-run", "article-to-screenplay", "fix-chapter-refs"]) {
+		assert.ok(marked.has(t), `${t} 应标 ai:true`);
+	}
+	for (const t of ["outline_to_chapters", "vol-outline-sync", "sensitive-check", "inspiration-kit", "status"]) {
+		assert.equal(CLI_ACTIONS.find((a) => a.target === t)?.ai, undefined, `${t} 是确定性动作，不该标 ai`);
+	}
 });

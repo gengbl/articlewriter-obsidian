@@ -218,6 +218,12 @@ export class CanvasPanel {
 		this.apply();
 	}
 
+	/** v0.4.18+ 视图是否还是**没动过的初始态**（100% 倍率、无虚拟平移、无滚动）＝面板据此决定「内容被撑大时要不要自动适应全图」：
+	 *  用户手动缩放/平移过就不抢他的视野（重渲染、筛选、刷新都不重置） */
+	viewPristine(): boolean {
+		return this.zoomLevel === 1 && this.panX === 0 && this.panY === 0 && this.bodyEl.scrollLeft === 0 && this.bodyEl.scrollTop === 0;
+	}
+
 	/** 吞掉紧随条目拖拽松手的 click/dblclick（否则拖完会误开文档/误切折叠；zoomEl 捕获阶段判定） */
 	suppressClicks(delayMs = 400): void {
 		this.suppressClickUntil = Date.now() + delayMs;
@@ -393,9 +399,9 @@ export class CanvasPanel {
 		const endDrag = (): void => {
 			dragFrom = null;
 			this.bodyEl.classList.remove("is-panning");
-			document.removeEventListener("pointermove", onDragMove);
-			document.removeEventListener("pointerup", endDrag);
-			document.removeEventListener("pointercancel", endDrag);
+			this.bodyEl.doc.removeEventListener("pointermove", onDragMove);
+			this.bodyEl.doc.removeEventListener("pointerup", endDrag);
+			this.bodyEl.doc.removeEventListener("pointercancel", endDrag);
 			const moved = dragged; // 先取本次是否真的挪过画面（下面会被复位）
 			window.setTimeout(() => {
 				dragged = false; // 等紧随其后的 click 先被拦下再复位
@@ -408,9 +414,9 @@ export class CanvasPanel {
 			dragFrom = { x: ev.clientX, y: ev.clientY, sl: this.bodyEl.scrollLeft, st: this.bodyEl.scrollTop, px: this.panX, py: this.panY };
 			dragged = false;
 			this.opts.onPanStart?.(); // v0.4.11+ 起拖即通知（关系图＝按下就开始抑制悬停高亮/tip，与旧面板 `dragFrom` 生效时机一致）
-			document.addEventListener("pointermove", onDragMove);
-			document.addEventListener("pointerup", endDrag);
-			document.addEventListener("pointercancel", endDrag); // v0.4.7+：取消事件也收尾，防 dragFrom 残留导致后续裸 pointermove 继续拽视野
+			this.bodyEl.doc.addEventListener("pointermove", onDragMove);
+			this.bodyEl.doc.addEventListener("pointerup", endDrag);
+			this.bodyEl.doc.addEventListener("pointercancel", endDrag); // v0.4.7+：取消事件也收尾，防 dragFrom 残留导致后续裸 pointermove 继续拽视野
 			if (ev.pointerType === "mouse") ev.preventDefault(); // 鼠标拖动不选中文字；触屏保持原生滚动手势
 		});
 
@@ -451,13 +457,13 @@ export class CanvasPanel {
 			if (!touchPts.delete(ev.pointerId)) return;
 			if (touchPts.size < 2) pinchDist = 0; // 收指＝本把捏合结束（若还剩一指，其平移手势早已随 endDrag 结束，不再回填）
 		};
-		document.addEventListener("pointermove", onPinchMove);
-		document.addEventListener("pointerup", endPinchPointer);
-		document.addEventListener("pointercancel", endPinchPointer);
+		this.bodyEl.doc.addEventListener("pointermove", onPinchMove);
+		this.bodyEl.doc.addEventListener("pointerup", endPinchPointer);
+		this.bodyEl.doc.addEventListener("pointercancel", endPinchPointer);
 		this.pinchCleanup = () => {
-			document.removeEventListener("pointermove", onPinchMove);
-			document.removeEventListener("pointerup", endPinchPointer);
-			document.removeEventListener("pointercancel", endPinchPointer);
+			this.bodyEl.doc.removeEventListener("pointermove", onPinchMove);
+			this.bodyEl.doc.removeEventListener("pointerup", endPinchPointer);
+			this.bodyEl.doc.removeEventListener("pointercancel", endPinchPointer);
 		};
 		for (const type of ["click", "dblclick"] as const) {
 			this.bodyEl.addEventListener(type, (ev: MouseEvent) => {

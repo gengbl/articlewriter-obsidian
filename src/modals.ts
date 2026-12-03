@@ -1037,7 +1037,7 @@ export class ActionMenuModal extends AwModal {
 				this.close();
 			}
 		};
-		document.addEventListener("keydown", this.onKeydown, true);
+		this.containerEl.doc.addEventListener("keydown", this.onKeydown, true);
 	}
 
 	private moveSelection(delta: number): void {
@@ -1083,7 +1083,7 @@ export class ActionMenuModal extends AwModal {
 	}
 
 	override onClose(): void {
-		if (this.onKeydown) document.removeEventListener("keydown", this.onKeydown, true);
+		if (this.onKeydown) this.containerEl.doc.removeEventListener("keydown", this.onKeydown, true);
 		this.contentEl.empty();
 		if (!this.submitted && this.onCancel) this.onCancel();
 	}
@@ -1828,6 +1828,38 @@ export class SaveReplyModal extends AwModal {
 }
 
 // ---------- 确认框（删除等危险操作）----------
+
+/** v0.4.18+ 对话工具改文档的人证闸门：逐处 ± 预览＋「应用改动／取消」（取消或 Esc＝不落盘）。
+ *  与 SaveReplyModal 同一条 Promise 口径：只有点「应用改动」才调 onConfirm，其余关闭路径一律走 onCancel；
+ *  调用方拿到 true 之后**先备份再写盘**（`_backup/对话改稿_<ts>/`，见 main.ts commitChatDocEdit）。 */
+export class DocEditConfirmModal extends AwModal {
+	private confirmed = false;
+	constructor(
+		app: App,
+		private filePath: string,
+		private count: number,
+		private diffText: string,
+		private backupNote: string,
+		private onConfirm: () => void,
+		private onCancel?: () => void
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.contentEl.createEl("h3", { text: `应用改动 · ${this.filePath}` });
+		this.contentEl.createDiv({ cls: "aw-prompt-hint", text: `共 ${String(this.count)} 处改动（− 原文／+ 改后）。确认后原文件先备份到 ${this.backupNote} 再写入；取消＝一字不动。` });
+		const pre = this.contentEl.createEl("pre", { cls: "aw-edit-diff", text: this.diffText });
+		pre.tabIndex = 0; // 让这坨预览能聚焦，键盘也能翻长 diff
+		this.addButtonsRow()
+			.addButton((b) => b.setCta().setButtonText("应用改动").onClick(() => { this.confirmed = true; this.onConfirm(); this.close(); }))
+			.addButton((b) => b.setButtonText("取消").onClick(() => this.close()));
+	}
+
+	onClose(): void {
+		if (!this.confirmed) this.onCancel?.();
+	}
+}
 
 export class ConfirmModal extends AwModal {
 	private resolved = false;

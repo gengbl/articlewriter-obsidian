@@ -46,7 +46,7 @@ const doc = `${inspirationDocHeader("测试书")}
 只有一句话。
 `;
 
-test("灵感文档：只按二级标题切块，块内三级标题属于正文，名字/日期分开解析", () => {
+void test("灵感文档：只按二级标题切块，块内三级标题属于正文，名字/日期分开解析", () => {
 	const blocks = parseInspirationDoc(doc);
 	assert.equal(blocks.length, 2);
 	assert.deepEqual(
@@ -61,21 +61,21 @@ test("灵感文档：只按二级标题切块，块内三级标题属于正文�
 	assert.ok(blocks[0].line > 0 && blocks[0].endLine > blocks[0].line);
 });
 
-test("灵感标题：没有日期尾段时整串都是名字；渲染/解析互逆", () => {
+void test("灵感标题：没有日期尾段时整串都是名字；渲染/解析互逆", () => {
 	assert.deepEqual(parseInspirationHeading("老桥洞下的信箱"), { name: "老桥洞下的信箱", date: "" });
 	assert.deepEqual(parseInspirationHeading(inspirationHeading("老桥洞", "2026-01-02")), { name: "老桥洞", date: "2026-01-02" });
 	assert.equal(inspirationHeading("  ", ""), DEFAULT_INSPIRATION_NAME); // 名字空→未命名，无日期就不带日期段
 	assert.equal(inspirationDate(new Date(2026, 10, 16)), "2026-11-16");
 });
 
-test("灵感名清洗：去掉破坏标题的字符与顺手写的日期尾巴，空名回落「未命名」", () => {
+void test("灵感名清洗：去掉破坏标题的字符与顺手写的日期尾巴，空名回落「未命名」", () => {
 	assert.equal(normalizeInspirationName(""), DEFAULT_INSPIRATION_NAME);
 	assert.equal(normalizeInspirationName("  ## 卧底[警察]  \t|卧底  "), "卧底 警察 卧底"); // #、[]、| 都会破坏标题/链接 → 换成空格
 	assert.equal(normalizeInspirationName("卧底 · 2026-11-14"), "卧底");
 	assert.equal(normalizeInspirationName("x".repeat(60)).length, 40);
 });
 
-test("灵感模板渲染：丢文件标题与注释块、一二级标题降为三级、占位符替换", () => {
+void test("灵感模板渲染：丢文件标题与注释块、一二级标题降为三级、占位符替换", () => {
 	const body = renderInspirationBody(TEMPLATE, { name: "雨夜追凶", date: "2026-11-16" });
 	assert.ok(!body.includes("# 灵感模板"), "模板自己的 H1 不进块");
 	assert.ok(!body.includes("<!--"), "技能头注释不进块");
@@ -87,7 +87,7 @@ test("灵感模板渲染：丢文件标题与注释块、一二级标题降为�
 	assert.deepEqual(parseInspirationDoc(`# 灵感\n\n${block}\n`).map((b) => b.name), ["雨夜追凶"]);
 });
 
-test("灵感增删：文末追加→解析→按行删除，剩余块完好（含 CRLF 文件保住换行风格）", () => {
+void test("灵感增删：文末追加→解析→按行删除，剩余块完好（含 CRLF 文件保住换行风格）", () => {
 	let md = ensureInspirationDocHeader("", "测试书");
 	assert.match(md, /^# 灵感（测试书）/);
 	md = appendInspirationBlock(md, renderInspirationBlock("第一条", "2026-11-01", TEMPLATE));
@@ -109,7 +109,7 @@ test("灵感增删：文末追加→解析→按行删除，剩余块完好（�
 	assert.ok(back.includes("\r\n"), "删除操作保住 CRLF 换行风格");
 });
 
-test("灵感改名：只换标题行，正文原样；重解析拿到新名字与日期", () => {
+void test("灵感改名：只换标题行，正文原样；重解析拿到新名字与日期", () => {
 	const blocks = parseInspirationDoc(doc);
 	const renamed = renameInspirationBlock(doc, blocks[0], "雪夜追凶", "2026-12-01");
 	const after = parseInspirationDoc(renamed);
@@ -120,7 +120,7 @@ test("灵感改名：只换标题行，正文原样；重解析拿到新名字�
 	assert.equal(after[0].body, blocks[0].body, "块内正文一字不动");
 });
 
-test("灵感弹窗侧：一行摘要压平注释与标记、关键词过滤命中名字或正文", () => {
+void test("灵感弹窗侧：一行摘要压平注释与标记、关键词过滤命中名字或正文", () => {
 	assert.equal(inspirationPreview("<!-- 注释 -->\n- 雨夜\n  追凶"), "雨夜 追凶");
 	assert.ok(inspirationPreview("字".repeat(200)).length === 71, "超长摘要截断加省略号");
 	const b = parseInspirationDoc(doc)[0];

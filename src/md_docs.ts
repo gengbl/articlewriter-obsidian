@@ -298,6 +298,138 @@ export function extractPlannedChapterCount(text: string): number | null {
 	return Number.isSafeInteger(n) && n >= 1 ? n : null;
 }
 
+/** v0.4.20+ 结构拆分的依据粒度（无「第N章」标记且「启用AI」关闭时，「从大纲生成章节」按大纲自带结构直接拆分） */
+export type OutlineSplitBasis = "heading" | "list" | "paragraph";
+
+/** 结构拆分结果：basis=null 表示大纲里找不到可拆的结构（标题/列表项/段落组都少于 2 段），调用方须提示后中止 */
+export interface OutlineStructuralSplit {
+	segments: VolOutlineSegment[]; // num 按文档顺序 1..N（结构本身不带章号）
+	preamble: string; // 首个拆分点之前的内容（不分发到任何章节，仅提示）
+	basis: OutlineSplitBasis | null;
+}
+
+/** 结构拆分出的章名长度上限（标题式取整段标题文本、列表项/段落首行取首句后截断至此） */
+const OUTLINE_TITLE_MAX = 30;
+
+/** 列表项标记行（缩进 0–6；真正的顶层判定见 splitOutlineByStructure：取最浅缩进层，更深的是子项） */
+const LIST_ITEM_RE = /^ {0,6}(?:[-*+]|\d{1,4}[.)、]|[(（]\d{1,4}[）)]|[零一二三四五六七八九十百]{1,4}[、.．])\s*(.*\S)\s*$/;
+
+/** ATX 标题行（深度 2–6；H1 是文档/卷标题，永不作拆分点） */
+const HEADING_RE = /^(#{2,6})\s+(.*\S)\s*$/;
+
+/** 列表项/段落首行 → 章名：首句（遇 ：:。！？；— 截断）后限长 OUTLINE_TITLE_MAX，去尾部标点 */
+function outlineItemTitle(text: string): string {
+	const first = String(text ?? "").split(/[：:。！？；—]/)[0].trim();
+	const cut = first.length > OUTLINE_TITLE_MAX ? first.slice(0, OUTLINE_TITLE_MAX).trim() : first;
+	return cut.replace(/[,，、.]+$/, "");
+}
+
+/**
+ * 按大纲自带结构确定性拆分（v0.4.20+「启用AI」关闭时的「从大纲生成章节」拆分法，零 LLM）：
+ * 依次尝试三种粒度，取第一个能出 ≥2 段的——
+ * ①标题：ATX H2–H6，取「出现次数 ≥2 的最浅深度」为准（更深的标题留在所属段正文内），标题文本即章名，其下正文即该章大纲；
+ * ②列表项：取候选列表行中最浅缩进层（容差 1 空格）为顶层，更深缩进的子项/续行归入所属项；项文本首句作章名；
+ * ③段落组：空行分出的块，每块成章、首行作章名。
+ * ``` / ~~~ 围栏内的行永不作拆分点（仍计入当前段正文）；首个拆分点之前的内容归 preamble（不分配到章节）。
+ * 三种粒度都凑不出 2 段 → segments 空、basis=null（调用方提示用户补结构或开启 AI）。
+ */
+export function splitOutlineByStructure(text: string): OutlineStructuralSplit {
+	const lines = String(text ?? "").split("\n");
+	const fenceAt: boolean[] = []; // 该行是否在围栏内（围栏开关行自身也算围栏内容）
+	let inFence = false;
+	for (const line of lines) {
+		if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+		fenceAt.push(inFence);
+	}
+	const trimEnd = (s: string) => s.replace(/^\s+/, "").replace(/\s+$/, "");
+
+	// ①标题：先按深度统计，取出现 ≥2 的最浅深度
+	const counts = new Map<number, number>();
+	for (let i = 0; i < lines.length; i++) {
+		if (fenceAt[i]) continue;
+		const m = HEADING_RE.exec(lines[i]);
+		if (m) counts.set(m[1].length, (counts.get(m[1].length) ?? 0) + 1);
+	}
+	let depth = 0;
+	for (const d of [2, 3, 4, 5, 6]) {
+		if ((counts.get(d) ?? 0) >= 2) { depth = d; break; }
+	}
+	if (depth > 0) {
+		const out: VolOutlineSegment[] = [];
+		const preambleLines: string[] = [];
+		let title: string | null = null;
+		let buf: string[] = [];
+		for (let i = 0; i < lines.length; i++) {
+			const m = fenceAt[i] ? null : HEADING_RE.exec(lines[i]);
+			if (m && m[1].length === depth) {
+				if (title !== null) out.push({ num: out.length + 1, title, content: trimEnd(buf.join("\n")) });
+				else if (buf.length) preambleLines.push(...buf);
+				title = outlineItemTitle(m[2]);
+				buf = [];
+				continue;
+			}
+			buf.push(lines[i]);
+		}
+		if (title !== null) out.push({ num: out.length + 1, title, content: trimEnd(buf.join("\n")) });
+		else preambleLines.push(...buf);
+		return { segments: out, preamble: trimEnd(preambleLines.join("\n")), basis: "heading" };
+	}
+
+	// ②列表项：候选行按缩进统计，取「最浅缩进层（容差 1 空格）」为顶层，更深的归所属项的续行/子项
+	const cand: Array<{ i: number; indent: number }> = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (fenceAt[i] || !LIST_ITEM_RE.test(lines[i])) continue;
+		const lead = /^([ \t]*)/.exec(lines[i]);
+		cand.push({ i, indent: (lead ? lead[1] : "").replace(/\t/g, "  ").length });
+	}
+	if (cand.length >= 2) {
+		let minIndent = cand[0].indent;
+		for (const c of cand) if (c.indent < minIndent) minIndent = c.indent;
+		const itemIdx = cand.filter((c) => c.indent <= minIndent + 1).map((c) => c.i);
+		if (itemIdx.length >= 2) {
+			const out: VolOutlineSegment[] = [];
+			const preambleLines: string[] = [];
+			for (let k = 0; k < itemIdx.length; k++) {
+				const start = itemIdx[k];
+				const end = k + 1 < itemIdx.length ? itemIdx[k + 1] : lines.length;
+				const m = LIST_ITEM_RE.exec(lines[start]);
+				const itemLines = lines.slice(start, end);
+				// 更深缩进的续行/子项归本项；标记行本身不参与正文（其同行剩余作首行）
+				const rest = (m?.[1] ?? "").trim();
+				const tail = itemLines.slice(1).filter((l) => l.trim() !== "");
+				if (k === 0) preambleLines.push(...lines.slice(0, start));
+				out.push({
+					num: out.length + 1,
+					title: outlineItemTitle(rest),
+					content: trimEnd([rest, ...tail].join("\n")),
+				});
+			}
+			return { segments: out, preamble: trimEnd(preambleLines.join("\n")), basis: "list" };
+		}
+	}
+
+	// ③段落组（空行分块）
+	const blocks: string[] = [];
+	let cur: string[] = [];
+	for (const line of lines) {
+		if (line.trim() === "") {
+			if (cur.length) { blocks.push(cur.join("\n")); cur = []; }
+			continue;
+		}
+		cur.push(line);
+	}
+	if (cur.length) blocks.push(cur.join("\n"));
+	if (blocks.length >= 2) {
+		const out: VolOutlineSegment[] = blocks.map((b, i) => ({
+			num: i + 1,
+			title: outlineItemTitle(b.split("\n")[0]),
+			content: trimEnd(b),
+		}));
+		return { segments: out, preamble: "", basis: "paragraph" };
+	}
+	return { segments: [], preamble: "", basis: null };
+}
+
 /** 卷大纲原始块（围栏感知切分）：blocks[0] 为前言（num=null），其后各块按文档顺序；全部块的行拼回即原文（逐字节保留，含注释与标记行本身） */
 export interface VolOutlineRawBlock {
 	num: number | null; // null = 前言
@@ -1836,28 +1968,57 @@ export function formatTimelines(items: TimelineEntryInput[]): string {
 
 /** 生成侧格式校验（ensureTimeline 落盘前把关）：正文须含至少一个时间点标题块（parseTimelineHeading 同口径，含事件名与否不限；围栏内标题行不算节点） */
 export function timelineGenFormatOk(text: string): boolean {
-	let heads = 0;
+	return timelineGenScan(text).heads > 0;
+}
+
+/** v0.4.18+ 时间线生成输出的结构扫描（一次遍历算齐闸门要用的四个计数，取代旧「两个函数各扫一遍」）：
+ *  - `heads`＝围栏外「时间点＋事件名」标题块数（`timelineGenFormatOk` 口径，含无名旧式；无空格标题不算＝面板解析器也不认）
+ *  - `subheads`＝围栏外 3～6 级且「#」后有空格的子事件标题数（层级闸门的通过条件）
+ *  - `looseSubheads`＝围栏外 3～6 级但「#」后没空格（`###120-06 甲`）——模型常写这种，插件面板解析不出＝需要单独纠错
+ *  - `fencedSubheads`＝写在 ``` 围栏里的 3～6 级标题（同样不算节点，但修法只是把块移出围栏，不必重写内容） */
+export interface TimelineGenScan {
+	heads: number;
+	subheads: number;
+	looseSubheads: number;
+	fencedSubheads: number;
+}
+
+export function timelineGenScan(text: string): TimelineGenScan {
+	const scan: TimelineGenScan = { heads: 0, subheads: 0, looseSubheads: 0, fencedSubheads: 0 };
 	let inFence = false;
 	for (const rawLine of stripComments(text || "").split("\n")) {
 		const line = rawLine.replace(/\s+$/, "");
 		if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
-		if (inFence) continue;
-		const hm = /^(#{1,6})\s+(.*)$/.exec(line);
-		if (hm && parseTimelineHeading(hm[2])) heads++;
+		const hm = /^(#{1,6})(\s*)(.*)$/.exec(line);
+		if (!hm) continue;
+		const level = hm[1].length;
+		if (level >= 3) { // 子事件候选标题（###～######）：按围栏内外与「#」后有无空格分流
+			if (inFence) scan.fencedSubheads++;
+			else if (hm[2]) scan.subheads++;
+			else scan.looseSubheads++;
+		}
+		if (inFence || !hm[2]) continue;
+		if (parseTimelineHeading(hm[3])) scan.heads++;
 	}
-	return heads > 0;
+	return scan;
 }
 
 /** 时间线层级判定（v0.4.13+「技能要求拆分」重试闸门）：围栏外存在任意 ###～###### 子事件标题＝有层级；全平铺（只有 #/##）返回 false */
 export function timelineGenHasHierarchy(text: string): boolean {
-	let inFence = false;
-	for (const rawLine of stripComments(text || "").split("\n")) {
-		const line = rawLine.replace(/\s+$/, "");
-		if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
-		if (inFence) continue;
-		if (/^#{3,6}\s/.test(line)) return true;
-	}
-	return false;
+	return timelineGenScan(text).subheads > 0;
+}
+
+/** 时间线生成失败原因（v0.4.18+）：`"format"`＝没有任何「时间点＋事件名」标题块；`"hierarchy"`＝要求拆分但确实没有子事件；
+ *  `"fence"`＝子事件全写在 ``` 围栏里（或写成 `###无空格`）＝面板读不到。main.ts 据此选纠错注记，并把多问题合并成**一轮**重生成（旧实现最多跑 3 遍全量生成） */
+export type TimelineGenIssue = "format" | "hierarchy" | "fence";
+
+export function timelineGenIssues(text: string, requireHierarchy: boolean): TimelineGenIssue[] {
+	if (!text.trim()) return [];
+	const scan = timelineGenScan(text);
+	const out: TimelineGenIssue[] = [];
+	if (scan.heads === 0) out.push("format");
+	if (requireHierarchy && scan.subheads === 0) out.push(scan.fencedSubheads > 0 ? "fence" : "hierarchy");
+	return out;
 }
 
 /** 「内容硬要求」类 bullet 列表的按条补齐（v0.4.13+ 重写：修「用户改写过 bullet 被当成缺失、每次启动重复追加」）：

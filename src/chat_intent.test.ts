@@ -37,13 +37,13 @@ const cases: Array<[string, boolean]> = [
 	["我想先讨论一下主角在第十八章之后的心理变化，再决定要不要往下写", false],
 ];
 
-test(`isPureChatter（v0.4.7+ 拦弱模型把问候当指令）：${String(cases.length)} 组样例`, () => {
+void test(`isPureChatter（v0.4.7+ 拦弱模型把问候当指令）：${String(cases.length)} 组样例`, () => {
 	for (const [text, expected] of cases) {
 		assert.equal(isPureChatter(text), expected, `「${text}」应为 ${String(expected)}`);
 	}
 });
 
-test("CHATTER_MAX_CHARS：超过该长度的短句一律不算闲聊（宁松勿严）", () => {
+void test("CHATTER_MAX_CHARS：超过该长度的短句一律不算闲聊（宁松勿严）", () => {
 	const long = "这句话特别长里面没有任何动作意图只是随便说说而已而已";
 	assert.ok(long.length > CHATTER_MAX_CHARS);
 	assert.equal(isPureChatter(long), false);

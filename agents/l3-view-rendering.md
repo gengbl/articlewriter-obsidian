@@ -18,6 +18,14 @@
 | `StoryPickerModal` / `ChapterListModal` / `FolderPickerModal` | 小说选择 / 章节打开 / work_dir 初始化 |
 | `NewStoryModal` | **建书三问**（v0.3.6+ 改版）：标题 text → **题材类型下拉**（四选项＝`PRESET_GENRES`，来自 skills_default 导出 `GENRE_SKILL_NAMES`（DEFAULT_SKILLS 四题材技法技能键）剥「写法」后缀：玄幻仙侠/科幻/历史武侠/都市现实，默认首项）→ 编写类型下拉（`PRESET_STYLES`）+自定义 text → 「创建」CTA。`onSubmit` 回 `NewStoryInput{title,genre,style}`，genre 落《故事状态.md》→【小说类型】提示词块；contentEl 挂 `aw-form-compact`（label 定宽、控件占满剩余空间） |
 
+## 跨窗安全（popout 窗／v0.4.18+ 起由 `lint:obsidianmd` 硬门禁保证）
+
+Obsidian 的浮动窗（popout）有自己的 `document`/`window` 与构造函数，写死全局对象就会挂错地方。三条固定写法（`npm run lint:obsidianmd`＝`prefer-active-doc`＋`prefer-instanceof` 会拦住违规，二者 v0.4.18 已全仓清零）：
+
+1. **监听与元素都挂在承载元素所属的文档上**：面板/ItemView 用 `this.containerEl.doc`（`addEventListener` 与 `removeEventListener` **必须是同一个 doc**，否则摘不掉——时间线撤销热键、Ctrl 跟踪、卡片拖拽、人物状态区 resize 都是这套），共用画布 `panel_canvas` 用 `this.bodyEl.doc`；Modal（含 `AwModal` 子类）用 `this.containerEl.doc`。往某个容器里建 SVG 必须由**该容器的 doc** 造：`this.treeEl.doc.createElementNS(NS, tag)`（旧口径把 `document.createElementNS` 当「合法例外」已作废）。浮层挂 `this.containerEl.doc.body`（挂全局 `document.body`＝popout 窗里浮层出现在主窗、看不见）。
+2. **跨窗判类型不用 `instanceof`**：用 Obsidian 增补的 `node.instanceOf(HTMLElement)`／`(Element)`/`(Node)`；取事件目标用增补的 `ev.targetNode`（popout 安全的 target），例：`const t = ev.targetNode; if (t && t.instanceOf(HTMLElement) && t.closest("button")) …`。`relatedTarget` 没有对应增补，直接 `container.contains(rt as Node)`（窄化断言＋注释说明）。
+3. **样式不写内联静态值**：静态定位/显隐进 `styles.css` 类（`.aw-st-cal-tip`＋`.is-cal-tip-shown` 这类），只有运行时算出来的坐标走 `el.setCssStyles({ left, top })`——见 [l3-typing-stats.md](./l3-typing-stats.md) 详情卡条目与 `obsidianmd/no-static-styles-assignment`。
+
 ## 通用约定
 
 - 统一「submitted/resolved 标志」模式：先置位再 `close()`，`onClose` 里未提交才触发 onCancel，防止 Esc 与按钮双触发。新 Modal 必须照抄该模式。

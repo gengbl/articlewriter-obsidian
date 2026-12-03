@@ -29,6 +29,20 @@ export const CHAT_TOOLS: ChatToolDef[] = [
 		},
 	},
 	{
+		name: "read_file",
+		description:
+			"按路径读取库内任意 Markdown/文本文件全文（内置文档、案头资料、AI提示词/、SKILLS/ 等都可读）。path 三种写法皆可：书根相对（AI提示词/创作章节-write.md）、库内全路径、纯文件名（自动在小说目录内匹配）。长文件自动分段：start_line/end_line 指定行区间；不给就从第 1 行读到单次上限，结果会说明「共 N 行、已读到第 M 行」，要后续内容就带 start_line=M+1 再调一次。",
+		parameters: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "文件路径（书根相对／库内全路径／文件名皆可，.md 可省）" },
+				start_line: { type: "number", description: "起始行（从 1 起，可省＝从头读）" },
+				end_line: { type: "number", description: "结束行（可省＝读到单次上限为止）" },
+			},
+			required: ["path"],
+		},
+	},
+	{
 		name: "list_chapters",
 		description: "列出当前小说全部章节（章节号、标题、字数、所属卷）。",
 		parameters: { type: "object", properties: {} },
@@ -100,6 +114,136 @@ export const CHAT_TOOLS: ChatToolDef[] = [
 		},
 	},
 	{
+		name: "edit_file",
+		description:
+			"在文档内做最小范围的字面替换（补一句设定、改一段、修错字首选；别整篇重写）。path 三种写法同 read_file。edits＝[{find,replace}…]：find 必须是 read_file 读到的原文逐字片段，且在全文**唯一命中**（0 处命中或多处命中都会被拒绝并回候选行号，然后你补更多上下文重试）。最多 20 处、合计 ≤4000 字。改动先弹确认框给用户看 ± 预览，用户点「应用改动」才落盘（取消＝一字不动），落盘前自动备份。",
+		parameters: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "文件路径（书根相对／库内全路径／文件名皆可）" },
+				edits: {
+					type: "array",
+					description: "改动列表（每处 {find, replace}；find 全文唯一）",
+					items: {
+						type: "object",
+						properties: {
+							find: { type: "string", description: "原文逐字片段（取自 read_file 正文、全文唯一）" },
+							replace: { type: "string", description: "替换后的文字" },
+						},
+						required: ["find", "replace"],
+					},
+				},
+			},
+			required: ["path", "edits"],
+		},
+	},
+	{
+		name: "update_section",
+		description: "改 Markdown 里某个 H2（## ）小节，锚点＝小节标题（不必逐字复述原文）。mode＝replace 整节正文换成 body／append 在节末追加 body／merge_bullets 只把 body 里以「- 」开头的条目并进该节（既有正文一字不动、已有条目不重复加）。mode 省略＝append。找不到小节会回现有小节清单。同样弹确认框。",
+		parameters: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "文件路径（同 read_file 三写法）" },
+				heading: { type: "string", description: "小节标题（不含 ##）" },
+				mode: { type: "string", enum: ["append", "replace", "merge_bullets"], description: "可省＝append" },
+				body: { type: "string", description: "新内容（merge_bullets 时每行以「- 」开头）" },
+			},
+			required: ["path", "heading", "body"],
+		},
+	},
+	{
+		name: "append_doc",
+		description: "只在文档末尾追加内容、绝不改动既有文字（最安全的一档）：给文档补一节备注/攒设定素材。path 三种写法同 read_file。同样弹确认框。",
+		parameters: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "文件路径（同 read_file 三写法；不存在则新建）" },
+				text: { type: "string", description: "要追加的 Markdown 文本" },
+			},
+			required: ["path", "text"],
+		},
+	},
+	{
+		name: "upsert_character",
+		description: "写入/更新《人物.md》里的一条人物条目。scope＝book（书级《人物.md》）／volume（配 volume_name）／chapter（配 chapter_num）；name 已存在＝更新该条目（只改你给出的字段，没给的保留原样），不存在＝新增一条。同样弹确认框。",
+		parameters: {
+			type: "object",
+			properties: {
+				name: { type: "string", description: "人物名（＝条目标题）" },
+				scope: { type: "string", enum: ["book", "volume", "chapter"], description: "写哪一级《人物.md》，可省＝book" },
+				volume_name: { type: "string", description: "scope=volume 时的卷名" },
+				chapter_num: { type: "number", description: "scope=chapter 时的章号" },
+				identity: { type: "string", description: "身份" },
+				age: { type: "string", description: "年龄" },
+				gender: { type: "string", description: "性别" },
+				personality: { type: "string", description: "性格" },
+				appearance: { type: "string", description: "外貌" },
+				background: { type: "string", description: "背景" },
+				abilities: { type: "array", items: { type: "string" }, description: "能力/金手指条目" },
+				notes: { type: "string", description: "备注" },
+			},
+			required: ["name"],
+		},
+	},
+	{
+		name: "upsert_scene",
+		description: "写入/更新《场景.md》里的一条场景（scope 同 upsert_character）。scene_id＝场景标识（标题行）；已存在＝只改给出的字段，不存在＝新增场景块。同样弹确认框。",
+		parameters: {
+			type: "object",
+			properties: {
+				scene_id: { type: "string", description: "场景标识（## 标题行的名字，唯一）" },
+				scope: { type: "string", enum: ["book", "volume", "chapter"], description: "可省＝book" },
+				volume_name: { type: "string", description: "scope=volume 时的卷名" },
+				chapter_num: { type: "number", description: "scope=chapter 时的章号" },
+				title: { type: "string", description: "显示名" },
+				description: { type: "string", description: "场景描述（可多行）" },
+				characters: { type: "array", items: { type: "string" }, description: "出场角色" },
+				notes: { type: "string", description: "备注" },
+				content: { type: "string", description: "正文（```text 围栏）" },
+			},
+			required: ["scene_id"],
+		},
+	},
+	{
+		name: "upsert_timeline_entry",
+		description: "往《时间线.md》新增或更新一条事件（scope 同 upsert_character）。time＝年份数字（可负/小数），month/day 可选，title＝事件名；同一小节里同时间点同名的条目会被更新，否则新增。同样弹确认框。",
+		parameters: {
+			type: "object",
+			properties: {
+				time: { type: "number", description: "时间点（年份数字）" },
+				month: { type: "number", description: "月份 1-12（可省）" },
+				day: { type: "number", description: "日期 1-31（可省）" },
+				title: { type: "string", description: "事件名" },
+				level: { type: "number", description: "层级 1–6（默认 2）" },
+				chars: { type: "array", items: { type: "string" }, description: "涉及人物" },
+				desc: { type: "string", description: "详情" },
+				impact: { type: "string", description: "影响/后果" },
+				scope: { type: "string", enum: ["book", "volume", "chapter"], description: "可省＝book" },
+				volume_name: { type: "string", description: "scope=volume 时的卷名" },
+				chapter_num: { type: "number", description: "scope=chapter 时的章号" },
+			},
+			required: ["time", "title"],
+		},
+	},
+	{
+		name: "set_relationship",
+		description: "写入/更新《人物关系.md》里 A↔B 的关系块（scope 同 upsert_character）：已存在＝更新类型/状态/描述，不存在＝新增。同样弹确认框。",
+		parameters: {
+			type: "object",
+			properties: {
+				a: { type: "string", description: "角色1" },
+				b: { type: "string", description: "角色2" },
+				type: { type: "string", description: "关系类型（如 师徒/队友）" },
+				status: { type: "string", description: "关系状态（如 进行中/已结束）" },
+				desc: { type: "string", description: "关系描述" },
+				scope: { type: "string", enum: ["book", "volume", "chapter"], description: "可省＝book" },
+				volume_name: { type: "string", description: "scope=volume 时的卷名" },
+				chapter_num: { type: "number", description: "scope=chapter 时的章号" },
+			},
+			required: ["a", "b"],
+		},
+	},
+	{
 		name: "generate_worldview",
 		description: "调用「生成世界观」命令：以一句话设定为种子 AI 生成书级《世界观.md》（结果进生成过程面板，用户确认保存）。premise 给一句话设定（主角是谁/为何行动/阻碍来自什么）；留空则弹输入框由用户提供。",
 		parameters: { type: "object", properties: { premise: { type: "string", description: "一句话设定（生成种子）" } } },
@@ -154,6 +298,40 @@ export const MAX_TRUNCATION_CONTINUES = 3;
 /** 工具结果回灌给模型前的截断上限（字符）——章正文/搜索结果可能很长，防单条 tool 消息炸窗口 */
 export const TOOL_RESULT_MAX_CHARS = 12000;
 
+/** read_file 单次回灌的正文字符上限（比 TOOL_RESULT_MAX_CHARS 留头寸＝路径头＋行号前缀＋「下一段从第 N 行起」尾巴也不会被 clipToolResult 拦腰截掉） */
+export const READ_FILE_PAGE_CHARS = 9000;
+
+/** read_file 的一段结果（行号已内联进 body，与 @ 引用同款「N\t正文」口径） */
+export interface FileTextPage {
+	start: number; // 实际起始行（1 起）
+	end: number; // 实际结束行
+	total: number; // 全文行数
+	body: string; // 带行号正文
+	hasMore: boolean; // end 之后文件里还有内容
+}
+
+/** 按行切片并限量：startLine/endLine 缺省＝从 startLine 读到 maxChars 为止；至少给一行（超长单行也照给），到上限就断并回报 hasMore */
+export function paginateFileText(text: string, startLine: number | null, endLine: number | null, maxChars: number = READ_FILE_PAGE_CHARS): FileTextPage {
+	const lines = (text ?? "").split(/\r?\n/);
+	const total = lines.length;
+	const from = startLine != null && Number.isFinite(startLine) ? Math.trunc(startLine) : 1; // 非法/缺省起始行＝从第 1 行起（别让 NaN 串进切片）
+	const start = Math.min(Math.max(1, from), Math.max(1, total));
+	const wantEnd = endLine != null && Number.isFinite(endLine) && endLine >= start ? Math.min(Math.trunc(endLine), total) : total;
+	let end = start - 1;
+	let used = 0;
+	for (let i = start; i <= wantEnd; i++) {
+		const cost = lines[i - 1].length + 8; // 8＝行号前缀「N\t」与换行的粗估开销
+		if (end >= start && used + cost > maxChars) break;
+		end = i;
+		used += cost;
+	}
+	const body = lines
+		.slice(start - 1, end)
+		.map((l, i) => `${String(start + i)}\t${l}`)
+		.join("\n");
+	return { start, end, total, body, hasMore: end < total };
+}
+
 /** 宽松解析 tool_calls 的 arguments（模型偶发输出非法 JSON/空串）；失败返回 {} */
 export function parseToolArgs(raw: string): Record<string, unknown> {
 	const t = (raw ?? "").trim();
@@ -169,14 +347,14 @@ export function parseToolArgs(raw: string): Record<string, unknown> {
 /** ---------- v0.4.7+ 工具名与参数容错（模型训练语料里通用 agent 都叫 read_file/grep/write_file，容易串名） ---------- */
 
 /** 常见幻觉工具名 → 本插件真实工具名。命中＝改派（参数由各工具自己宽松接收）。
- *  **只映射无破坏性后果的**：删除/移动类幻觉名一律不改派，走 unknownToolHint 让模型自己改名重试。 */
+ *  **只映射无破坏性后果的**：删除/移动类幻觉名一律不改派，走 unknownToolHint 让模型自己改名重试。
+ *  v0.4.18+ 起 `read_file` 已是真名（走上面的原名分支、不再出现在此表）；其余读文件类幻觉名一律改派到它。 */
 export const TOOL_NAME_ALIASES: Record<string, string> = {
-	read_file: "read_doc",
-	read: "read_doc",
-	view_file: "read_doc",
-	open_file: "read_doc",
-	cat: "read_doc",
-	show_file: "read_doc",
+	read: "read_file",
+	view_file: "read_file",
+	open_file: "read_file",
+	cat: "read_file",
+	show_file: "read_file",
 	list_files: "list_chapters",
 	list_documents: "list_chapters",
 	grep: "search_vault",
@@ -187,8 +365,18 @@ export const TOOL_NAME_ALIASES: Record<string, string> = {
 	write_file: "save_content_to_file",
 	create_file: "save_content_to_file",
 	save_file: "save_content_to_file",
-	append_file: "save_content_to_file",
-	edit_file: "save_content_to_file",
+	// v0.4.18+：edit_file／append_doc／update_section 已是真名，别名只收「没注册但模型爱写」的近名
+	append_file: "append_doc",
+	append: "append_doc",
+	edit_section: "update_section",
+	replace_section: "update_section",
+	update_chapter_section: "update_section",
+	add_character: "upsert_character",
+	set_character: "upsert_character",
+	add_scene: "upsert_scene",
+	add_timeline_entry: "upsert_timeline_entry",
+	add_event: "upsert_timeline_entry",
+	set_character_relationship: "set_relationship",
 };
 
 /** 工具名解析：真名原样返回；命中别名→改派（mapped=true，供状态行标注）；未知→原样返回（调用方走 unknownToolHint） */
@@ -238,11 +426,59 @@ export function unknownToolHint(raw: string): string {
 		})
 		.join("；");
 	const all = CHAT_TOOLS.map((d) => d.name).join("、");
-	return `没有名为「${raw}」的工具，这次调用未执行。${cands ? `\n最接近的候选：${cands}` : ""}\n可用工具：${all}。请按这些名字和参数重新调用——不存在 read_file / list_files / grep / write_file 这类通用工具名。`;
+	return `没有名为「${raw}」的工具，这次调用未执行。${cands ? `\n最接近的候选：${cands}` : ""}\n可用工具：${all}。请按这些名字和参数重新调用——不存在 list_files / grep / write_file / open 这类通用 agent 工具名（读任意文件用 read_file(path=…)）。`;
 }
 
 /** read_doc 文档名的常见参数键（模型爱写成 name/path/file） */
 export const DOC_NAME_ARG_KEYS = ["doc_name", "docName", "doc", "docname", "name", "doc_type", "file", "filename", "file_name", "path"];
+
+/** read_file 路径类参数的常见键（模型爱写成 file/filename/path/file_path） */
+export const FILE_PATH_ARG_KEYS = ["path", "file_path", "filePath", "file", "filename", "file_name", "filepath", "relative_path", "doc_name", "name"];
+
+/** 行区间参数的常见键 */
+export const LINE_START_ARG_KEYS = ["start_line", "startLine", "start", "from", "from_line", "begin", "line_start", "first_line"];
+export const LINE_END_ARG_KEYS = ["end_line", "endLine", "end", "to", "to_line", "stop", "line_end", "last_line"];
+
+/** edit_file 的 edits 数组里「原文片段」与「替换文本」的常见键名（模型爱写 old/new、old_text/new_text） */
+export const FIND_ARG_KEYS = ["find", "old", "old_text", "oldString", "original", "search"];
+export const REPLACE_ARG_KEYS = ["replace", "new", "new_text", "newString", "replacement", "to"];
+
+/** edit_file 参数归一：edits／changes 数组都认，数组项的键名宽松；非对象项直接跳过（不臆造改动） */
+export function pickLiteralEdits(args: Record<string, unknown>): Array<{ find: string; replace: string }> {
+	const list = Array.isArray(args.edits) ? args.edits : Array.isArray(args.changes) ? args.changes : [];
+	const out: Array<{ find: string; replace: string }> = [];
+	for (const item of list) {
+		if (item === null || typeof item !== "object") continue;
+		const o = item as Record<string, unknown>;
+		out.push({ find: pickStringArg(o, FIND_ARG_KEYS), replace: pickStringArg(o, REPLACE_ARG_KEYS) });
+	}
+	return out;
+}
+
+/** 字符串数组类参数（abilities／characters／chars）：非数组＝空，元素转串并去掉空白项 */
+export function pickStringArrayArg(args: Record<string, unknown>, keys: string[]): string[] {
+	for (const k of keys) {
+		const v = args[k];
+		if (!Array.isArray(v)) continue;
+		return v.map((x) => (typeof x === "string" ? x : String(x ?? "")).trim()).filter((x) => x.length > 0);
+	}
+	return [];
+}
+
+/** 三层实体文档的级别参数（book／volume／chapter；模型也爱写 level/layer/scope_type） */
+export const SCOPE_ARG_KEYS = ["scope", "scope_type", "level", "layer", "level_scope"];
+
+/** search_vault 检索词参数的常见键（命令行 buildToolArgs 送的是 query，模型常写 keyword/q） */
+export const SEARCH_KEYWORD_ARG_KEYS = ["keyword", "query", "q", "kw", "search", "search_word", "text"];
+
+/** read_file 路径归一（纯函数）：剥《》〔〕引号与首尾空白，产出「要试的写法」（原样＋缺扩展名时补 .md）与「文件名匹配用的基名」 */
+export function normalizeFilePath(raw: string): { cleaned: string; variants: string[]; base: string } {
+	const cleaned = (raw ?? "").replace(/[《》【】"'`「」]/g, "").trim().replace(/^\/+/, ""); // 库内路径都是相对的：模型偶尔写成 /AI提示词/x.md，剥掉开头斜杠
+	const variants = cleaned ? [cleaned] : [];
+	if (cleaned && !/\.[A-Za-z0-9]{1,5}$/.test(cleaned)) variants.push(`${cleaned}.md`);
+	const base = cleaned.slice(cleaned.lastIndexOf("/") + 1).replace(/\.(md|txt)$/i, "").toLowerCase();
+	return { cleaned, variants, base };
+}
 
 /** 章节号类参数的常见键 */
 export const CHAPTER_NUM_ARG_KEYS = ["chapter_num", "chapter", "chapter_number", "chapterNo", "num", "n", "chapter_id"];

@@ -1,5 +1,5 @@
 import { ItemView, Notice, TFile, TFolder, WorkspaceLeaf } from "obsidian";
-import { filterEnabledLlmConfigs, type LlmConfigDoc, type PluginConfig, PLUGIN_LABEL, selectEnabledLlmName } from "./plugin_config";
+import { filterEnabledLlmConfigs, type LlmConfigDoc, type PluginConfig, PLUGIN_LABEL, resolveChatToolsMode, selectEnabledLlmName } from "./plugin_config";
 import { chatStream, describeLlmError, normalizeBaseURL } from "./llm_client";
 import type { ChatToolCall, Message } from "./llm_client";
 import { CHAT_GENERATION_TOOLS, CHAT_TOOLS_PAYLOAD, CHAT_WRITING_TOOLS, MAX_TOOL_ROUNDS, MAX_TRUNCATION_CONTINUES, TOOL_RESULT_MAX_CHARS } from "./chat_tools";
@@ -378,7 +378,7 @@ export class LlmChatView extends ItemView {
 			}
 			const content = await this.app.vault.read(f);
 			let sel: string;
-			let note = "";
+			let note: string; // if/else 各赋一次＝不留读不到的初值
 			if (t.a != null) {
 				const lines = content.split(/\r?\n/);
 				const sN = Math.max(1, t.a);
@@ -518,10 +518,10 @@ export class LlmChatView extends ItemView {
 		// v0.4.6+ 工具调用循环：带 CHAT_TOOLS 请求→模型返回 tool_calls 则本地执行（main.ts chatExecTool：读章/读文档/搜索/审阅/续写/重写）→
 		// role:"tool" 结果续轮回灌直到给出最终回答。中间工具轮不落会话历史（只存档最终答案）；端点不认 tools 参数时自动去参重试一次。
 		let answerAll = ""; // 跨轮最终文本累积（工具轮/截断续写轮都可能先吐一段话）
-		let toolsDropped = !this.execTool || (cfg.chat_tools ?? "").trim() === "off"; // 未注入执行器或模型配置「对话工具调用=off」＝从一开始不带 tools（小模型带工具语法约束输出会碎，见 main.ts 设置行注释）
+		let toolsDropped = !this.chatToolsEnabled(); // 未注入执行器，或「对话工具调用」已关（全局设置／该模型覆盖＝off）＝从一开始不带 tools（小模型带工具语法约束输出会碎，见 main.ts 设置行注释）
 		let toolRounds = 0;
 		let truncRounds = 0; // v0.4.7+ finish_reason=length 的自动续写次数
-		let finishReason: string | null = null; // 当前流最后给出的结束原因：length＝被 max_tokens 截断
+		let finishReason: string | null; // 当前流最后给出的结束原因：length＝被 max_tokens 截断（每轮循环开头先复位＝不依赖初值）
 		let truncWarn = ""; // 自动续写达到上限仍被截断时，保留到 finally 显示
 		let histTrimmed = false; // v0.4.7+ 碎片自愈第二级：本轮请求已裁过早期历史（防反复裁剪）
 		let nudged = false; // 模型只输出「行动宣告」没发 tool_calls 时自动催办一次（治「我先看一下…就停下」）
@@ -559,7 +559,8 @@ export class LlmChatView extends ItemView {
 				if (!toolCalls.length) {
 					// v0.4.7+ 小模型输出崩溃＝回复只剩极短碎片（非 max_tokens 截断）：①带 tools 先去 tools 重发；②已不带 tools 则裁掉最旧历史（仅本轮请求、history 不动）重发；③仍碎则保留输出并给出诊断
 					const frag = full.trim() && full.trim().length < 120 && finishReason !== "length" && finishReason !== "max_tokens" && !toolCalls.length;
-					if (frag && !toolsDropped && this.execTool && (cfg.chat_tools ?? "").trim() !== "off") {
+					if (frag && !toolsDropped) {
+						// toolsDropped 为假＝本轮本来就是带 tools 发的（执行器已注入且开关未关），去掉 tools 重发一次
 						toolsDropped = true;
 						this.setStatus("该模型带工具调用时回复异常简短（工具模式崩溃），已按普通对话重试…", true);
 						continue;
@@ -672,7 +673,8 @@ export class LlmChatView extends ItemView {
 	}
 
 	/** 会话行：绑定文件路径 · 条目数/字数 · 摘要标记 · 窗口预算/自动压缩状态（无当前小说时发送不落盘，见 saveSession） */
-	private updateSessionLine(): void {
+	/** 底部状态行（会话文件 · 工具开关 · 提示词估算/压缩阈值）。public 供 main.ts 在设置变更后同步（syncChatToolMode） */
+	updateSessionLine(): void {
 		if (!this.built) return;
 		const entries = this.history.filter((t) => t.role !== "summary").length;
 		const hasSummary = this.promptTurns.some((t) => t.role === "summary"); // v0.4.7+ 摘要活在提示词轨
@@ -687,6 +689,7 @@ export class LlmChatView extends ItemView {
 		const reserve = this.replyReserveTokens(cfg.max_tokens, win);
 		tok += reserve;
 		const ratio = this.getConf()?.chat_compress_ratio ?? 75;
+		bits.push(this.chatToolsLabel());
 		bits.push(ratio > 0 ? `提示词估算 ~${String(tok)} token / 窗口 ${String(win)}${explicitWin ? "" : "（未填，按缺省）"}，≥${String(Math.round(ratio))}% 自动压缩（压到 ${String(Math.round(Math.max(50, ratio - AUTO_COMPRESS_HYSTERESIS_PCT)))}% 以下、可压内容太少则跳过）` : `提示词估算 ~${String(tok)} token / 窗口 ${String(win)} · 自动压缩已关闭`);
 		this.sessionLineEl.setText(bits.join(" · "));
 	}
@@ -920,20 +923,35 @@ export class LlmChatView extends ItemView {
 		return this.promptTurns.filter((t) => t.role === "summary").map((t) => t.content).join("\n\n");
 	}
 
+	/** v0.4.18+ 当前选中模型的工具调用是否启用（判定收口在 plugin_config.resolveChatToolsMode：
+	 *  全局 settings.chat_tools 为默认，模型配置 chat_tools 为覆盖）＝面板内**唯一**读取点 */
+	private chatToolsEnabled(): boolean {
+		return !!this.execTool && resolveChatToolsMode(this.getConf(), this.cfgs[this.activeIdx]) !== "off";
+	}
+
+	/** v0.4.18+ 会话状态行的工具调用状态标签：面板里直接看得到本轮会不会带 29 个工具定义
+	 *  （全局关／该模型覆盖关分开写明，省得为确认开关去翻设置页） */
+	private chatToolsLabel(): string {
+		if (!this.execTool) return "工具：不可用";
+		if (resolveChatToolsMode(null, this.cfgs[this.activeIdx]) === "off") return "工具：关（该模型）";
+		if (resolveChatToolsMode(this.getConf(), undefined) === "off") return "工具：关（全局）";
+		return "工具：开";
+	}
+
 	/** 最终系统提示词：base 提示词 + 摘要块 + 工具调用规则；预算与请求使用同一组装结果 */
 	private composeSystemPrompt(base: string): string {
 		let sys = base;
 		const block = this.summaryBlock();
 		if (block) sys = `${sys}\n\n【此前对话摘要（更早轮次已压缩，不再逐轮发送）】\n${block}`;
-		const ccfg = this.cfgs[this.activeIdx];
-		if (this.execTool && (ccfg?.chat_tools ?? "").trim() !== "off") sys = `${sys}\n\n${pt("对话面板/工具调用规则")}`; // v0.4.14+ 规则文案入 TASK_PROMPTS「对话面板/工具调用规则」（SKILLS/系统提示词/对话面板/ 盘上可编辑；条目文本自带【工具调用规则】头）
+		if (this.chatToolsEnabled()) sys = `${sys}\n\n${pt("对话面板/工具调用规则")}`; // v0.4.14+ 规则文案入 TASK_PROMPTS「对话面板/工具调用规则」（SKILLS/系统提示词/对话面板/ 盘上可编辑；条目文本自带【工具调用规则】头）
 		return sys.trim();
 	}
 
 	/** 工具定义＋单轮工具结果上限作为额外开销计入预算（避免工具轮把请求顶出窗口）。
-	 *  v0.4.7+ 封顶由窗口 1/3 收到 **1/6**：小窗口（缺省 8192）下 1/3＝2730 token 光预留就把每轮都顶过压缩阈值，用户视角就是「每发一句都压缩一次」 */
+	 *  v0.4.7+ 封顶由窗口 1/3 收到 **1/6**：小窗口（缺省 8192）下 1/3＝2730 token 光预留就把每轮都顶过压缩阈值，用户视角就是「每发一句都压缩一次」。
+	 *  v0.4.18+ 工具已关（全局或该模型）＝返回 0：不发送 tools 却仍预留 4.8k token 会让自动压缩凭空提前触发 */
 	private toolOverheadTokens(win?: number): number {
-		if (!this.execTool) return 0;
+		if (!this.chatToolsEnabled()) return 0;
 		return Math.min(CHAT_TOOLS_TOKEN_ESTIMATE + CHAT_TOOL_RESULT_RESERVE, win ? Math.floor(win / 6) : Infinity);
 	}
 
@@ -1013,7 +1031,7 @@ export class LlmChatView extends ItemView {
 		this.ctrl = new AbortController();
 		this.setStatus(`正在压缩 ${String(compressCount)} 条早期对话 …`);
 		let summary = "";
-		let outcome: CompressOutcome = { ok: false, aborted: false };
+		let outcome: CompressOutcome; // try 的两条分支与 catch 各赋一次＝不留读不到的初值
 		try {
 			summary = await chatStream(
 				cfg,

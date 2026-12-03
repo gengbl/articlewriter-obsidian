@@ -21,9 +21,12 @@ export interface CliAction {
 	needsChapter?: boolean; // 需要章节号参数；缺省由 main.ts 回落「当前章」
 	wantsDoc?: boolean; // read_doc 的文档名参数
 	wantsQuery?: boolean; // search_vault 的检索词参数
+	wantsPath?: boolean; // read_file 的路径参数（尾部可跟「起-止」行区间）
 	textOut?: boolean; // tool 返回文本值得直接展示（读类指令＝文本面板；写作/生成类产物在生成面板）
 	covers?: string[]; // **本条 tool 动作代跑的插件命令 id**（＝派生层不再为这些命令生成候选＝去重的唯一依据）；
 	//  同时这些 id 直接参与键入匹配（见 cliActionKeys）＝敲英文 id 也走本条参数化通道，比旧派生条目（弹窗、不吃参数）更强
+	ai?: boolean; // v0.4.20+：本动作需要 LLM（＝受全局「启用AI」总开关管制）。关闭时 main.ts 按此字段把候选整条摘掉（键入也命不中）；
+	//  确定性动作（如「展开大纲」＝vol-outline-to-chapters 的结构拆分）不标＝AI 关闭后仍可用
 }
 
 /** 候选的键入匹配词＝主动词＋别名＋covers 里的命令 id（去重后不丢英文入口） */
@@ -36,30 +39,31 @@ export const CLI_ACTIONS: CliAction[] = [
 	// —— v0.4.13+ Ctrl+P 核心 12 条的命令行一等入口（置顶＝留空浏览最先看到；短动词＋id 别名。
 	//    其余 6 条本表已有：换书/建书/停止自动写作（cmd）＋编写/续写（tool 等价）＋cli（派生即可）——
 	{ verb: "工作目录", alias: ["选择工作目录", "set-work-dir"], kind: "cmd", target: "set-work-dir", hint: "选择/切换工作目录（弹文件夹选择器）" },
-	{ verb: "对话", alias: ["打开对话窗口", "llm-chat"], kind: "cmd", target: "llm-chat", hint: "打开 LLM 对话窗口（常驻面板，可停靠）" },
+	{ verb: "对话", alias: ["打开对话窗口", "llm-chat"], kind: "cmd", target: "llm-chat", hint: "打开 LLM 对话窗口（常驻面板，可停靠）", ai: true },
 	{ verb: "写字台", alias: ["状态页", "status-page"], kind: "cmd", target: "status-page", hint: "打开写字台（当前书/章节/文件一览）" },
 	{ verb: "人物关系", alias: ["人物关系面板", "relationship-panel"], kind: "cmd", target: "relationship-panel", hint: "打开人物关系面板（书/卷/章三层）" },
 	{ verb: "时间线", alias: ["时间线面板", "timeline-panel"], kind: "cmd", target: "timeline-panel", hint: "打开时间线面板（事件流，可增删改）" },
 	{ verb: "场景", alias: ["场景面板", "scene-panel"], kind: "cmd", target: "scene-panel", hint: "打开场景面板（卡片/画布视图）" },
 	// —— LLM 写作命令（tool 通道；产物进「生成过程」面板，保存按钮人证不变。
 	//    covers＝该 tool 代跑的命令 id＝派生层不再重复出候选，见 CliAction.covers 注释）——
-	{ verb: "审阅", alias: ["review"], kind: "tool", target: "review_chapter", hint: "审阅 12 ［要点］；不写章号＝当前章", needsChapter: true, covers: ["review-chapter"] },
-	{ verb: "续写", alias: ["continue"], kind: "tool", target: "continue_writing", hint: "续写 ［要点］；对当前章末尾续写", needsChapter: true, covers: ["continue-writing"] },
-	{ verb: "重写", alias: ["rewrite"], kind: "tool", target: "rewrite_chapter", hint: "重写 12 ［要点］", needsChapter: true, covers: ["rewrite-chapter"] },
-	{ verb: "编写", alias: ["write", "写章", "创作"], kind: "tool", target: "write_chapter", hint: "编写 3 ［创作要点］；按章大纲写整章", needsChapter: true, covers: ["write-chapter"] },
-	{ verb: "润色", alias: ["polish"], kind: "tool", target: "polish_chapter", hint: "润色 12 ［要求］", needsChapter: true, covers: ["polish-text"] },
-	{ verb: "去AI味", alias: ["deai", "去味"], kind: "tool", target: "deai_chapter", hint: "去AI味 12", needsChapter: true, covers: ["deai-clean"] },
-	{ verb: "连续编写", alias: ["consecutive"], kind: "tool", target: "write_chapters_consecutive", hint: "连续编写；逐章生成并自动保存（弹窗问范围）", covers: ["write-chapters-consecutive"] },
+	{ verb: "审阅", alias: ["review"], kind: "tool", target: "review_chapter", hint: "审阅 12 ［要点］；不写章号＝当前章", needsChapter: true, covers: ["review-chapter"], ai: true },
+	{ verb: "续写", alias: ["continue"], kind: "tool", target: "continue_writing", hint: "续写 ［要点］；对当前章末尾续写", needsChapter: true, covers: ["continue-writing"], ai: true },
+	{ verb: "重写", alias: ["rewrite"], kind: "tool", target: "rewrite_chapter", hint: "重写 12 ［要点］", needsChapter: true, covers: ["rewrite-chapter"], ai: true },
+	{ verb: "编写", alias: ["write", "写章", "创作"], kind: "tool", target: "write_chapter", hint: "编写 3 ［创作要点］；按章大纲写整章", needsChapter: true, covers: ["write-chapter"], ai: true },
+	{ verb: "润色", alias: ["polish"], kind: "tool", target: "polish_chapter", hint: "润色 12 ［要求］", needsChapter: true, covers: ["polish-text"], ai: true },
+	{ verb: "去AI味", alias: ["deai", "去味"], kind: "tool", target: "deai_chapter", hint: "去AI味 12", needsChapter: true, covers: ["deai-clean"], ai: true },
+	{ verb: "连续编写", alias: ["consecutive"], kind: "tool", target: "write_chapters_consecutive", hint: "连续编写；逐章生成并自动保存（弹窗问范围）", covers: ["write-chapters-consecutive"], ai: true },
 	// —— 生成类命令（tool 通道）——
-	{ verb: "生成世界观", alias: ["worldview"], kind: "tool", target: "generate_worldview", hint: "生成世界观", covers: ["worldview-generate"] },
-	{ verb: "生成策划", alias: ["planning"], kind: "tool", target: "generate_planning_guide", hint: "生成策划指南", covers: ["planning-guide-worldview"] },
-	{ verb: "生成大纲", kind: "tool", target: "generate_book_outline", hint: "生成全书大纲", covers: ["book-outline-generate"] },
-	{ verb: "生成卷大纲", kind: "tool", target: "generate_vol_outline", hint: "生成当前卷大纲", covers: ["vol-outline-generate"] },
+	{ verb: "生成世界观", alias: ["worldview"], kind: "tool", target: "generate_worldview", hint: "生成世界观", covers: ["worldview-generate"], ai: true },
+	{ verb: "生成策划", alias: ["planning"], kind: "tool", target: "generate_planning_guide", hint: "生成策划指南", covers: ["planning-guide-worldview"], ai: true },
+	{ verb: "生成大纲", kind: "tool", target: "generate_book_outline", hint: "生成全书大纲", covers: ["book-outline-generate"], ai: true },
+	{ verb: "生成卷大纲", kind: "tool", target: "generate_vol_outline", hint: "生成当前卷大纲", covers: ["vol-outline-generate"], ai: true },
 	{ verb: "展开大纲", alias: ["分章"], kind: "tool", target: "outline_to_chapters", hint: "卷大纲→逐章章大纲", covers: ["volume-outline-to-chapters"] },
-	{ verb: "生成时间线", alias: ["timeline"], kind: "tool", target: "generate_timeline", hint: "生成时间线", covers: ["timeline-generate"] },
+	{ verb: "生成时间线", alias: ["timeline"], kind: "tool", target: "generate_timeline", hint: "生成时间线", covers: ["timeline-generate"], ai: true },
 	// —— 读类指令（tool 通道；返回文本→文本面板）——
 	{ verb: "读章", alias: ["read"], kind: "tool", target: "read_chapter", hint: "读章 12；正文全文", needsChapter: true, textOut: true },
 	{ verb: "读文档", alias: ["doc"], kind: "tool", target: "read_doc", hint: "读文档 世界观｜大纲｜人物关系｜时间线｜策划指南｜故事状态", wantsDoc: true, textOut: true },
+	{ verb: "读文件", alias: ["file", "read-file"], kind: "tool", target: "read_file", hint: "读文件 路径 [起-止行]（书根相对／库内全路径／文件名都认）", wantsPath: true, textOut: true },
 	{ verb: "读章大纲", kind: "tool", target: "read_chapter_outline", hint: "读章大纲 12", needsChapter: true, textOut: true },
 	{ verb: "读卷大纲", kind: "tool", target: "read_volume_outline", hint: "读卷大纲 ［卷名］", textOut: true },
 	{ verb: "搜索", alias: ["search"], kind: "tool", target: "search_vault", hint: "搜索 关键词（vault 内检索）", wantsQuery: true, textOut: true },
@@ -81,20 +85,20 @@ export const CLI_ACTIONS: CliAction[] = [
 	{ verb: "场景管理", kind: "cmd", target: "scene-manage", hint: "场景增删改" },
 	{ verb: "人物管理", kind: "cmd", target: "character-manage", hint: "人物增删改/合并" },
 	{ verb: "伏笔管理", kind: "cmd", target: "foreshadow-manage", hint: "伏笔增删改" },
-	{ verb: "分析人物场景", alias: ["analyze"], kind: "cmd", target: "analyze-cast", hint: "逐章 LLM 分析人物/场景" },
+	{ verb: "分析人物场景", alias: ["analyze"], kind: "cmd", target: "analyze-cast", hint: "逐章 LLM 分析人物/场景", ai: true },
 	{ verb: "重新扫描", kind: "cmd", target: "rescan-story", hint: "重扫章节目录" },
 	{ verb: "更新状态文档", kind: "cmd", target: "update-state-doc", hint: "刷新《故事状态.md》" },
 	{ verb: "补全状态", kind: "cmd", target: "state-complete", hint: "补全缺失的状态资料" },
-	{ verb: "错别字检查", kind: "cmd", target: "typo-check", hint: "当前章错别字检测" },
+	{ verb: "错别字检查", kind: "cmd", target: "typo-check", hint: "当前章错别字检测", ai: true },
 	{ verb: "敏感词检查", kind: "cmd", target: "sensitive-check", hint: "当前章敏感词检查" },
 	{ verb: "设置风格", kind: "cmd", target: "set-style", hint: "设置本书编写风格" },
 	{ verb: "设置字数区间", kind: "cmd", target: "set-word-range", hint: "设置章节字数区间" },
 	{ verb: "灵感工具箱", kind: "cmd", target: "inspiration-kit", hint: "灵感套件面板" },
-	{ verb: "自动写作", kind: "cmd", target: "auto-book-run", hint: "启动自动写作流水线" },
+	{ verb: "自动写作", kind: "cmd", target: "auto-book-run", hint: "启动自动写作流水线", ai: true },
 	{ verb: "停止自动写作", kind: "cmd", target: "auto-book-stop", hint: "停止自动写作" },
-	{ verb: "转剧本", kind: "cmd", target: "article-to-screenplay", hint: "当前章转剧本格式" },
+	{ verb: "转剧本", kind: "cmd", target: "article-to-screenplay", hint: "当前章转剧本格式", ai: true },
 	{ verb: "打开章节大纲", kind: "cmd", target: "open-chapter-outline", hint: "打开《章节大纲》" },
-	{ verb: "补全章节引用", kind: "cmd", target: "fix-chapter-refs", hint: "修复章节引用" },
+	{ verb: "补全章节引用", kind: "cmd", target: "fix-chapter-refs", hint: "修复章节引用", ai: true },
 ];
 
 /** read_doc 支持的文档名（与 chat_tools 的 doc_name enum 同集合；按长度降序＝先匹配「人物关系」再「大纲」式包含） */
@@ -104,14 +108,21 @@ export const CLI_DOC_NAMES = ["人物关系", "策划指南", "故事状态", "�
 export interface CliCommandDef {
 	id: string; // 命令 id（不含插件前缀）
 	name: string; // 命令全名（中文，可带（括号补充说明））
+	ai?: boolean; // v0.4.20+：该命令需要 LLM＝事实源在 main.ts `awCommands` 注册表（awCmd 第 4 参 opts.ai），派生候选据此带上同一标记
 }
 
 /** 把一条注册命令派生成候选动作：动词＝命令名首段（去（）补充）、别名＝命令 id（英文可键入）、kind=cmd。
- *  hint＝命令全名（候选列表里直接读完整语义） */
+ *  hint＝命令全名（候选列表里直接读完整语义）；ai 标记透传（＝「启用AI」关闭时同样不出候选） */
 export function cliActionFromCommand(cmd: CliCommandDef): CliAction {
 	const paren = cmd.name.indexOf("（");
 	const short = (paren > 0 ? cmd.name.slice(0, paren) : cmd.name).trim();
-	return { verb: short, alias: [cmd.id], kind: "cmd", target: cmd.id, hint: cmd.name };
+	return { verb: short, alias: [cmd.id], kind: "cmd", target: cmd.id, hint: cmd.name, ...(cmd.ai === true ? { ai: true } : {}) };
+}
+
+/** v0.4.20+「启用AI」硬开关：关闭时把 AI 类候选整条摘掉（候选列表与键入解析都基于这份表＝键入英文 id 也命不中）。
+ *  ⚠️ 必须在 `mergedCliActions` **之后**调用：去重依据 `covers` 要用完整动作表算，先过滤会让被代跑的命令又冒出派生候选 */
+export function cliFilterAiActions(actions: CliAction[], aiEnabled: boolean): CliAction[] {
+	return aiEnabled ? actions : actions.filter((a) => a.ai !== true);
 }
 
 /** 合并候选＝手写表在前（浏览顺序稳定）＋派生命令补全未覆盖的命令。
@@ -264,6 +275,21 @@ export function buildToolArgs(action: CliAction, rest: string): Record<string, u
 			}
 		}
 		return args; // 未指名＝工具自己回错误文本提示可选清单
+	}
+	if (action.wantsPath) {
+		// 尾部可跟行区间「起-止」或单行「N」（前面是空白或冒号）：从尾部拆走，剩下的整段＝路径（路径本身可含空格）
+		const range = text.match(/(?:^|\s|:)(\d{1,4})\s*-\s*(\d{1,4})\s*$/);
+		const one = range ? null : text.match(/(?:^|\s|:)(\d{1,4})\s*$/);
+		const cut = range ?? one;
+		const path = (cut ? text.slice(0, cut.index ?? 0) : text).trim(); // RegExpMatchArray.index 类型上是可选的（strict 下需兜底）
+		if (path) args.path = path;
+		if (range) {
+			args.start_line = Number(range[1]);
+			args.end_line = Number(range[2]);
+		} else if (one) {
+			args.start_line = Number(one[1]);
+		}
+		return args;
 	}
 	if (action.wantsQuery) {
 		args.query = text;

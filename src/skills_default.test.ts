@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { DEFAULT_SKILLS, TENSION_TOOLBOX_TAIL, TIMELINE_TEMPLATE_CONTENT_SECTION } from "./skills_default";
+import { DEFAULT_SKILLS, PLOT_TIMELINE_RULE_LINES_V1, PLOT_TIMELINE_RULE_LINES_V2, TENSION_TOOLBOX_TAIL, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2, TIMELINE_SKELETON_BLOCK_V2, TIMELINE_TEMPLATE_CONTENT_SECTION } from "./skills_default";
 import { TIMELINE_TEMPLATE_SKILL_LABEL, TIMELINE_TEMPLATE_SKILL_NAME } from "./plugin_config"; // v0.4.14+：时间线模板住 系统提示词/（代码自动加载区），键＝路径、块头＝基名
 import { renderInspirationBody } from "./inspiration"; // v0.4.3+ 灵感工具包：内置「灵感模板」技能与渲染器的口径一致性
 import { parseTimelines } from "./md_docs";
 import { parseBannedWordsMd, findAiWordHits } from "./banned_words"; // v0.4.15+ 内置禁用词清单：条目格式与变体正则可编译性自检
-import { buildTimelineGenPrompt } from "./prompts";
+import { buildTimelineGenPrompt, stripPromptBlock, timelineHierarchyRuleSignal } from "./prompts";
 
 void test("v0.4.15+ 内置禁用词清单含「套路化动作词」「套路化句式」两组，变体正则全部可编译且能命中样本", () => {
 	const data = parseBannedWordsMd(DEFAULT_SKILLS["网文高频禁用词清单"] ?? "");
@@ -54,7 +54,7 @@ void test("内置「灵感模板」技能与灵感工具包渲染口径一致：
 	assert.ok(body.includes("雨夜追凶"), "{{name}} 由插件替换（日期已经写在块标题里，模板正文不必重复）");
 });
 
-void test("v0.4.13+ 内置「时间线模板」技能：骨架/字段口径/示例齐全，且完整示例能被时间线面板解析器 parseTimelines 读出两条事件", () => {
+void test("v0.4.13+ 内置「时间线模板」技能：骨架/字段口径/示例齐全，且完整示例能被时间线面板解析器 parseTimelines 读出事件（v0.4.18+ 示例含 ### 子事件）", () => {
 	const tpl = DEFAULT_SKILLS[TIMELINE_TEMPLATE_SKILL_NAME] ?? ""; // v0.4.14+ 键＝`系统提示词/时间线模板`
 	assert.ok(tpl.startsWith(`# ${TIMELINE_TEMPLATE_SKILL_LABEL}\n`), "SKILLS/系统提示词/时间线模板.md 播种文本以 H1 开头（注入时剥除）");
 	for (const marker of ["## 文档骨架", "## 字段口径", "## 内容硬要求", "## 完整示例", "- 人物：", "- 详情：", "- 影响：", "- 关联：", "禁止手写「- 完成：」"]) {
@@ -63,11 +63,24 @@ void test("v0.4.13+ 内置「时间线模板」技能：骨架/字段口径/示�
 	assert.ok(tpl.includes(TIMELINE_TEMPLATE_CONTENT_SECTION.trim()), "「## 内容硬要求」段与事实源 TIMELINE_TEMPLATE_CONTENT_SECTION 逐字一致（播种与存量补齐同一事实源）");
 	assert.ok(tpl.includes("事件数量与覆盖：缺省 30–40 个大事件"), "数量/覆盖要求已迁进技能「内容硬要求」bullet（存量按条补齐的颗粒度）");
 	const entries = parseTimelines(tpl.slice(tpl.indexOf("## 完整示例")));
-	assert.equal(entries.length, 2, "示例＝两条「时间点 事件名」事件块＝面板解析器读得懂（模板与 parseTimelines 口径不脱节）");
+	assert.equal(entries.length, 4, "示例＝2 条大事件＋2 条 ### 小事件＝面板解析器读得懂（模板与 parseTimelines 口径不脱节）");
 	assert.equal(entries[0].title, "黑市陷阱");
 	assert.deepEqual(entries[0].chars, ["程野", "姜叙"]);
 	assert.ok(entries[0].desc && entries[0].impact, "详情/影响必备");
 	assert.ok((entries[1].related ?? []).includes("黑市陷阱"), "关联按事件名互引");
+	// v0.4.18+ 核心回归钉：样例必须自己示范层级（旧版示例只有 ## 大事件＝样例在教模型平铺→要求拆分的书首轮必被层级闸门打回）
+	assert.deepEqual(entries.filter((e) => e.level === 3).map((e) => e.title), ["假片段入市", "检修井踩点"], "完整示例含 ### 子事件（层级写法的正面样例）");
+	assert.ok(entries.every((e) => e.time === 120), "示例子事件时间点落在父事件范围内（同一纪年基准）");
+	assert.ok(tpl.includes(TIMELINE_HIERARCHY_BULLET_V2) && !tpl.includes(TIMELINE_HIERARCHY_BULLET_V1), "「层级」条款＝V2（不再写「只在确有分级必要时才用」）");
+	assert.ok(tpl.includes(TIMELINE_SKELETON_BLOCK_V2) && tpl.includes("### <时间点> <小事件名>"), "文档骨架里也示范 ### 写法（不只完整示例一处）");
+});
+
+void test("v0.4.18+ 内置「情节推进」不再重复时间线拆分口径（唯一展开＝时间线模板＋用户时间线规则技能），V1 锚点逐字保留供存量换代", () => {
+	const plot = DEFAULT_SKILLS["情节推进"] ?? "";
+	assert.ok(plot.includes(PLOT_TIMELINE_RULE_LINES_V2), "现值＝V2 引用式条款");
+	assert.ok(!plot.includes(PLOT_TIMELINE_RULE_LINES_V1), "旧「必须把大事件拆分成小事件」两条已撤出内置");
+	// V1 常量必须与换代前的盘上文本逐字一致，否则 upgradePlotTimelineRuleSkill 的锚点永远打不中
+	assert.ok(PLOT_TIMELINE_RULE_LINES_V1.includes("生成时间线按大小事件约束生成包含关系") && PLOT_TIMELINE_RULE_LINES_V1.includes("必须把大事件拆分成小事件放到时间线中"), "V1 锚点内容不可改动");
 });
 
 void test("v0.4.13+ 时间线生成提示词显式引用【技能 · 时间线模板】（格式细则唯一载体＝技能文件，内联只留简版硬口径）", () => {
@@ -82,7 +95,16 @@ void test("v0.4.13+ 时间线生成提示词显式引用【技能 · 时间线�
 	assert.ok(!q.includes("【技能 · 时间线模板】"), "模板块缺席时不出现悬空指涉（内联简版硬口径兜底）");
 	assert.ok(q.includes("缺省 30–40 个大事件，须覆盖开篇激励事件"), "块缺席时数量/覆盖回落仍内联（保底不跑偏）");
 	const r = buildTimelineGenPrompt({ bookTitle: "测试书", contextDocs: "\n【技能 · 时间线生成规则】\n必须把大事件拆分成小事件放到时间线中", requireHierarchy: true });
-	assert.ok(r.includes("每个 ## 大事件下面至少有一条 ### 小事件") && r.includes("没有任何 ### 子事件＝失败输出"), "技能拆分信号开＝内联层级项写成硬性拆分（本地小模型不再被软缺省带偏）");
+	assert.ok(r.includes("每个 ## 大事件下面都要有 ### 小事件") && r.includes("技能没规定条数就拆 2–4 条") && r.includes("没有任何 ### 子事件＝失败输出"), "技能拆分信号开＝内联层级项写成硬性拆分＋条数口径（旧「至少有一条」与用户技能的「3–4 件」对不上）");
 	assert.ok(!r.includes("不为凑层级而拆"), "信号开时不再出现软缺省措辞");
 	assert.ok(q.includes("「- 人物：」「- 详情：」「- 影响：」「- 关联：」"), "缺席时简版格式硬口径仍在");
+});
+
+
+void test("v0.4.18+ 层级拆分信号只认用户技能：内置时间线模板自身含「小事件／拆分」＝信号必须先剥掉模板块，否则任何书都被强制分级", () => {
+	const tplBlock = `【技能 · ${TIMELINE_TEMPLATE_SKILL_LABEL}】\n${DEFAULT_SKILLS[TIMELINE_TEMPLATE_SKILL_NAME] ?? ""}`;
+	assert.ok(/拆分|小事件/.test(tplBlock), "前提：模板文本自身含信号词（这正是必须剥离的原因）");
+	assert.equal(timelineHierarchyRuleSignal(`【书籍信息】\n书名\n${tplBlock}`), false, "只有模板＝不要求拆分（旧写法在这里恒真＝首轮平铺被打回的根源之一）");
+	assert.equal(timelineHierarchyRuleSignal(`【书籍信息】\n书名\n${tplBlock}\n【技能 · 时间线生成规则】\n必须把大事件拆分成 3-4 件小事件`), true, "用户规则技能在场＝要求拆分");
+	assert.ok(stripPromptBlock(tplBlock, `【技能 · ${TIMELINE_TEMPLATE_SKILL_LABEL}】`).length < tplBlock.length);
 });

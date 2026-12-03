@@ -369,12 +369,9 @@ export class StoryManager {
 		} catch { /* 无《卷.md》→ 无已知卷 */ }
 
 		// ① 卷目录：整体 rename 到 书稿/<卷>/（章节目录随迁），再建「文档/」移直属 TFile
-		let rootFolders: string[] = [];
-		try {
-			rootFolders = (await this.vault.adapter.list(base)).folders ?? [];
-		} catch {
-			return; // 书根不可读 → 放弃迁移
-		}
+		const baseListed = await this.vault.adapter.list(base).catch(() => null);
+		if (!baseListed) return; // 书根不可读 → 放弃迁移
+		const rootFolders = baseListed.folders ?? [];
 		for (const f of rootFolders) {
 			const name = f.split("/").pop() ?? "";
 			if (!name || name.startsWith(".") || name === DESK_DOCS_DIR_NAME || name === MANUSCRIPT_DIR_NAME) continue;
@@ -392,12 +389,9 @@ export class StoryManager {
 			// 建「文档/」子目录并移入卷直属 TFile（legacy 前缀名归一裸基名；用户文件原名保留）
 			const docsDir = `${dest}/${VOLUME_DOCS_DIR_NAME}`;
 			if (!this.vault.getAbstractFileByPath(docsDir)) await this.vault.createFolder(docsDir);
-			let vfiles: string[] = [];
-			try {
-				vfiles = (await this.vault.adapter.list(dest)).files ?? [];
-			} catch {
-				continue;
-			}
+			const destListed = await this.vault.adapter.list(dest).catch(() => null);
+			if (!destListed) continue;
+			const vfiles = destListed.files ?? [];
 			for (const vf of vfiles) {
 				const vname = vf.split("/").pop() ?? "";
 				if (!vname || vname.startsWith(".")) continue;
@@ -479,12 +473,8 @@ export class StoryManager {
 
 	/** 目标文件夹已存在（半迁移/重跑）时：逐子项移入目标（冲突加 ` (N)` 后缀），再清空源目录；隐藏点文件跳过不搬 */
 	private async mergeMoveFolder(src: string, dest: string): Promise<void> {
-		let listed: { files?: string[]; folders?: string[] } = {};
-		try {
-			listed = await this.vault.adapter.list(src);
-		} catch {
-			return;
-		}
+		const listed = await this.vault.adapter.list(src).catch(() => null);
+		if (!listed) return;
 		for (const p of [...(listed.folders ?? []), ...(listed.files ?? [])]) {
 			const name = p.split("/").pop() ?? "";
 			if (!name || name.startsWith(".")) continue;
@@ -849,6 +839,14 @@ export class StoryManager {
 		}));
 	}
 
+	/** v0.4.18+ 对话工具用：按级别解析某份标准文档的**实际路径**（书级＝《案头资料/》、卷级＝卷文档目录、章级＝章节目录，均走新格式文件名口径）。
+	 *  target＝{} 书级 / {volId}（可传卷 id 或卷名）/ {chKey} 章复合键；不是该级标准名＝抛错（调用方转成给模型的提示）。缺失文件不抛错，只回路径。 */
+	async standardDocPath(storyName: string, target: { volId?: string; chKey?: string }, fname: string): Promise<string> {
+		const list = await this.standardTemplateList(storyName, target);
+		if (!list.some(([n]) => n === fname)) throw new Error(`「${fname}」不是该级别的标准文档（该级可选：${list.map(([n]) => n).join("、")}）`);
+		return this.resolveStandardDocPath(await this.standardDirOf(storyName, target), target, fname);
+	}
+
 	/** 标准模板文档实际路径解析：章节目录走 resolveChapterDocPath、卷目录走 resolveVolumeDocPath（卷名取目录名）、书级原样（dir 已是「案头资料/」） */
 	private resolveStandardDocPath(dir: string, target: { volId?: string; chKey?: string }, name: string): string {
 		if (target.chKey != null) return this.resolveChapterDocPath(`${dir}/${name}`);
@@ -953,12 +951,7 @@ export class StoryManager {
 	/** v0.2.x+：各卷实体目录 `文档/` 子目录内的直属文件（含建卷播种的设定五件套/卷摘要 + 用户文件），按卷 ID 归组；供写字台在卷节点下以「文档」子节点展示。无《卷.md》或某卷 `文档/` 缺失则跳过该卷 */
 	async listVolumeDocsByVol(storyName: string): Promise<Record<string, Array<{ path: string; name: string }>>> {
 		const out: Record<string, Array<{ path: string; name: string }>> = {};
-		let vmap: Record<string, doc.VolumeInfo> = {};
-		try {
-			vmap = await this.loadVolumes(storyName);
-		} catch {
-			return out; // 未建过卷 → 空映射
-		}
+		const vmap = await this.loadVolumes(storyName).catch((): Record<string, doc.VolumeInfo> => ({})); // 未建过卷 → 空映射（下面循环自然跳过）
 		for (const v of Object.values(vmap)) {
 			const f = this.vault.getAbstractFileByPath(this.volumeDocsDirPath(storyName, v));
 			if (!(f instanceof TFolder)) continue;
@@ -1090,8 +1083,7 @@ export class StoryManager {
 			if (renames.length) items.push({ kind: "chapter", label: `第${String(ch.num).padStart(2, "0")}章 ${ch.title}`, renames });
 		}
 		// 卷目录内：扫描 `文档/` 子目录实际文件 → 新布局裸基名（卷大纲.md …）
-		let vols: Record<string, doc.VolumeInfo> = {};
-		try { vols = await this.loadVolumes(storyName); } catch { vols = {}; }
+		const vols = await this.loadVolumes(storyName).catch((): Record<string, doc.VolumeInfo> => ({}));
 		for (const vol of Object.values(vols)) {
 			const docsDir = this.volumeDocsDirPath(storyName, vol);
 			const volFolder = this.vault.getAbstractFileByPath(docsDir);
@@ -1151,8 +1143,7 @@ export class StoryManager {
 			}
 		};
 		await fixIn(this.manuscriptPath(storyName));
-		let vols: Record<string, doc.VolumeInfo> = {};
-		try { vols = await this.loadVolumes(storyName); } catch { vols = {}; }
+		const vols = await this.loadVolumes(storyName).catch((): Record<string, doc.VolumeInfo> => ({}));
 		for (const vol of Object.values(vols)) await fixIn(this.volumeDirPath(storyName, vol));
 		return fixed;
 	}
@@ -1551,7 +1542,7 @@ private emptyState(storyName: string): StoryState {
 	): Promise<string> {
 		if (!entries.length) throw new Error("没有可写入的关系条目");
 		const base = this.deskDocsPath(storyName); // 书级《人物关系》在「案头资料/」
-		let path = "";
+		let path: string; // 三个分支各赋一次（穷尽 else）＝不留读不到的初值
 		let template = CHAPTER_RELATIONSHIPS_TEMPLATE; // 书籍级与章级同模板（与建章/ensureRootDocs 播种一致）
 		if (scope === "book") {
 			path = `${base}/人物关系.md`;
@@ -1654,8 +1645,9 @@ private emptyState(storyName: string): StoryState {
 	 * 用索引会把旧文件名/旧路径当作现状，重命名失败进而中断有序重排、留下断档残留。全程非致命，单个失败即跳过。
 	 */
 	private async syncChapterDocFileNames(dirPath: string, oldFolder: string, newFolder: string, title: string): Promise<void> {
-		let files: string[] = [];
-		try { files = (await this.vault.adapter.list(dirPath)).files ?? []; } catch { return; }
+		const listed = await this.vault.adapter.list(dirPath).catch(() => null);
+		if (!listed) return;
+		const files = listed.files ?? [];
 		for (const full of files) {
 			const name = full.split("/").pop() || "";
 			if (!/\.md$/i.test(name)) continue;
@@ -1672,8 +1664,9 @@ private emptyState(storyName: string): StoryState {
 
 	/** 卷目录改名后，按真实文件系统把卷模板文件重命名为新卷目录名前缀；非致命 */
 	private async syncVolumeDocFileNames(dirPath: string, oldFolder: string, newFolder: string): Promise<void> {
-		let files: string[] = [];
-		try { files = (await this.vault.adapter.list(dirPath)).files ?? []; } catch { return; }
+		const listed = await this.vault.adapter.list(dirPath).catch(() => null);
+		if (!listed) return;
+		const files = listed.files ?? [];
 		for (const full of files) {
 			const name = full.split("/").pop() || "";
 			if (!/\.md$/i.test(name)) continue;
@@ -2003,13 +1996,9 @@ private emptyState(storyName: string): StoryState {
 		if (field === "卷") info.volume = value.trim();
 		else if (field === "标签") info.tags = value.trim() ? doc.splitList(value) : [];
 		else info.notes = value.trim();
-		let heading = "";
-		for (const line of raw.split("\n")) {
-			if (line.trim().startsWith("#")) {
-				heading = line.trim().replace(/^#+\s*/, "").replace(new RegExp(`^第${num}章\\s*`), "").replace(/\s*章节信息$/, "");
-				break;
-			}
-		}
+		// 取《章节信息》里的 H1 当标题（找不到＝空串＝原口径；用 find 取代「let＋循环 break」＝不留读不到的初值）
+		const headingLine = raw.split("\n").find((l) => l.trim().startsWith("#"));
+		const heading = headingLine ? headingLine.trim().replace(/^#+\s*/, "").replace(new RegExp(`^第${num}章\\s*`), "").replace(/\s*章节信息$/, "") : "";
 		await this.writeDoc(path, doc.formatChapterInfo(num, heading, info));
 	}
 
@@ -2215,7 +2204,7 @@ private emptyState(storyName: string): StoryState {
 		scenes: Record<string, doc.SceneDoc>,
 		vol?: string | null
 	): Promise<void> {
-		let heading = "";
+		let heading: string; // 三个分支各赋一次（穷尽 else）＝不留读不到的初值
 		if (chapNum > 0) {
 			const ch = await this.chapterDirOf(storyName, chKey(vol ?? null, chapNum));
 			heading = ch ? `第${chapNum}章 ${ch.title}` : `第${chapNum}章`; // 容器内本地语义，不写卷名
@@ -2363,7 +2352,7 @@ private emptyState(storyName: string): StoryState {
 		characters: Record<string, doc.CharacterDoc>,
 		vol?: string | null
 	): Promise<void> {
-		let heading = "";
+		let heading: string; // 三个分支各赋一次（穷尽 else）＝不留读不到的初值
 		if (chapNum > 0) {
 			const ch = await this.chapterDirOf(storyName, chKey(vol ?? null, chapNum));
 			heading = ch ? `第${chapNum}章 ${ch.title}` : `第${chapNum}章`; // 容器内本地语义，不写卷名
@@ -2495,7 +2484,7 @@ private emptyState(storyName: string): StoryState {
 
 	/** 把一层《人物关系.md》整体写回（供大纲阶段关系分层提升；空列表写回仅剩标题） */
 	async saveRelationshipLayer(storyName: string, ref: CastLayerRef, entries: doc.RelationshipEntry[]): Promise<void> {
-		let path = "";
+		let path: string; // 三个分支各赋一次（穷尽 else）＝不留读不到的初值
 		if (ref.scope === "book") {
 			path = `${this.deskDocsPath(storyName)}/人物关系.md`;
 		} else if (ref.scope === "volume") {
@@ -3204,6 +3193,14 @@ private emptyState(storyName: string): StoryState {
 
 	// ---------- 打包导出（/pack）----------
 
+	/** 锁容器（某卷／「书稿/」直属）却扫不到任何章节目录时的报错：点名容器＋提示归位命令 */
+	private async emptyContainerLabel(storyName: string, volId: string | null): Promise<string> {
+		if (volId === null) return "「书稿/」下没有未归卷章节，无法导出（可先执行「按卷整理目录」归位）";
+		const vols = await this.loadVolumes(storyName).catch((): Record<string, doc.VolumeInfo> => ({}));
+		const v = Object.values(vols).find((x) => x.id === volId || this.volumeFolderName(x) === volId);
+		return `卷「${v?.name || volId}」目录下没有章节，无法导出（可先执行「按卷整理目录」归位）`;
+	}
+
 	/**
 	 * 解析 /pack 表达式（v0.0.15 语义）并落到具体章节键列表：
 	 * 可选首 token = 卷 id/卷名（精确或唯一包含匹配，多命中报错要求写全）；缺省依次取 current_volume、再无则整本。
@@ -3217,6 +3214,8 @@ private emptyState(storyName: string): StoryState {
 		const chapters = await this.listChapters(storyName); // 阅读序：根域在前 + 各卷按《卷.md》order 展开
 		if (forcedVolId !== undefined) {
 			const pool = chapters.filter((c) => (c.vol ?? null) === forcedVolId);
+			// 锁定的容器里一个章节目录都没有＝别绕一圈报「没有可打包的章节」（用户看不出是目录没归位）
+			if (!pool.length) throw new Error(await this.emptyContainerLabel(storyName, forcedVolId));
 			const sel = doc.parseChapterSelection(String(spec ?? "").trim() || "all", pool.map((c) => c.num));
 			this.assertValidSelection(sel);
 			return { volId: forcedVolId ?? null, keys: sel.nums.map((n) => chKey(forcedVolId ?? null, n)) };
@@ -3225,18 +3224,23 @@ private emptyState(storyName: string): StoryState {
 		let volId: string | null = null;
 		let exprTokens: string[] = [];
 		if (tokens.length) {
-			const t0 = tokens[0];
 			const vols = await this.loadVolumes(storyName).catch((): Record<string, doc.VolumeInfo> => ({}));
-			const exact = Object.values(vols).find((v) => v.id === t0 || v.name === t0);
-			const partial = exact ? [] : Object.values(vols).filter((v) => v.name.includes(t0));
+			// 卷限定两种写法：`风起 3-7`（空格分隔）／`风起:3-7`、`风起,2-5`（同一 token 带分隔符＝与《故事状态.md》复合键「卷:章」同一约定，也是弹窗 hint 的写法）。
+			// token 内含 : 或 , 时先在首个分隔符处拆——前半段能对上卷 id/卷名才认卷限定，否则整串照旧按章节表达式解析
+			// （纯数字开头不拆，`1,4、5` 这类逗号列表不受影响）。
+			const head = /^\d/.test(tokens[0]) ? null : /^(.+?)[:,](.*)$/.exec(tokens[0]);
+			const volToken = head ? head[1].trim() : tokens[0];
+			const rest = head ? [head[2].trim(), ...tokens.slice(1)].filter(Boolean) : tokens.slice(1);
+			const exact = Object.values(vols).find((v) => v.id === volToken || v.name === volToken);
+			const partial = exact ? [] : Object.values(vols).filter((v) => v.name.includes(volToken));
 			if (exact) {
 				volId = exact.id;
-				exprTokens = tokens.slice(1);
+				exprTokens = rest;
 			} else if (partial.length === 1) {
 				volId = partial[0].id;
-				exprTokens = tokens.slice(1);
+				exprTokens = rest;
 			} else if (partial.length > 1) {
-				throw new Error(`「${t0}」匹配到多个卷：${partial.map((v) => v.name).join("、")}，请写全卷名`);
+				throw new Error(`「${volToken}」匹配到多个卷：${partial.map((v) => v.name).join("、")}，请写全卷名`);
 			} else {
 				exprTokens = tokens; // 无卷 token → 整串都是章节选择表达式
 			}
@@ -3319,13 +3323,15 @@ private emptyState(storyName: string): StoryState {
 		}
 		const res = await this.resolvePackSelection(storyName, expr, forcedVolId); // 锁卷时留空/all=该卷全章
 		if ("ambiguous" in res) throw new Error("PACK_AMBIGUOUS_CONTAINER"); // 调用方应 pickAction 选容器后以 forcedVolId 重入
-		return this.packStoryByKeys(storyName, res.keys, { whole: false, volId: res.volId ?? "" }, outputPath); // ""=未归卷（「书稿/」直属）
+		// 未归卷（「书稿/」直属、无卷模式全部章）哨兵＝null：listChapters 给这些章的 vol 是 undefined，
+		// 下游按 `c.vol ?? null` 比较。旧代码这里传 ""＝永不匹配 → 无卷书带显式范围（如 1-5）必报「所选章节均无正文」。
+		return this.packStoryByKeys(storyName, res.keys, { whole: false, volId: res.volId ?? null }, outputPath);
 	}
 
 	private async packStoryByKeys(
 		storyName: string,
 		keys: string[],
-		scope: { whole: boolean; volId?: string },
+		scope: { whole: boolean; volId?: string | null },
 		outputPath = ""
 	): Promise<{ path: string; packed: Array<{ num: number; words: number }>; skipped: number[] }> {
 		const state = (await this.loadState(storyName)) ?? this.emptyState(storyName);
@@ -3336,8 +3342,9 @@ private emptyState(storyName: string): StoryState {
 		const volSeq = new Map(vols.map((v, i) => [v.id, i + 1])); // 卷号=卷列表序号（与写字台「第N卷 · 卷名」一致）
 		const all = await this.listChapters(storyName); // 阅读序：「书稿/」直属在前 + 各卷按《卷.md》order、组内本地号升序
 		const picked = new Set(keys);
-		if (!all.some((c) => picked.has(c.key))) throw new Error("没有可导出的章节");
-		const entriesOf = (volId: string | null) => all.filter((c) => (c.vol ?? null) === volId && picked.has(c.key));
+		const selected = all.filter((c) => picked.has(c.key)); // 本次真正选中的章（后面两处判定都基于它，避免「选中的章」与「参与装配的章」口径分叉）
+		if (!selected.length) throw new Error("没有可导出的章节");
+		const entriesOf = (volId: string | null) => selected.filter((c) => (c.vol ?? null) === volId); // 未归卷＝null（与 listChapters 的 vol=undefined 对齐）
 
 		const parts: string[] = [];
 		const packed: Array<{ num: number; words: number }> = [];
@@ -3360,14 +3367,14 @@ private emptyState(storyName: string): StoryState {
 				for (const ch of entriesOf(v.id)) await appendChapter(ch);
 			}
 		} else {
-			const volId = scope.volId ?? null; // ""=未归卷（「书稿/」直属）
+			const volId = scope.volId || null; // ""/undefined/null 一律视为未归卷（「书稿/」直属）＝哨兵口径就地收口，杜绝再出现「显式范围必空」
 			if (volId) {
 				const v = vols.find((x) => x.id === volId);
 				if (v) parts.push(volumeHeader(v)); // 限定单卷导出同样带该卷标题行
 			}
 			for (const ch of entriesOf(volId)) await appendChapter(ch);
 		}
-		if (!packed.length) throw new Error("所选章节均无正文，未生成文件");
+		if (!packed.length) throw this.emptyPackError(selected);
 		const title = this.bookTitle(storyName, state);
 		let base = `${title}-书稿`; // 整本 / 未归卷域（含无卷平铺）默认名
 		if (!scope.whole && scope.volId) { // 限定了某卷 → 按「书名-卷名-范围」命名（范围取实际有正文章节号：单章 第N章、连续 第X-Y章、离散 第1、4、5章）
@@ -3381,6 +3388,13 @@ private emptyState(storyName: string): StoryState {
 		}
 		const fileName = safeFilename(base) + ".md";
 		return this.writePackFile(this.deskDocsPath(storyName), fileName, outputPath, { parts, packed, skipped }); // 未指定输出路径时默认落「案头资料/」
+	}
+
+	/** 合辑抛错文案（/pack、导出书稿、导出卷三条装配路径共用）：选中章全部没有正文时列出前 6 章并点明常见原因——
+	 *  「全自动写书」批量建的骨架章只有大纲/时间线、正文只剩标题行，导出时被判定为无正文。 */
+	private emptyPackError(chapters: Array<{ num: number; title: string }>): Error {
+		const labels = chapters.slice(0, 6).map((c) => `第${doc.numToCn(c.num)}章 ${c.title}`);
+		return new Error(`所选 ${chapters.length} 章《章节.md》正文均为空（${labels.join("、")}${chapters.length > labels.length ? "…" : ""}），未生成文件——正文只剩标题行的章节＝尚未写正文的骨架章`);
 	}
 
 	/** v0.4.6+ 打包共用正文装配（buildPackParts 与 packStoryByKeys 共用）：读《章节.md》→ 剥离错别字下划线等标记（导出合辑不含 span）→ stripTitleLine 只剥**文档首行**的 H1 标题（v0.4.6+ 修 C4：旧 `/^#\s.*$/m` 会把正文中间的「# 一」类分节行也删掉）→ 再剥正文自带「第N章 标题」行；返回可入合辑的正文（空串＝无正文） */
@@ -3411,7 +3425,7 @@ private emptyState(storyName: string): StoryState {
 			parts.push(`## 第${doc.numToCn(displayNum)}章 ${ch.title}\n\n${text}`); // v0.1.6+：章节号带「第」前缀，对齐 CLI /pack（如「## 第二十章 虎妖初现」）
 			packed.push({ num: displayNum, words: countPureWords(text) });
 		}
-		if (!packed.length) throw new Error("所选章节均无正文，未生成文件");
+		if (!packed.length) throw this.emptyPackError(chapters);
 		return { parts, packed, skipped };
 	}
 

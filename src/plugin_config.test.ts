@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CHAT_REF_DOC_CATALOG, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PALETTE_COMMAND_IDS, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, selectEnabledLlmName, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
+import { CHAT_REF_DOC_CATALOG, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PALETTE_COMMAND_IDS, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, resolveChatToolsMode, selectEnabledLlmName, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
 import { DEFAULT_SKILLS, SKILL_IDENTITY_FOLDER } from "./skills_default";
 
 void test("normalizeLlmProvider maps legacy values to canonical model types", () => {
@@ -51,6 +51,16 @@ void test("visible fields vary by model type and hide irrelevant settings", () =
 		"context_window",
 		"chat_tools",
 	]);
+});
+
+void test("chat_tools 判定：全局为默认、模型配置为覆盖（off/on），未知值按启用", () => {
+	assert.equal(resolveChatToolsMode({}, {}), ""); // 两者都留空＝启用（v0.4.18 前行为）
+	assert.equal(resolveChatToolsMode({ chat_tools: "off" }, {}), "off"); // 全局 off、该模型跟随
+	assert.equal(resolveChatToolsMode({ chat_tools: "off" }, { chat_tools: "on" }), ""); // 单模型覆盖回带
+	assert.equal(resolveChatToolsMode({ chat_tools: "" }, { chat_tools: "off" }), "off"); // 单模型覆盖成不带
+	assert.equal(resolveChatToolsMode({ chat_tools: "off" }, { chat_tools: " OFF " }), "off"); // 大小写/空白归一
+	assert.equal(resolveChatToolsMode({ chat_tools: "off" }, { chat_tools: "随便" }), "off"); // 非法值不误开＝跟随全局
+	assert.equal(resolveChatToolsMode(undefined, undefined), "");
 });
 
 void test("disabled llm configs are filtered out and default reasoning is off", () => {

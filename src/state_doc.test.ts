@@ -257,3 +257,13 @@ void test("findChapterByStateKey：带卷前缀的键不会命中他卷同章号
 	assert.equal(findChapterByStateKey(chRows(), "abc"), undefined, "章号 NaN＝未命中");
 	assert.equal(findChapterByStateKey(chRows(), "v1:x"), undefined);
 });
+
+void test("章节元数据清洗（v0.4.18+ asStr 口径）：title/volume 为对象/数组＝脏数据 → 空串与未定义，不再产出 \"[object Object]\"", () => {
+	const doc = ["---", "title: 书", "chapters:", "  '1':", "    title:", "      nested: 1", "    volume:", "      - x", "    words: 12", "---", ""].join("\n");
+	const state = parseStateDoc(doc).state;
+	const meta = state?.chapters?.["1"];
+	assert.ok(meta, "脏字段不该让整条章节被丢");
+	assert.equal(meta.title, "", "对象 title → 空串（旧口径会写 \"[object Object]\"）");
+	assert.equal(meta.volume, undefined, "数组 volume → 未定义");
+	assert.equal(meta.words, 12, "数字字段不受影响");
+});

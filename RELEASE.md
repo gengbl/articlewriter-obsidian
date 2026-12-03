@@ -11,18 +11,26 @@
 
 - `manifest.json` 语义化版本；每批功能新增 / 修复在发布时 patch +1（如 0.0.3 → 0.0.4）。改完必须重新构建让 esbuild 把新 manifest.json 同步进 `release/` 再打包。
 
-## 发布门禁：no-unsafe-* lint 检测（强制）
+## 发布门禁：两类 lint（强制，v0.4.18+ 双门禁）
 
-- **规则**：任何提交 / 发布前必须跑 `npm run lint`（= `eslint src/`）且**零违规**；命中任一即视为发布失败、先修复再走后续步骤。v0.4.6+ 起门禁分三类：
+- **规则 A（自研门禁）**：任何提交 / 发布前必须跑 `npm run lint`（= `eslint src/`）且**零违规**；命中任一即视为发布失败、先修复再走后续步骤。v0.4.6+ 起门禁分三类：
   1. 四类 `@typescript-eslint/no-unsafe-*`（error/any 类型的赋值 / 调用 / 成员访问 / 返回）；
   2. **ES2019+ API 黑名单**（`no-restricted-properties`/`no-restricted-globals`）：flatMap/flat/trimStart/trimEnd/matchAll/replaceAll/at/Object.fromEntries/structuredClone/globalThis——把「src/ 只用 ≤ES2018 API」的约定从注释升级为硬拦截（外部检查器缺 @types/node 传递 lib 时这些退化为 error/any，曾命中 v0.4.6 评审 main.ts:5607 trimEnd）；
   3. `no-irregular-whitespace`（模板字面量内 U+3000/NBSP＝error；普通字符串/注释/正则放行，测试数据全角字符不误伤）＋ `@typescript-eslint/no-unused-vars`（`_` 前缀豁免）。
 - **工具**：devDependencies `eslint` + `typescript-eslint`（flat config），配置在仓库根 `eslint.config.mjs`——类型感知解析（`parserOptions.project: ./tsconfig.json`），上述规则全部 error、不做其他风格检查；新规则上线前用探针文件自测（故意植入 trimEnd/flatMap/U+3000 确认被拦，v0.4.6+ 实测）。
 - **背景与配套约定**：外部检查器（不含 `@types/node` 传递 lib 的类型环境）曾把超出 tsconfig lib（止于 ES2018）的 ES2019 API（`Array.prototype.flatMap`，src/md_docs.ts:296）判为 error 类型、一次触发全部四类告警——已改为显式循环修复。先例：prompts.ts 以 exec 循环替代 matchAll(ES2020)；已知实例清单见 l3-build-deploy.md「API 版本上限」条。
+- **规则 B＝Obsidian 官方规则（v0.4.18+ 新增，同样零容忍）**：`npm run lint:obsidianmd`（= `eslint --config eslint.obsidianmd.mjs src/ --max-warnings 0`，`eslint-plugin-obsidianmd` recommended＋类型感知）必须**零 problem，warning 也算**。历史：v0.4.17 前该扫描只是 advisory，欠账 208 处；v0.4.18 全量清零并升级为硬门禁。**标准改法（照抄即可）**：
+  - `@typescript-eslint/no-floating-promises` → 测试文件 `test(...)` 一律 `void test(...)`（仓内多数文件早已这么写）；src 里 fire-and-forget 同理 `void`。
+  - `obsidianmd/prefer-active-doc` → 别用全局 `document`：监听/建元素都用**承载元素自己的 doc**——面板 `this.containerEl.doc`（add 与 remove 必须同一 doc，否则摘不掉）、共用画布 `this.bodyEl.doc`、往某容器里建 SVG 用 `宿主元素.doc.createElementNS(...)`；浮层挂 `this.containerEl.doc.body`（popout 窗里挂全局 `document.body`＝看不见）。
+  - `obsidianmd/prefer-instanceof` → 跨窗 `el instanceof HTMLElement` 会假阴性：改 Obsidian 增补的 `node.instanceOf(HTMLElement)`（配合 `ev.targetNode`＝popout 安全的 target）；`relatedTarget` 无对应增补，用 `row.contains(rt as Node)` 这类窄化断言替代（注释写明理由）。
+  - `no-useless-assignment` → 删掉「读不到的初值」：`let x: T;`（分支穷尽赋值）或改成 `const x = await promise.catch(() => null); if (!x) return;`（取代 `let x = …; try { x = await … } catch { return }`）；循环里找首行改 `arr.find(...)`。
+  - `@typescript-eslint/no-base-to-string` → 不 `String(unknown)`：按 `typeof` 分支只 stringify 标量，对象/数组返回空串。
+  - `obsidianmd/no-static-styles-assignment`（v0.4.17 已清零）→ 静态样式进 `styles.css` 类（动态坐标走 `el.setCssStyles({...})`）。
+- 一把梭跑全套门禁＝**`npm run gate`**（build → `node --check release/main.js` → lint → lint:obsidianmd → test）；新增命中一律就地修，**不得加 `eslint-disable` 绕过**（确属误报先与用户确认再局部豁免）。
 
 ## 代码提交流程（每次任务收尾）
 
-1. `npm run build && node --check release/main.js` 通过；`npm run lint` 零违规（发布门禁，见上节）
+1. `npm run gate` 全绿（＝`npm run build && node --check release/main.js`＋`npm run lint`＋`npm run lint:obsidianmd --max-warnings 0`＋`npm test`，发布门禁两类 lint 见上节）
 2. 部署：`release/` 下全部文件覆盖复制到 `/home/fosky/workspace/geng_bl/.obsidian/plugins/articlewriter/`（vault 根 = `/home/fosky/workspace/geng_bl`，内含用户工作目录「我的工作/写书计划」；2026-10-09 实测确认——旧记载的 `/home/fosky/.obsidian/geng_bl` 已不存在）
 3. 按 AGENTS.md「工作更新写回约定」修订条目 + CHANGELOG.md 末尾追加一行摘要
 4. `git add <显式列出改动文件>`（不用 `git add .`）

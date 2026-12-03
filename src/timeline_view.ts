@@ -230,9 +230,9 @@ export class TimelineView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
-		document.removeEventListener("keydown", this.onUndoKey, true); // 撤销快捷键随面板关闭一起摘掉（多实例时各管各的）
-		document.removeEventListener("keydown", this.onModKeyChange); // 拖动闸门的 Ctrl/⌘ 跟踪同摘（否则多实例会重复挂）
-		document.removeEventListener("keyup", this.onModKeyChange);
+		this.containerEl.doc.removeEventListener("keydown", this.onUndoKey, true); // 撤销快捷键随面板关闭一起摘掉（多实例时各管各的）
+		this.containerEl.doc.removeEventListener("keydown", this.onModKeyChange); // 拖动闸门的 Ctrl/⌘ 跟踪同摘（否则多实例会重复挂）
+		this.containerEl.doc.removeEventListener("keyup", this.onModKeyChange);
 		window.removeEventListener("blur", this.onModBlur);
 		this.clearTlHold(); // 关闭前收尾：长按定时器与「已抓住」卡片/提示浮标一并清掉（浮标挂 rootEl，DOM 即将整体拆除）
 		this.canvas?.dispose(); // v0.4.3+：断开尺寸观察器（避免观察器持有已移除的 DOM）
@@ -247,13 +247,13 @@ export class TimelineView extends ItemView {
 	 *  每个实例持有自己的箭头函数引用，多实例并存互不影响。注意：**「能不能拖」不依赖这里的键盘跟踪**（`attachTlDrag` 读按下事件自带的修饰键），
 	 *  跟踪标志只影响光标手相——Obsidian 弹窗的 `Scope` 会吞掉部分按键事件（不到 document），跟踪标志可能滞留，绝不能拿它当闸门（v0.4.11+ 实测＝添加完事件后右键/拖动失灵） */
 	private registerTlKeyHooks(): void {
-		document.removeEventListener("keydown", this.onUndoKey, true);
-		document.removeEventListener("keydown", this.onModKeyChange);
-		document.removeEventListener("keyup", this.onModKeyChange);
+		this.containerEl.doc.removeEventListener("keydown", this.onUndoKey, true);
+		this.containerEl.doc.removeEventListener("keydown", this.onModKeyChange);
+		this.containerEl.doc.removeEventListener("keyup", this.onModKeyChange);
 		window.removeEventListener("blur", this.onModBlur);
-		document.addEventListener("keydown", this.onUndoKey, true); // 面板内 Ctrl/Cmd+Z 撤销最近一次移动（capture 早于 Obsidian 全局热键）
-		document.addEventListener("keydown", this.onModKeyChange); // Ctrl/⌘ 按住＝卡片给 grab 手相（仅此用途）
-		document.addEventListener("keyup", this.onModKeyChange);
+		this.containerEl.doc.addEventListener("keydown", this.onUndoKey, true); // 面板内 Ctrl/Cmd+Z 撤销最近一次移动（capture 早于 Obsidian 全局热键）
+		this.containerEl.doc.addEventListener("keydown", this.onModKeyChange); // Ctrl/⌘ 按住＝卡片给 grab 手相（仅此用途）
+		this.containerEl.doc.addEventListener("keyup", this.onModKeyChange);
 		window.addEventListener("blur", this.onModBlur); // 切窗口时松开过 Ctrl＝浏览器不补 keyup，兜底复位
 	}
 
@@ -887,9 +887,9 @@ export class TimelineView extends ItemView {
 		this.collectTlDescendantEls(node, this.tlDrag.els, this.tlDrag.kids); // 结构后代行一并位移（v0.4.11+ 行序＝全局时间序，后代可能被其它事件隔开＝按结构递归收集条目行，不依赖 DOM 连续段）
 		this.tlDragLive = false;
 		this.tlDragSteps = 0;
-		document.addEventListener("pointermove", this.onTlDragMove);
-		document.addEventListener("pointerup", this.endTlDrag);
-		document.addEventListener("pointercancel", this.endTlDrag);
+		this.containerEl.doc.addEventListener("pointermove", this.onTlDragMove);
+		this.containerEl.doc.addEventListener("pointerup", this.endTlDrag);
+		this.containerEl.doc.addEventListener("pointercancel", this.endTlDrag);
 	}
 
 	/** 拖动位移收集：深度优先遍历结构子树，把**已渲染**（在 nodeEls 中＝未被祖先折叠隐藏）的后代行元素加入位移集合（kids 另记各自时间徽章，供拖动预览同步显示新时间点）。被折叠的后代不在 DOM，天然跳过；递归只在可见节点内继续 */
@@ -940,9 +940,9 @@ export class TimelineView extends ItemView {
 
 	/** 拖动结束：摘监听、移除浮标、复位样式；有效拖拽且算出的新时间点 ≠ 原值 → 写回源文档，否则原地还原（粗精度条目拖动距离不足一个精度单位时新点＝原值，不写回） */
 	private endTlDrag = (): void => {
-		document.removeEventListener("pointermove", this.onTlDragMove);
-		document.removeEventListener("pointerup", this.endTlDrag);
-		document.removeEventListener("pointercancel", this.endTlDrag);
+		this.containerEl.doc.removeEventListener("pointermove", this.onTlDragMove);
+		this.containerEl.doc.removeEventListener("pointerup", this.endTlDrag);
+		this.containerEl.doc.removeEventListener("pointercancel", this.endTlDrag);
 		const d = this.tlDrag;
 		this.tlDrag = null;
 		const live = this.tlDragLive; // 本次手势是否成为真拖动——先取值，随后**必须把标志复位**

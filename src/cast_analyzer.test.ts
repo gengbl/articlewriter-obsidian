@@ -4,7 +4,7 @@ import { buildCastChapterPrompt, CAST_VARYING_HEAD, castStableChars } from "./ca
 
 // ---------- v0.4.3+ 逐章人物分析的共享前缀口径（前缀缓存锚点落点，见 main.ts cachePinAt）----------
 
-test("castStableChars 落在「逐章变化段」之前：名单行/场景行/章名正文都不计入稳定前缀", () => {
+void test("castStableChars 落在「逐章变化段」之前：名单行/场景行/章名正文都不计入稳定前缀", () => {
 	const p = buildCastChapterPrompt({ chapterLabel: "第1章", content: "正文一。", knownNames: ["林越"], knownSceneIds: ["青石巷"] });
 	const stable = castStableChars(p);
 	assert.ok(stable > 600, `稳定前缀应够长（实得 ${String(stable)}）`);
@@ -13,7 +13,7 @@ test("castStableChars 落在「逐章变化段」之前：名单行/场景行/�
 	assert.ok(!p.slice(0, stable).includes("林越"), "已知名单属逐章变化段，不得落进稳定前缀");
 });
 
-test("跨章调用：名单增长只改变化段，稳定前缀逐字不变（这才让第 2..N 章命中同一检查点）", () => {
+void test("跨章调用：名单增长只改变化段，稳定前缀逐字不变（这才让第 2..N 章命中同一检查点）", () => {
 	const a = buildCastChapterPrompt({ chapterLabel: "第1章", content: "正文一。", knownNames: ["林越"], knownSceneIds: [] });
 	const b = buildCastChapterPrompt({ chapterLabel: "第2章", content: "正文二很长。", knownNames: ["林越", "沈默"], knownSceneIds: ["青石巷"] });
 	const stable = Math.min(castStableChars(a), castStableChars(b));

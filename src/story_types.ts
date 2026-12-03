@@ -52,6 +52,14 @@ export function countCharsWithPunct(text: string): number {
 }
 
 /** ISO 时间串 → 本地时间展示文本（存储恒为 UTC ISO，仅显示层换算；解析失败退回原串截断）。full=false: MM-DD HH:mm；full=true: YYYY-MM-DD HH:mm */
+/**
+ * 书名展示（v0.4.19+）：只显示书名（《故事状态.md》的 title），title 为空时回落目录名；不拼「（目录：xxx）」。
+ * 写字台「小说状态」书名行与仪表盘「当前状态」书名行共用。
+ */
+export function storyDisplayName(title: string, storyName: string): string {
+	return (title || "").trim() || (storyName || "").trim();
+}
+
 export function formatLocalDateTime(iso: string, full = false): string {
 	const d = new Date(iso);
 	if (isNaN(d.getTime())) return iso.slice(0, full ? 16 : 11).replace("T", " ");
@@ -119,7 +127,7 @@ export const VOL_OUTLINE_TEMPLATE = (volName: string): string =>
 	"- 关键场景：……\n" +
 	"\n" +
 	"第2章 <章节标题>：……      ← 普通段落式：整段作为该章大纲\n" +
-	"（若完全没写「第N章」标记，执行命令时会自动调用 AI 把整段文字拆分成章节；在大纲里声明目标章数如「共5章」会优先采用，未声明则弹窗询问）\n" +
+	"（若完全没写「第N章」标记：开启「启用AI」时执行命令会自动调用 AI 把整段文字拆分成章节（大纲里声明目标章数如「共5章」会优先采用，未声明则弹窗询问）；未启用 AI 时按本大纲自带结构直接拆分——同级标题（H2/H3…）→ 顶层列表项（`-`/`1.`/`一、`）→ 空行段落组，取第一个能出 2 段以上的粒度，章名取标题或列表项首句）\n" +
 	"-->\n";
 
 /** 卷级人物模板（卷目录下 人物.md，与全局/章节级人物合并进入提示词） */
