@@ -1,0 +1,56 @@
+# L3 · 品牌图标资产与四处出口（v0.4.20+）
+
+一句话：**一张品牌图标 → 四个出口（vault 内《使用说明.md》、设置页、README、Obsidian ribbon/命令）**，全部走同一批资产，改图只改事实源一次。
+
+## 资产事实源与生成脚本
+
+| 层 | 文件 | 说明 |
+| --- | --- | --- |
+| 原始素材（**未跟踪**，`res/`） | `res/logo.png`（1536² 3D 瓷砖稿）、`res/Sidebar.png`（1536² 深色浮雕版）、`res/head.png`（2752×928 图标＋「构文」字标横幅） | ⚠️ 三张都**没有 alpha**：「透明背景」是画上去的浅灰棋盘（四角 ≈(240,240,245)）。直接当图标＝带一块灰底 |
+| 生成脚本 | `scripts/make_icons.py` | 确定性流水线（不调模型）。`python3 scripts/make_icons.py [--src-dir res] [--out res/icons]` |
+| 产物（`res/icons/`，51 文件 ≈4.3MB） | `master-1024.png`／`articlewriter-{16..512}.png`／`flat-*`／`mono-{dark,light,brand}-*`／`brand-tile-1024.png`／`fullbleed-{256,512,1024}.png`／`articlewriter.ico`／`articlewriter-flat.ico`／`favicon.ico`／`articlewriter.icns` | 见下方脚本要点 |
+| 矢量源（手写） | `res/icons/articlewriter-glyph.svg`（彩色扁平）、`res/icons/articlewriter-glyph-mono.svg`（`stroke="currentColor"` 描线） | **小尺寸与 UI 的唯一真相**：16/24px 下 3D 渲染稿会糊，描线版不糊 |
+| 入包成品 | `docs/articlewriter-icon.png`（256px 成品，≈60KB） | esbuild `.png=dataurl` 内联进 `release/main.js`；README 也 `src=` 这个路径 |
+
+脚本关键处理（踩过的坑都在里面）：
+
+- `key_background()`＝**从四边泛洪**去「画上去的背景」（逐像素连续 → 能把柔和阴影一起吃掉），tol 16（logo）／10（Sidebar）。
+- 主体实测 1188×1244 **不是正方形**＝程序图标必须正方 → `square_from()` 里 `crop.resize((side, side))` 归一。
+- 用「从顶边扫、左边缘内缩 ≤2px 的那一行」测出**瓷砖圆角半径 ≈150px**，生成 4× 超采样圆角遮罩去乘 alpha＝掐掉残余阴影光晕（矩形遮罩会切掉圆角、纯 alpha 又留光晕）。
+- 留 6% 透明安全边距；`fullbleed-*` 才是满幅版（**macOS/iOS 会自己套 squircle 遮罩**，用满幅版才对）。
+- 小尺寸走 `rasterize()`＝ImageMagick 直接按目标尺寸渲染 SVG（比位图缩放清楚）。
+- `write_icns()`＝**手写 ICNS 容器**（Linux 没有 `iconutil`）：11 个 PNG 条目按 Apple 类型码（ic07/ic14/ic13/ic09/ic12/ic08/ic10/ic05/ic06/ic11/ic04）打包；`file` 可识别为 `Mac OS X icon`（`magick identify` 读不了＝正常）。
+- `Sidebar.png` 只出 `brand-tile-1024.png`（About/壁纸用）；实测 16–48px 浮雕对比不足＝糊成深色方块，**别当小图标**。
+
+## 出口 1：《使用说明.md》顶部（同图资源投放管道）
+
+- 事实源＝`src/usage_guide_default.ts` 的 **`USAGE_BUNDLED_IMAGES`**：`{key, name, dataUrl, size?}`，现含两项——`WECHAT_QR`→`articlewriter-wechat-qr.png`、`ICON`→`articlewriter-icon.png`（`size: 112`＝wikilink 宽度 `![[articlewriter-icon.png|112]]`）。
+- `embedUsageGuideImages()`＝`split/join` 替换 `{{KEY}}`（**不用正则**＝避免 `{`/`}` 转义坑，曾经踩过）；幂等。
+- `main.ts writeUsageDocAssets(docPath)`：遍历该表 `atob`→`ArrayBuffer`→`vault.adapter.writeBinary()` 写到《使用说明.md》同目录（**移动端没有 Node Buffer，只能 `atob`**；单项解码失败只 `console.warn` 跳过、不阻断说明生成）。
+- 启动自检 `syncUsageDocOnStartup()`：版本一致时**也按表补投**被用户删掉的资源（逐个 `adapter.exists`，命中缺的就整批重投一次）。
+- ⚠️ 硬约束：**阅读模式不渲染 md 内联 `data:` 图＝空白**，所以文档里的图必须走资源文件＋wikilink（资源名带 `articlewriter-` 前缀防撞名）。
+
+## 出口 2：设置页顶部品牌块
+
+- `ArticleWriterSettingTab.getSettingDefinitions()` **首项**＝`render` 形态（`SettingDefinitionRender`）：`name`/`desc` 由声明式框架渲染（名称＝`构文（ArticleWriter）`、描述＝版本＋一句话），`render(setting)` 只做两件事——给行挂 `.aw-settings-brand`、把 `<img class="aw-brand-icon" src=USAGE_ICON_DATA_URL>` 建在 `setting.infoEl` 再 `insertBefore(img, infoEl.firstChild)` 挪到名称之前（⚠️ `SettingDefinitionBase.name` 是必填、没有 hideName，别用空串占名＝搜索里出现空行；图标插 `infoEl` 而不是 `settingEl`，样式才走 `.setting-item-info` 的 flex）。
+- 样式＝`styles.css` 的 `.aw-settings-brand`（`.setting-item-info` 改 flex＋`gap:14px`；图标 56px、圆角 12px；`.is-phone` 降到 44px）。注意设置页里 `.aw-settings-form .setting-item-info` 有两条同名规则（max-width 80% 那条在前），别改错处。
+
+## 出口 3：ribbon 与命令图标（矢量）
+
+- `src/icons.ts`：`AW_ICON_ID = "articlewriter"`、`AW_ICON_SVG`＝**只放 `<svg>` 内部内容**（Obsidian 自己外套 `viewBox="0 0 24 24"`＋`fill=none`＋`stroke=currentColor`）。组上写 `stroke-width="1.7"`＝18px 瓷砖里放四组元素仍读得清。
+- `onload()` 里先 `addIcon(AW_ICON_ID, AW_ICON_SVG)`（obsidian 模块级 API），再 `this.addRibbonIcon(AW_ICON_ID, …)`（替掉旧的 `book-open`）。
+- `awCmd(id, name, cb, opts)` 新增 `opts.icon`→仅对进命令面板白名单（`PALETTE_COMMAND_IDS`，现只有 `cli`）的命令有意义：`addCommand({id, name, icon, callback})`＝系统 Ctrl+P 列表里带自绘图标。
+- 改图标几何＝同时改 `res/icons/articlewriter-glyph-mono.svg` 与 `src/icons.ts`（两者必须同口径，SVG 文件是设计稿、`icons.ts` 是运行时事实源）。
+
+## 出口 4：README / README_ZN
+
+- **README 是单文件双语、中文在前**（v0.4.20+）：`# 构文 ArticleWriter for Obsidian` → 图标 `<img>` → `## 第一部分 · 中文` → `---` → `## Part II · English`；顶部只留一张图标图片 `<img src="docs/articlewriter-icon.png" width="88" align="right" hspace="10">`＋一行版本。**`README_ZN.md` 停用＝只有一行跳转**（避免同一份内容两处维护），中文正文在 README.md 第一部分。
+- ⚠️ README 里的「Base64 用法」披露段（社区审核会看）＝`atob` 次数口径：**唯一一处 `atob` 位于唯一的内置资源写盘循环**（二维码＋图标两张图共用）。改管道时同步这两段文案（**中/英文各一份，都在 README.md 内**）。
+
+## 加/换一张内置图片的最短路径
+
+1. 放 `docs/<name>.png`（保持文件名稳定）；
+2. `usage_guide_default.ts` 加 import ＋ 往 `USAGE_BUNDLED_IMAGES` 加 `{key, name, dataUrl, size?}`；
+3. `docs/使用说明.md` 里写 `{{KEY}}`；
+4. `src/usage_guide_default.test.ts` 补断言（占位符已换掉＋资源名带前缀）；
+5. `npm run gate`（含 `lint:obsidianmd`）。

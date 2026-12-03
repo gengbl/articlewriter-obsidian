@@ -2181,6 +2181,39 @@
 .aw-settings-form .setting-item-info {
 	max-width: 80%; /* 放宽左侧文字说明（基础 .aw-form 的 60% 封顶在设置页放宽） */
 }
+
+/* v0.4.20+ 设置页顶部品牌块＝插件图标＋名称/版本（图片事实源＝docs/articlewriter-icon.png，随包内 dataurl 直接喂 `<img>`；
+   名称/描述由声明式框架渲染（name/desc），render 只把 `<img>` 插到 info 列最前＝info 改成图标＋文字并排） */
+.aw-settings-form .setting-item.aw-settings-brand {
+	gap: 16px;
+}
+
+.aw-settings-brand .setting-item-info {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+}
+
+.aw-settings-brand .aw-brand-icon {
+	width: 56px;
+	height: 56px;
+	border-radius: 12px;
+	flex: 0 0 auto;
+}
+
+.aw-settings-brand .setting-item-name {
+	font-weight: 600;
+	font-size: var(--font-ui-medium);
+}
+
+.aw-settings-brand .setting-item-desc {
+	margin-top: 2px;
+}
+
+.is-phone .aw-settings-brand .aw-brand-icon {
+	width: 44px;
+	height: 44px;
+}
 .aw-settings-form .setting-item-control {
 	justify-content: flex-end;
 	min-width: 20%; /* 与上面 80% 成对；130px 定宽框在常规宽度下仍放得下 */

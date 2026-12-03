@@ -41,6 +41,11 @@
 - 已收口的三行＝「对话自动压缩阈值 %」、全局「对话工具调用 chat_tools」、模型详情页的覆盖项（后两行的 short/full 现取 `resolveChatToolsMode` 的生效态与全局值）。**新增同类说明一律走 `hintSpan`，不要再手写 `createSpan({cls:"aw-dim"})` 铺长句**（此前这些长说明把设置页撑成一堵墙）。
 - `styles.css` 只加一条 `.aw-hint { cursor: help; }`；**刻意不做 nowrap/ellipsis**＝手机端没有 hover，短句必须能自然换行读全（`.is-phone .aw-llm-row` 已是 wrap 布局）。
 
+## v0.4.20+ 设置页顶部品牌块（插件图标）
+
+- `getSettingDefinitions()` 的**第一项**是 `render` 形态（`SettingDefinitionRender`）：`name`/`desc` 走框架渲染（名称＋版本/一句话），`render` 只给行挂 `.aw-settings-brand` 并把 `<img class="aw-brand-icon" src=USAGE_ICON_DATA_URL>` 插到 `setting.infoEl` 最前；样式在 `styles.css`（`.setting-item-info` 改 flex，图标桌面 56px／`.is-phone` 44px）。
+- 图片走**包内 dataurl 直接喂 DOM**（`usage_guide_default.ts` 的 `USAGE_ICON_DATA_URL`＝`docs/articlewriter-icon.png` 经 esbuild `.png=dataurl` 内联）＝不用写盘、不受阅读模式限制；《使用说明.md》里那份同图才需要走资源文件投放。实现细节与其余出口见 [l3-icons-branding.md](./l3-icons-branding.md)。
+
 ## v0.4.20+ 设置页 UI 文案＝句首大小写口径（`obsidianmd/ui/sentence-case`）
 
 - 官方 recommended 对 `.ts` 默认**关掉** `ui/sentence-case`，但 `npm run lint:obsidianmd:max`（见 [l3-build-deploy.md](./l3-build-deploy.md)）把它打开并扫到生产代码，已就地修两处：①LLM 区「描述方式 desc_style」下拉的选项文案 `normal`/`complete` → **显示 `Normal`/`Complete`**（`createEl("option",{value,text})` 只改 text，**存储值仍是 `normal`/`complete`**＝`plugin_config.desc_style` 判定口径不变）；②「新建配置」Notice 与模型详情页行标签的「API Key」→ **「API key」**。

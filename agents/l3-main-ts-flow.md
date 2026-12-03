@@ -13,7 +13,7 @@
 3. 文件操作 → `story_manager.ts` 加 async 方法（只在这层碰 vault；写操作用后即时落盘，不缓存内容到内存字段）
 4. 交互 → 复用 `modals.ts` 现有 Modal；确实不够再加新 Modal
 5. `main.ts`：`this.addCommand({ id, name: "中文说明", callback: ... })` + 实现 `cmdXxx()`；handler 开头统一走 `ensureWorkDir()` / `requireStory()` 守卫，异常用 `notifyError(前缀, e)`
-6. 同步更新 `README.md`（英文）与 `README_ZN.md`（中文）两份的命令表与 `command-reference.md` 的「已移植命令速查」（两版内容保持对齐，改一必改二）
+6. 同步更新 `README.md` 的命令表与 `command-reference.md` 的「已移植命令速查」。**README 结构（v0.4.20+）＝单文件双语、中文在前**：`## 第一部分 · 中文` → `---` → `## Part II · English`（正文内部标题统一降一级＝`###`/`####`）；`README_ZN.md` 已停用为一行跳转桩，**唯一事实源＝`README.md`**（改文档只改它，中文/英文两处都要同步改）
 7. `npm run build` → 复制部署 → Obsidian 内冒烟验证
 
 ## main.ts 通用辅助方法（handler 一律复用，不要重复造轮子）

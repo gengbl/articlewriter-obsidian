@@ -31,4 +31,5 @@
 | 设置页 / LLM 配置 | [l2-settings-llm-config.md](./l2-settings-llm-config.md) | [l3-settings-page.md](./l3-settings-page.md) |
 | 命令行·面板内指令（v0.4.13+ cli-driver 分支：命令「命令行」调起命令面板同款 SuggestModal，键入「审阅 12／编写 3 要点」等带参指令，默认热键 Ctrl+Shift+A＝**插件设置页可改可清空**——**命令注册收口＝89 条命令走 main.ts `awCommands` 表、系统命令面板 Ctrl+P 只留「命令行」一条（白名单＝`plugin_config.PALETTE_COMMAND_IDS`，v0.4.15+），其余全部命令行键入（候选＝手写表＋命令表派生全覆盖）**——tool＝对话面板同款 21 工具代跑（含 LLM 写作/生成命令，保存仍走生成面板人证），cmd＝`app.commands.executeCommandById` 等价命令面板执行任意命令；动作表＝`cli_palette.ts` 单一事实源） | [l2-cli-driver.md](./l2-cli-driver.md) | [l3-llm-chat-view.md](./l3-llm-chat-view.md)（chatExecTool 通道） |
 | work_dir 初始化 / 切换小说 | [l2-workdir-story-switch.md](./l2-workdir-story-switch.md) | [l3-workdir-workspace.md](./l3-workdir-workspace.md) |
+| 品牌图标资产（v0.4.20+：一张图标四处出口＝《使用说明.md》顶部（同目录资源文件＋wikilink）／设置页顶部品牌块／README 顶部／ribbon＋命令面板图标（`addIcon`＋`AW_ICON_SVG` 矢量）；`scripts/make_icons.py` 把 `res/` 素材规范化成 png/ico/icns 全套） | — | [l3-icons-branding.md](./l3-icons-branding.md)、[l3-workdir-workspace.md](./l3-workdir-workspace.md)（说明投放）、[l3-settings-page.md](./l3-settings-page.md) |
 | 构建 / 打包 / 部署 / 发布 | — | [l3-build-deploy.md](./l3-build-deploy.md) |

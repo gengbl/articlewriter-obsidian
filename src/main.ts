@@ -1,7 +1,8 @@
-import { App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type Hotkey, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
+import { addIcon, App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type Hotkey, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
 import { ActionItem, ActionMenuModal, AddCharacterModal, RelationshipModal, AwGuideModal, AwModal, AutoBookConfigInput, AutoBookConfigModal, AutoBookInput, AutoBookModal, BookSkillPhaseModal, ChapterListModal, CharacterEditModal, CliPaletteModal, type CliInvocation, ConfirmModal, DocEditConfirmModal, ExportPromptsSelectModal, FixRefsReviewModal, FolderPickerModal, InspirationKitModal, MergeCharacterModal, MultiFieldModal, NewFilePickerModal, NewStoryInput, NewStoryModal, PanelLine, SaveReplyModal, SceneEditModal, type SceneEditResult, type SceneRelEdit, SkillEditModal, SkillPickerModal, SkillRangeModal, StoryMetaModal, StoryMetaInput, StoryPickerModal, TextAreaPrompt, TextPanelModal, TextInputModal, VaultFilePickerModal, VolumeBatchCreateModal, ensureParentFolders } from "./modals";
 import { buildToolArgs, CLI_ACTIONS, cliFilterAiActions, cliShouldShowToolOutput, hotkeyToString, mergedCliActions, parseHotkeyString } from "./cli_palette"; // v0.4.13+（cli-driver）命令行面板＝参数解析＋热键串解析纯口径（动作表＋候选合并由 modals.CliPaletteModal 消费，见该文件头注；v0.4.20+ cliFilterAiActions＝「启用AI」关闭时摘掉 AI 候选）
 import { errMsg } from "./err"; // v0.4.13+ 命令行执行异常转文本共用件
+import { AW_ICON_ID, AW_ICON_SVG } from "./icons"; // v0.4.20+ 自绘图标（瓷砖＋白纸折角＋滑杆）＝ribbon／命令图标事实源
 import type { AddCharacterResult, RelationshipFormResult, CharacterEditResult, CharacterScopeOption, MergeCharacterResult, MergeCharacterTargetOption, MultiSelGroup, SaveReplyResult, SkillEditResult, SkillLevel } from "./modals";
 import { parseBookSkill, type BookSkillSpec } from "./book_skill"; // v0.4.1+ 旧「案头资料/」建书技能文件解析（仅供一次性迁移；建书配置已并入《故事状态.md》auto_book 块）
 import { LlmChatView } from "./llm_chat_view";
@@ -21,7 +22,7 @@ import { BOOK_SKILL_PHASE_KEYS, bookSkillPhaseKey, WORD_RANGE_DEFAULT, autoBookM
 import { BANNED_LIST_SKILL_NAME, buildDefaultLlmConf, CHAT_REF_DOC_CATALOG, CHAT_REF_DOC_DEFAULTS, defaultBaseUrlForProvider, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PALETTE_COMMAND_IDS, PLUGIN_LABEL, PLUGIN_NAME_CN, PHASE_CHAPTER_OUTLINE, PHASE_OUTLINE, PHASE_PLANNING, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, PHASE_WORLDVIEW, PHASE_WRITING, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, resolveChatToolsMode, selectEnabledLlmName, SENSITIVE_LIST_SKILL_NAME, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, TIMELINE_TEMPLATE_SKILL_LABEL, TIMELINE_TEMPLATE_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
 import type { LlmConfigDoc, PluginConfig, WritingPhase } from "./plugin_config";
 import { stampUsageDoc, usageDocNeedsRegen, usageDocVersion } from "./usage_doc_stamp";
-import { DEFAULT_USAGE_GUIDE, USAGE_QR_ASSET_NAME, USAGE_QR_DATA_URL } from "./usage_guide_default";
+import { DEFAULT_USAGE_GUIDE, USAGE_BUNDLED_IMAGES, USAGE_ICON_DATA_URL } from "./usage_guide_default";
 import { assembleSystemPrompt, cacheStatsText, chatCompletion, chatStream, describeLlmError, isLoopbackBaseUrl, isRetryableLlmError, normalizeBaseURL, retryTurnMessages, testConnection } from "./llm_client";
 import type { Message } from "./llm_client";
 import { findAiWordHits, simplifyEmphaticRepetition, simplifyNegationContrast, findAiSentences, parseBannedWordsMd, type BannedWordsData } from "./banned_words";
@@ -244,10 +245,11 @@ export default class ArticleWriterPlugin extends Plugin {
 	private static readonly PALETTE_IDS = PALETTE_COMMAND_IDS;
 
 	/** 统一注册入口：一律进 awCommands 表；仅 PALETTE_IDS 命中的同时 addCommand 进核心命令面板（默认热键另走 applyCliHotkey）。
-	 *  v0.4.20+ `opts.ai`＝需要 LLM 的命令打此标记（AI 关闭时「命令行」不出该候选；执行侧另有 getPhaseLlmSetup 硬关兜底） */
-	private awCmd(id: string, name: string, callback: () => unknown, opts?: { ai?: boolean }): void {
+	 *  v0.4.20+ `opts.ai`＝需要 LLM 的命令打此标记（AI 关闭时「命令行」不出该候选；执行侧另有 getPhaseLlmSetup 硬关兜底）；
+	 *  `opts.icon`＝核心面板里该命令的图标 ID（只对进白名单的命令有意义） */
+	private awCmd(id: string, name: string, callback: () => unknown, opts?: { ai?: boolean; icon?: string }): void {
 		this.awCommands.set(id, { name, callback, ...(opts?.ai === true ? { ai: true } : {}) });
-		if (ArticleWriterPlugin.PALETTE_IDS.has(id)) this.addCommand({ id, name, callback }); // 默认热键不经 addCommand 传入（obsidianmd/no-default-hotkeys 建议＋eslint-comments 禁定向 disable）＝由 applyCliHotkey 走核心 addDefaultHotkeys 挂
+		if (ArticleWriterPlugin.PALETTE_IDS.has(id)) this.addCommand({ id, name, icon: opts?.icon, callback }); // 默认热键不经 addCommand 传入（obsidianmd/no-default-hotkeys 建议＋eslint-comments 禁定向 disable）＝由 applyCliHotkey 走核心 addDefaultHotkeys 挂
 	}
 
 	/** v0.4.15+ 命令面板收口的升级回落：老版本（≤0.4.14）曾把 12 条核心命令 addCommand，退出白名单后核心侧可能仍留着这些注册
@@ -423,7 +425,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("relationship-panel", "打开人物关系面板（汇总书/卷/章三层关系，按类型·状态带图标展示，点击打开来源文档）", () => void this.openRelationshipPanel());
 		this.awCmd("timeline-panel", "打开时间线面板（汇总书/卷/章三层《时间线.md》事件流，按时间点数值升序自上而下展示，支持节点增删改与关联跳转）", () => void this.openTimelinePanel());
 		this.awCmd("scene-panel", "打开场景面板（汇总书/卷/章三层《场景.md》，卡片式展示）", () => void this.openScenePanel()); // v0.4.7+ 场景面板
-		this.awCmd("cli", "命令行", () => this.openCliPalette()); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注。v0.4.15+ 起＝系统命令面板里本插件唯一一条，名字保持短（用法提示在模态框 placeholder 与候选 hint 里）
+		this.awCmd("cli", "命令行", () => this.openCliPalette(), { icon: AW_ICON_ID }); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注。v0.4.15+ 起＝系统命令面板里本插件唯一一条，名字保持短（用法提示在模态框 placeholder 与候选 hint 里）；v0.4.20+ 带自绘图标
 		this.retirePaletteCommands(); // v0.4.15+ 清掉老版本注册进 Ctrl+P 的其余 ArticleWriter 命令（白名单只剩「命令行」）
 		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
 
@@ -435,7 +437,9 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerView(TimelineView.VIEW_TYPE, (leaf) => new TimelineView(leaf, () => this.getTimelineSnapshot(), () => this.getTimelineCharOptions())); // v0.2.x+：时间线面板；v0.3.3+ 合并大事件：可编辑（节点增删改写回《时间线.md》），人物候选走 getTimelineCharOptions
 		this.registerView(SceneView.VIEW_TYPE, (leaf) => new SceneView(leaf, () => this.getSceneSnapshot(), (moved) => this.moveSceneFlow(moved), (at) => this.addSceneFlow(undefined, at), (row) => this.editSceneFlow(row), (row) => this.deleteSceneFlow(row), (row, at) => this.addSceneFlow(row, at), (name) => this.openTimelineEventFlow(name))); // v0.4.7+：场景面板（卡片画布；写回＝整组位置拖动/新增/编辑/删除/添加子场景五流程；v0.4.9+ 新增可带画布落点＝空白处右键「在此添加场景」；v0.4.8+ 卡片「🕐」区事件点击＝跳时间线面板定位）
 		// v0.4.14+ LLM 对话／人物关系／时间线／场景四面板的 ribbon 图标均已移除＝入口收口到写字台「面板快捷行」（＋「命令行」）
-		this.addRibbonIcon("book-open", "打开写字台（当前书/章节/文件）", () => void this.openStatusPanel());
+		// v0.4.20+：ribbon 图标换成自绘图标（先注册进图标库＝addIcon 是 obsidian 模块级 API；ID 也用作 Command.icon）
+		addIcon(AW_ICON_ID, AW_ICON_SVG);
+		this.addRibbonIcon(AW_ICON_ID, "打开写字台（当前书/章节/文件）", () => void this.openStatusPanel());
 		// v0.4.14+ 人物关系／时间线／场景三面板的 ribbon 图标已移除＝入口收口到写字台「三面板快捷行」（＋「命令行」）
 		this.addSettingTab(new ArticleWriterSettingTab(this));
 
@@ -3882,7 +3886,10 @@ async cmdRenameChapterFile(): Promise<void> {
 			const v = this.manifest.version;
 			const ex = await this.manager.readGuideAt(p);
 			if (!usageDocNeedsRegen(ex, v)) {
-				if (!(await this.app.vault.adapter.exists(this.usageQrAssetPath(p)))) await this.writeUsageQrAsset(p); // 版本一致不动说明正文，但二维码资源被删过要补投（wikilink 才不会空）
+				// 版本一致不动说明正文，但内置图片资源（二维码／插件图标）被用户删过要补投（wikilink 才不会空）
+				for (const im of USAGE_BUNDLED_IMAGES) {
+					if (!(await this.app.vault.adapter.exists(this.usageDocAssetPath(p, im.name)))) { await this.writeUsageDocAssets(p); break; }
+				}
 				return;
 			}
 			const old = usageDocVersion(ex ?? "");
@@ -3894,33 +3901,36 @@ async cmdRenameChapterFile(): Promise<void> {
 		}
 	}
 
-	/** 写内置说明的统一出口（v0.4.7+）：stampUsageDoc 前置版本戳注释＋可见版本提示行——启动自检/切工作目录投放/手动命令三处共用；**v0.4.10+ 同目录投放二维码资源**（md 里 wikilink 引用；阅读模式不渲染内联 data: 图＝空白，故走资源文件） */
+	/** 写内置说明的统一出口（v0.4.7+）：stampUsageDoc 前置版本戳注释＋可见版本提示行——启动自检/切工作目录投放/手动命令三处共用；**v0.4.10+ 同目录投放图片资源**（md 里 wikilink 引用；阅读模式不渲染内联 data: 图＝空白，故走资源文件） */
 	private async writeUsageDoc(path: string): Promise<void> {
 		await this.manager.writeGuideAt(path, stampUsageDoc(DEFAULT_USAGE_GUIDE, this.manifest.version));
-		await this.writeUsageQrAsset(path);
+		await this.writeUsageDocAssets(path);
 	}
 
-	/** 二维码资源文件路径＝《使用说明.md》同目录（文件名带插件前缀防撞名） */
-	private usageQrAssetPath(docPath: string): string {
+	/** 资源文件路径＝《使用说明.md》同目录（文件名带插件前缀防撞名） */
+	private usageDocAssetPath(docPath: string, name: string): string {
 		const dir = docPath.replace(/\/[^/]*$/, "");
-		return dir ? `${dir}/${USAGE_QR_ASSET_NAME}` : USAGE_QR_ASSET_NAME;
+		return dir ? `${dir}/${name}` : name;
 	}
 
-	/** 把包内二维码 dataurl 解码为二进制写到文档同目录（覆盖写；dataurl 异常时跳过不阻断说明生成） */
-	private async writeUsageQrAsset(docPath: string): Promise<void> {
-		const comma = USAGE_QR_DATA_URL.indexOf(",");
-		if (comma < 0) return;
-		let bin: string;
-		try {
-			bin = atob(USAGE_QR_DATA_URL.slice(comma + 1)); // 用 atob 而非 Buffer：Obsidian 移动端没有 Node 的 Buffer
-		} catch (e) {
-			console.warn(`[ArticleWriter] 二维码资源解码失败：${e instanceof Error ? e.message : String(e)}`);
-			return;
+	/** 把包内图片 dataurl 解码为二进制写到文档同目录（二维码＋插件图标，事实源＝USAGE_BUNDLED_IMAGES；
+	 *  单个 dataurl 异常只跳过该项，不阻断说明生成） */
+	private async writeUsageDocAssets(docPath: string): Promise<void> {
+		for (const im of USAGE_BUNDLED_IMAGES) {
+			const comma = im.dataUrl.indexOf(",");
+			if (comma < 0) continue;
+			let bin: string;
+			try {
+				bin = atob(im.dataUrl.slice(comma + 1)); // 用 atob 而非 Buffer：Obsidian 移动端没有 Node 的 Buffer
+			} catch (e) {
+				console.warn(`[ArticleWriter] 图片资源 ${im.name} 解码失败：${e instanceof Error ? e.message : String(e)}`);
+				continue;
+			}
+			const ab = new ArrayBuffer(bin.length);
+			const bytes = new Uint8Array(ab);
+			for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+			await this.app.vault.adapter.writeBinary(this.usageDocAssetPath(docPath, im.name), ab);
 		}
-		const ab = new ArrayBuffer(bin.length);
-		const bytes = new Uint8Array(ab);
-		for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-		await this.app.vault.adapter.writeBinary(this.usageQrAssetPath(docPath), ab);
 	}
 
 	/** 等 workspace 布局就绪再开文件（onload 阶段 getLeaf 可能不可用）；转调 runWhenLayoutReady */
@@ -11711,6 +11721,19 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 		this.llmNameSelects = []; // v0.4.6+ 整页重建＝旧设置页 DOM 即将废弃：模型名下拉登记表清空，各块渲染时重新登记（防登记表堆积游离节点）
 		const cfgs = this.conf().llm_configs ?? [];
 		const defs: SettingDefinitionItem[] = [];
+
+		// v0.4.20+ 设置页顶部品牌块＝插件图标＋名称/版本（图片事实源＝docs/articlewriter-icon.png，
+		// esbuild `.png=dataurl` 内联进包、直接喂 DOM `<img>`＝不受「阅读模式不渲染 md 内联 data: 图」限制；
+		// 《使用说明.md》里那份同图才走资源文件投放。name/desc 交给框架渲染，render 只把图标插到 info 列最前）
+		defs.push({
+			name: `${PLUGIN_NAME_CN}（${PLUGIN_LABEL}）`,
+			desc: `版本 ${this.plugin.manifest.version}｜AI 小说创作工具：建书/建卷/建章、命令行、LLM 写作命令、码字统计，全部基于 vault 内 Markdown 文档`,
+			render: (setting) => {
+				setting.settingEl.addClass("aw-settings-brand");
+				const img = setting.infoEl.createEl("img", { cls: "aw-brand-icon", attr: { src: USAGE_ICON_DATA_URL, alt: `${PLUGIN_LABEL} 图标` } });
+				setting.infoEl.insertBefore(img, setting.infoEl.firstChild);
+			},
+		});
 
 		defs.push({ name: "工作目录（work_dir）", desc: "写小说的文件夹（vault 内已有文件夹）。首次使用任何命令时会自动弹出选择器让你选定；以后建书/建章/打开文档等全部在该目录下操作。每个小说是其下一个子文件夹：故事状态.md、大纲.md、第NN章-标题/章节.md 等", control: { key: "workDir", type: "text", placeholder: "首次使用时自动选择" } });
 		defs.push({ name: "重新选择工作目录…", desc: "弹出文件夹选择器切换 work_dir（同「选择工作目录」命令）", action: () => void this.plugin.pickWorkDir(false) });

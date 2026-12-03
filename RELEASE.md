@@ -56,6 +56,14 @@
 - manifest minAppVersion 必须覆盖代码用到的全部 API 的 @since 版本（当前 =1.13.0：声明式设置 getSettingDefinitions 等 @since 1.13.0、fileManager.trashFile @since 1.6.6），否则 `obsidianmd/no-unsupported-api` 报错。
 - **`manifest.name` 只能 ASCII（v0.4.15 实测坑位）**：给插件加中文名「构文」时把 name 写成 `"ArticleWriter 构文"`，社区目录校验直接返回「The name "ArticleWriter 构文" is not allowed in the directory. Your entry has been hidden until you change the name in your manifest.json」＝**条目从市场隐藏**。正确做法＝`name` 保持 `"ArticleWriter"`、**不加 `displayName`**（manifest 无该字段）、中文名写进 `description` 开头＋内置《使用说明》/「关于」页；出现该报错要**出新 patch 版本重发**（旧 tag 的 Release 资产里 manifest 已带坏名字，别复用版本号），提交目录的 PR 随之更新。
 
+## Release 保留策略（策略已定、**暂缓执行**）
+
+- 口径＝**只保留最近 5 个 Release**（按 `published_at` 倒序）。2026-12-03 实测：共 **58 个** Release，保留 `0.4.20 / 0.4.17 / 0.4.16 / 0.4.15 / 0.4.12`，待删 **53 个**（`0.4.11` 及更早）。**用户决定＝先不删，等 GitHub 空间吃紧再执行。**
+- 执行器＝`scripts/trim_releases.py`（已就位、`--dry-run` 已验证）：`python3 scripts/trim_releases.py --dry-run` 无需凭据只出清单；真删＝`umask 077 && read -rs PAT && printf '%s\n' "$PAT" > /tmp/gh_pat` 后 `python3 scripts/trim_releases.py --yes`，跑完 `rm /tmp/gh_pat`。
+- ⚠️ 三条硬口径：①**只删 Release、保留全部 git tag**（`DELETE /releases/{id}`，绝不 cleanup-tag／不删 refs/tags）——tag 是发布锚点，保留后才能像 0.4.11 那样重推 tag 让 CI 重建 Release；②**市场提交版本必须留在保留范围内**（当前提交版本 ≥0.4.12，安全），将来若市场仍指向更旧的版本号先把 `--keep` 调大；③本机**无 GitHub 写凭据**（无 `gh` CLI、`~/.git-credentials` 里 0 条 github 行、那条 `geng_bl` 是内网 Gitea），SSH key 只能推 git、调不了 REST，所以删除必须先拿 PAT（Fine-grained、仅本仓、**Contents: Read and write**）。
+- 顺带收益：`0.0.7–0.0.14` 那批旧 Release 挂着 4–5 个资产（含已废弃的 `WRITING_GUIDE.md`/zip＝上文「需手动删除的残留」），一并清掉。
+- 顺带发现（**未处理**）：仓库根仍跟踪着 v0.2.2x 时代的陈旧拷贝 `main.js`(2.08MB)／`main.ts`／`plugin_config.ts`／`llm_chat_view.ts`（最后改动 2026-11-08/09，src/ 拆分后已失效）。⚠️ 社区目录校验器只在**仓库根**／`dist`／`build`／`out` 找构建产物 `main.js`，而这个根 `main.js` 是陈旧构建物＝有被判成构建产物的风险；清理＝`git rm main.js main.ts plugin_config.ts llm_chat_view.ts`（历史里仍在；`.git` 29MB、不必重写历史）。
+
 ## 发布说明模板
 
 ```
