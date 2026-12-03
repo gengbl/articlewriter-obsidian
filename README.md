@@ -11,7 +11,7 @@
 
 **网络请求。** 本插件除 LLM 对话外不进行任何联网活动。所有出站流量仅通过官方 `openai` SDK 发往**你在设置中自行配置的** OpenAI 兼容端点（本地服务如 Ollama / LM Studio / llama.cpp，或 DeepSeek、通义千问 DashScope 等服务商 API）。运行时只会触发三类请求——非流式与流式 chat completions，以及运行「LLM 连接测试」验证端点时的一次 `GET /models`；扫描器标记出的其余请求相关调用点属于打包进 bundle 的 SDK 通用 HTTP 层，本插件不会在其他地方使用它们。**没有任何遥测、统计上报、更新检查，也不连接任何作者自建的服务器。** API Key 由你本人在设置面板输入，随其他插件配置一起保存在你的 vault 本地，只作为认证头发送给你所选的端点；留空时（本地服务的常见情况）以固定占位值（`local-no-auth`）顶替，真实密钥绝不离开你的机器。
 
-**Base64 用法（`atob` / `btoa`）。** 插件自身源码中只有**一处**解码调用：一个 `atob`，位于唯一的内置资源写盘循环里，把**构建时就打进产物里**的图片（作者联系方式二维码、插件图标，各自在 esbuild 构建时以 data URL 内联）还原成 PNG 写到工作目录《使用说明.md》旁边——纯静态内置资源、不联网、不涉及任何用户数据；插件自身没有任何编码调用。发布产物中出现的所有其它 base64 实例均来自 esbuild 打包进来的第三方库：`yaml` 解析器（其处理 YAML `!!binary` 标签的标准代码）和 openai SDK（通用的 base64 ↔ 二进制缓冲转换辅助函数），只做常规数据格式转换，**未用于混淆 API Key、隐藏 URL 或掩盖任何代码载荷**。构建产物未经压缩混淆，完整可读源码已发布于[仓库](https://github.com/gengbl/articlewriter-obsidian)，如有疑虑请直接审计。
+**Base64 用法（`atob` / `btoa`）。** 插件自身源码中只有**一处**解码调用：一个 `atob`，位于唯一的内置资源写盘循环里，把**构建时就打进产物里**的图片（作者联系方式二维码、「图标＋字标」横幅，各自在 esbuild 构建时以 data URL 内联）还原成 PNG 写到工作目录《使用说明.md》旁边——纯静态内置资源、不联网、不涉及任何用户数据；插件自身没有任何编码调用。发布产物中出现的所有其它 base64 实例均来自 esbuild 打包进来的第三方库：`yaml` 解析器（其处理 YAML `!!binary` 标签的标准代码）和 openai SDK（通用的 base64 ↔ 二进制缓冲转换辅助函数），只做常规数据格式转换，**未用于混淆 API Key、隐藏 URL 或掩盖任何代码载荷**。构建产物未经压缩混淆，完整可读源码已发布于[仓库](https://github.com/gengbl/articlewriter-obsidian)，如有疑虑请直接审计。
 
 #### Vault 遍历披露（Vault Enumeration Disclosure）
 本插件通过 Obsidian 标准 `app.vault` API 查看 vault 内的文件结构，范围严格分为两类：
@@ -95,7 +95,7 @@ ArticleWriter 把你的 vault 变成 AI 辅助的小说创作工坊。每部小�
 
 ### 工作流程（work_dir）
 
-1. **首次使用**任何 ArticleWriter 命令时自动弹出**工作目录选择器**——从 vault 内已有文件夹中选定写小说的文件夹作为 `work_dir`。确定后该目录自动多一份带版本戳的《使用说明.md》（内置手册，附作者联系方式二维码图片；插件升级后自动重建，平时不覆盖你的修改），`SKILLS/` 内置技能同时播种。
+1. **首次使用**任何 ArticleWriter 命令时自动弹出**工作目录选择器**——从 vault 内已有文件夹中选定写小说的文件夹作为 `work_dir`。确定后该目录自动多一份带版本戳的《使用说明.md》（内置手册，顶部自动带「图标＋字标」横幅图片、文末附作者联系方式二维码图片；插件升级后自动重建，平时不覆盖你的修改），`SKILLS/` 内置技能同时播种。
 2. 以后**创建小说、创建章节、打开文档、切换章节、字数统计等全部在 work_dir 下操作**；每部小说是 work_dir 下的一个子文件夹，技能在 `work_dir/SKILLS/` 跨书共享。
 3. 换目录用「选择工作目录」命令或设置页「重新选择…」（切换后清空旧小说记忆）。
 4. 多本书时各命令会弹小说选择器并记住上次选择。
@@ -126,7 +126,7 @@ npm run build        # 产物 main.js + manifest.json + styles.css 输出到 rel
 
 **Network requests.** This plugin performs no network activity except LLM chat. All outbound traffic goes exclusively through the official `openai` SDK to the OpenAI-compatible endpoint **that you configure yourself in settings** (a local server such as Ollama / LM Studio / llama.cpp, or a provider API like DeepSeek or Qwen DashScope). At runtime the plugin makes exactly three kinds of calls — non-streaming and streaming chat completions, plus one optional `GET /models` issued only when you run the LLM connection test to confirm your endpoint works; any additional request-related call sites flagged by scanners belong to the bundled SDK's generic HTTP layer and are not used elsewhere by this plugin. There is **no telemetry, no analytics, no update checking, and no connection to any author-operated server**. Your API key is entered by you in the settings panel, stored locally inside your vault with the rest of the plugin settings, and transmitted only as an authentication header to the endpoint you chose; when left empty (the normal case for local servers) a fixed placeholder value (`local-no-auth`) stands in its place, so no real secret ever leaves your machine.
 
-**Base64 usage (`atob` / `btoa`).** The plugin's own source contains exactly **one** decode call: a single `atob` inside one asset-writing loop that turns *images bundled into the build itself* (the author's contact QR code and the plugin icon, each inlined as a data URL at build time) back into PNG files written next to 《使用说明.md》 in your work folder — static bundled assets, no network, no user data, no encoding calls at all. Every other base64 occurrence in the shipped bundle originates from third-party libraries that esbuild bundles: the `yaml` parser (its standard handler for YAML `!!binary` tags) and the `openai` SDK (generic base64 ↔ binary-buffer conversion helpers). They perform ordinary data-format conversions and are **not** used to obfuscate API keys, hide URLs, or mask code payloads. Nothing in the build is minified or obfuscated — the complete human-readable source is published in [the repository](https://github.com/gengbl/articlewriter-obsidian); please audit it directly if you have concerns.
+**Base64 usage (`atob` / `btoa`).** The plugin's own source contains exactly **one** decode call: a single `atob` inside one asset-writing loop that turns *images bundled into the build itself* (the author's contact QR code and the brand banner image, each inlined as a data URL at build time) back into PNG files written next to 《使用说明.md》 in your work folder — static bundled assets, no network, no user data, no encoding calls at all. Every other base64 occurrence in the shipped bundle originates from third-party libraries that esbuild bundles: the `yaml` parser (its standard handler for YAML `!!binary` tags) and the `openai` SDK (generic base64 ↔ binary-buffer conversion helpers). They perform ordinary data-format conversions and are **not** used to obfuscate API keys, hide URLs, or mask code payloads. Nothing in the build is minified or obfuscated — the complete human-readable source is published in [the repository](https://github.com/gengbl/articlewriter-obsidian); please audit it directly if you have concerns.
 
 #### Vault Enumeration Disclosure
 This plugin inspects file structures inside your vault through Obsidian's standard `app.vault` APIs, in exactly two scopes:
@@ -212,7 +212,7 @@ Every LLM generation first streams into the unified **"生成过程" panel** and
 
 ### Workflow (work_dir)
 
-1. The first time you use any ArticleWriter command, a **work directory picker** pops up automatically — choose an existing vault folder as your `work_dir`. A version-stamped 《使用说明.md》 (built-in manual, includes the author contact QR image file) is dropped there automatically and rebuilt after plugin upgrades; `SKILLS/` built-ins are seeded alongside it.
+1. The first time you use any ArticleWriter command, a **work directory picker** pops up automatically — choose an existing vault folder as your `work_dir`. A version-stamped 《使用说明.md》 (built-in manual, shipped with the brand banner image and the author contact QR image as image files next to it) is dropped there automatically and rebuilt after plugin upgrades; `SKILLS/` built-ins are seeded alongside it.
 2. From then on, **everything operates under work_dir**; each story is one subfolder, and skill files are shared across books in `work_dir/SKILLS/`.
 3. To change directories, use the "Select work directory" command or the settings page; switching clears the remembered last story.
 4. With multiple books, commands show a story picker and remember your last choice.

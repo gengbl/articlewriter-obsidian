@@ -11,11 +11,13 @@
   mono-<n>.png             单色深色版（来自 Sidebar.png，浅底 UI／侧栏）
   flat-<n>.png             扁平描线版（由 res/icons/articlewriter-glyph.svg 光栅化，16/24 小尺寸最清楚）
 
-另外写一份 **docs/articlewriter-icon.png**（256px 成品）＝**唯一入库的图片**：esbuild `.png=dataurl` 内联进
-release/main.js（设置页/《使用说明.md》用它）＋README `<img>` 也 src 它。res/ 与 res/icons/ 下的 png 均为
-可重生产物（已在 .gitignore），改图标＝跑本脚本，然后只提交 docs/ 那一张。
+另外写两份**入库**成品（esbuild `.png=dataurl` 内联进 release/main.js，运行时解码投放到《使用说明.md》同目录）：
+  docs/articlewriter-icon.png   256px 方形图标（设置页顶部也直接吃它）＋README `<img>`
+  docs/articlewriter-head.png   「图标＋构文字标」横幅（res/head.png 去白底＋垫浅色圆角卡片，宽度见 --head-width）
+res/ 与 res/icons/ 下的 png 均为可重生产物（已在 .gitignore），改图＝跑本脚本、只提交 docs/ 那两张。
 
-用法：python3 scripts/make_icons.py [--src-dir res] [--out res/icons] [--docs-out docs/articlewriter-icon.png]
+用法：python3 scripts/make_icons.py [--src-dir res] [--out res/icons]
+        [--docs-out docs/articlewriter-icon.png] [--head-out docs/articlewriter-head.png] [--head-width 880]
 """
 import argparse
 import os
@@ -158,6 +160,35 @@ def write_set(img, outdir, stem, sizes):
     print(f"  {stem}-{'/'.join(str(s) for s in sizes)}.png")
 
 
+def head_card(rgba, out_w, pad_ratio=0.06, radius_ratio=0.14):
+    """res/head.png（白底横幅＝图标＋「构文」字标）→ 去白底后**垫浅色圆角卡片**。
+
+    ⚠️ 不能直接透明化：字标是深蓝黑色，Obsidian 深色主题下＝看不见。垫一层浅色卡片＝深浅主题都读得清，
+    卡片本身带圆角与细边，看起来像有意设计的横幅而不是一块没抠干净的白底。
+    """
+    mask = alpha_mask(rgba)
+    box = bbox_of(mask)
+    if not box:
+        raise SystemExit("head.png 去底后没有主体")
+    crop = rgba.crop(box)
+    cw, ch = crop.size
+    w = out_w
+    h = max(1, round(ch * w / cw))
+    crop = crop.resize((w, h), Image.LANCZOS)
+    pad = max(4, round(h * pad_ratio))
+    card = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
+    rad = max(4, round(h * radius_ratio))
+    ImageDraw.Draw(card).rounded_rectangle(
+        [0, 0, card.width - 1, card.height - 1],
+        radius=rad,
+        fill=(247, 248, 250, 255),
+        outline=(214, 218, 226, 255),
+        width=max(1, round(h * 0.012)),
+    )
+    card.paste(crop, (pad, pad), crop)
+    return card
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src-dir", default="res")
@@ -166,6 +197,18 @@ def main():
         "--docs-out",
         default="docs/articlewriter-icon.png",
         help="插件真正要用的成品（esbuild .png=dataurl 内联进 main.js＋README 引用）＝入库的那一张",
+    )
+    ap.add_argument(
+        "--head-out",
+        default="docs/articlewriter-head.png",
+        help="《使用说明.md》顶部横幅成品（浅色卡片版）＝入库的另一张",
+    )
+    ap.add_argument(
+        "--head-width",
+        type=int,
+        default=720,
+        help="横幅主体宽度（px，卡片 padding 另加）；2752px 原图太大，随包内联会明显抬高 main.js 体积"
+        "（实测 720→约 157KB→base64 约 210KB，md 里按 560 显示＝Retina 下约 1.35 倍仍有细节）",
     )
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -187,6 +230,19 @@ def main():
     for s in (1024, 512, 256):
         fb.resize((s, s), Image.LANCZOS).save(os.path.join(a.out, f"fullbleed-{s}.png"))
     print("  fullbleed-1024/512/256.png")
+
+    # head.png＝「图标＋构文字标」横幅 → 《使用说明.md》顶部用（不是方形图标）
+    head_path = os.path.join(a.src_dir, "head.png")
+    if os.path.exists(head_path):
+        head = key_background(Image.open(head_path).convert("RGB"), tol=10)
+        head.save(os.path.join(a.out, "head-transparent.png"))  # 透明版＝网页/README 另用，不入库
+        card = head_card(head, a.head_width)
+        os.makedirs(os.path.dirname(a.head_out), exist_ok=True)
+        card.save(a.head_out, optimize=True)
+        print(
+            f"  {a.head_out}（{card.width}x{card.height} 浅色卡片版＝入库＋随包内联，"
+            f"透明版＝res/icons/head-transparent.png）"
+        )
 
     # Sidebar.png 是「深色浮雕」品牌图（深图纹压在深瓷砖上）：只出 1024 参考资产，**不出小尺寸图标**
     # （实测 16–48px 下浮雕对比度不够＝糊成一块深色方块）；小尺寸单色请用下面的描线版。

@@ -11,11 +11,10 @@ __pycache__/
 /articlewriter-*.zip
 
 # 品牌图标资产（见 agents/l3-icons-branding.md）：
-#   入库＝代码/脚本真正需要的：docs/articlewriter-icon.png（随包内联＋README）、
-#         res/logo.png + res/Sidebar.png（make_icons.py 输入素材）、res/icons/*.svg（手写矢量源）
-#   不入库＝可重生产物与未被任何代码引用的素材：跑 `python3 scripts/make_icons.py` 即可重出
+#   入库＝代码/脚本真正需要的：docs/articlewriter-icon.png + docs/articlewriter-head.png（随包内联＋README/说明文档用）、
+#         res/logo.png + res/Sidebar.png + res/head.png（make_icons.py 输入素材）、res/icons/*.svg（手写矢量源）
+#   不入库＝可重生产物：跑 `python3 scripts/make_icons.py` 即可重出
 res/icons/*.png
 res/icons/*.ico
 res/icons/*.icns
 res/icons/.tmp-*.svg
-res/head.png
