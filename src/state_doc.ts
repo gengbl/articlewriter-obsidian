@@ -72,6 +72,7 @@ export interface StoryState {
 	next_chapters?: number; // v0.4.3+：本书级「后续参考章数」（后文窗口章数 N，0=不注入后章）——编写文章阶段的大纲块按前 prev_chapters／后 next_chapters 只注入当前章前后若干章的大纲节选；显式设置时优先于全局 data.json settings.nextChapters
 	include_volume_summary?: boolean; // v0.2.x+：本书级「是否使用前卷摘要组织提示词」；显式设置时优先于全局 data.json settings.includeVolumeSummary模式（纯 书→章 扁平结构）、true=有卷模式；缺省时按是否含卷数据推断（存量有卷书判 true 防回归，新/扁平书默认 false）
 	word_range?: [number, number]; // v0.3.5+：本书级正文字数区间 [下限,上限]（取代旧 WRITING_GUIDE 指南「字数配置」注释）；显式配置时优先于全局默认 [4000,5000]，非法（下限≤0 或下限>上限）按未配置处理
+	daily_words?: number; // v0.4.21+：本书级「日更额度」（《码字记录.md》口径的每日字数目标，仪表盘「今日额度」行与 30 天热力图的分档基准）；正整数，非法/未设＝未配置（不显示额度行）
 	ai_expand_chapter_outline?: boolean; // v0.4.3+：从大纲生成章节时是否让 AI 扩展章大纲——true=拆出的各章段落经 LLM 扩写成完整《章节大纲》（长度≈该章正文目标字数 1/4）后落盘；false=直接写入拆分原文；缺省（未写）=true
 	ai_outline_cast?: boolean; // v0.4.3+：大纲阶段（生成卷大纲 / 从大纲生成章节）是否抽取人物与人物关系并按出现范围分层写入《人物.md》《人物关系.md》；缺省（未写）=true
 	one_line?: string; // v0.3.0+：全自动流水线（auto-book）的一句话设定——/auto-book 弹窗填入后持久化，「生成世界观」命令读取作 premise；仅显式设置时写回
@@ -128,6 +129,12 @@ export const WORD_RANGE_DEFAULT: [number, number] = [4000, 5000];
  *  注意与 prev_chapters 历史口径一致：只认 YAML 数字，字符串数字按未配置处理（手改 frontmatter 时须写 `next_chapters: 3` 而非 `"3"`）。 */
 function normalizeNonNegInt(raw: unknown): number | undefined {
 	return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined;
+}
+
+/** 日更额度（v0.4.21+）：正整数才有效（数字或纯数字字符串均可，容错手改 frontmatter）；非法/未设返回 undefined。 */
+function normalizeDailyWords(raw: unknown): number | undefined {
+	const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+	return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
 /** 字数区间（v0.3.5+）：只认 [lo,hi] 两元素数组（或空格/逗号分隔字符串，容错手改 frontmatter），lo>0 且 lo<=hi 才有效；非法返回 undefined 视为未配置。 */
@@ -291,7 +298,7 @@ export function parseStateDoc(
 	const extraKeys = new Set([
 		"version", "title", "genre", "writing_style", "current_chapter", "current_scene",
 		"current_volume", "total_words", "use_summaries", "use_volumes", "chapters", "created_at", "updated_at",
-		"prev_chapters", "next_chapters", "include_volume_summary", "word_range", "ai_expand_chapter_outline", "ai_outline_cast", "one_line", "auto_book", "outline_split", "book_skills",
+		"prev_chapters", "next_chapters", "include_volume_summary", "word_range", "daily_words", "ai_expand_chapter_outline", "ai_outline_cast", "one_line", "auto_book", "outline_split", "book_skills",
 	]);
 	const extra: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(o)) if (!extraKeys.has(k)) extra[k] = v;
@@ -315,6 +322,7 @@ export function parseStateDoc(
 			next_chapters: normalizeNonNegInt(o.next_chapters),
 			include_volume_summary: typeof o.include_volume_summary === "boolean" ? o.include_volume_summary : undefined,
 			word_range: normalizeWordRange(o.word_range), // v0.3.5+：书级字数区间（非法/未设置为 undefined，消费方回落 WORD_RANGE_DEFAULT）
+			daily_words: normalizeDailyWords(o.daily_words), // v0.4.21+：本书级日更额度（非法/未设＝undefined＝仪表盘不显示「今日额度」行）
 			ai_expand_chapter_outline: typeof o.ai_expand_chapter_outline === "boolean" ? o.ai_expand_chapter_outline : undefined, // v0.4.3+：是否 AI 扩展章大纲（缺省 undefined＝按开处理）
 			ai_outline_cast: typeof o.ai_outline_cast === "boolean" ? o.ai_outline_cast : undefined, // v0.4.3+：大纲阶段是否抽取人物/关系并分层写入（缺省 undefined＝按开处理）
 			one_line: asStr(o.one_line).trim() || undefined, // v0.3.0+：一句话设定（空串视为未设置）
@@ -350,6 +358,7 @@ export function formatStateDoc(
 	if (state.next_chapters != null) o["next_chapters"] = state.next_chapters; // v0.4.3+：书级后 N 章（未配置不写，走全局 settings.nextChapters）
 	if (state.include_volume_summary != null) o["include_volume_summary"] = state.include_volume_summary;
 	if (state.word_range) o["word_range"] = [state.word_range[0], state.word_range[1]]; // v0.3.5+：书级字数区间（YAML 数组写回；未配置不写）
+	if (state.daily_words) o["daily_words"] = state.daily_words; // v0.4.21+：日更额度（未配置不写）
 	if (state.ai_expand_chapter_outline != null) o["ai_expand_chapter_outline"] = state.ai_expand_chapter_outline; // v0.4.3+：是否 AI 扩展章大纲（未显式设置不写，缺省按开）
 	if (state.ai_outline_cast != null) o["ai_outline_cast"] = state.ai_outline_cast; // v0.4.3+：大纲阶段是否抽取人物/关系（未显式设置不写，缺省按开）
 	if (state.one_line) o["one_line"] = state.one_line; // v0.3.0+：一句话设定（auto-book），仅非空时写回

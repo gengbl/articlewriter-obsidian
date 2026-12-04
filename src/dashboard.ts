@@ -8,6 +8,8 @@ export interface DashboardVolumeRow {
 	active: boolean;
 	chapters: number;
 	words: number;
+	/** v0.4.21+ 该卷字数 ÷ 全部卷字数（＝「卷状态」条形宽度）；全书零字数＝按卷数等分 */
+	share: number;
 }
 
 /** 仪表盘「当前章」信息（不再输出整本章节列表，只留当前章与卷归属） */
@@ -21,7 +23,7 @@ export interface DashboardChapterRow {
 	volumeName: string;
 }
 
-/** 仪表盘展示模型（纯数据、无 DOM）：当前状态＋写作进度＋卷状态＋今日码字 */
+/** 仪表盘展示模型（纯数据、无 DOM）：当前状态＋进度比例＋卷状态＋今日码字 */
 export interface DashboardModel {
 	storyName: string;
 	title: string;
@@ -36,14 +38,18 @@ export interface DashboardModel {
 	currentChapter: DashboardChapterRow | null;
 	currentVolumeName: string;
 	volumes: DashboardVolumeRow[];
+	/** v0.4.21+ 全部章节（阅读序）＝「当前状态」体量条的格子数据（同一份已排好序的列表，不额外读盘） */
+	chapters: DashboardChapterRow[];
 	/** 有卷模式下仍未归卷的章节（书稿根域）——卷状态区据此给一行提示 */
 	unassignedChapters: number;
 	unassignedWords: number;
-	/** 每章目标字数（《故事状态.md》word_range 中值），用于环状进度 */
+	/** 每章目标字数（《故事状态.md》word_range 中值），用于本章进度与体量条热度 */
 	chapterTargetWords: number;
+	/** v0.4.21+ 日更额度（《故事状态.md》daily_words）；0＝未配置＝不画「今日额度」行 */
+	dailyTargetWords: number;
 	/** 全书目标字数＝章节数 × 每章目标；章节数为 0 时也是 0 */
 	bookTargetWords: number;
-	/** 写作进度比例（不封顶；渲染环时再 clamp 到 100%） */
+	/** 进度比例（不封顶；渲染时按各自口径 clamp＝数字卡显示真值、横条填充封顶） */
 	bookProgress: number;
 	chapterProgress: number;
 	/** 今天的码字聚合（《码字记录.md》按天汇总＋未落盘当前段）；无记录＝null */
@@ -70,12 +76,15 @@ export function buildDashboardModel(detail: StatusDetail, typing: StatusTyping |
 			const [bo, bn] = chapterSortKey(b, volOrder);
 			return ao !== bo ? ao - bo : an !== bn ? an - bn : a.key.localeCompare(b.key);
 		});
-	const volumes: DashboardVolumeRow[] = detail.volumes
+	const volumesAgg = detail.volumes
 		.map((v) => {
 			const own = chapters.filter((c) => c.volumeId === v.id);
 			return { id: v.id, name: v.name, order: v.order, active: v.active || detail.currentVolume === v.id, chapters: own.length, words: own.reduce((s, c) => s + c.words, 0) };
 		})
 		.sort((a, b) => (a.order !== b.order ? a.order - b.order : a.name.localeCompare(b.name, "zh")));
+	// v0.4.21+「卷状态」条形宽度＝该卷字数占比（新书全书零字数＝按卷数等分，不留空条）
+	const volumesTotal = volumesAgg.reduce((s, v) => s + v.words, 0);
+	const volumes: DashboardVolumeRow[] = volumesAgg.map((v) => ({ ...v, share: volumesTotal > 0 ? v.words / volumesTotal : volumesAgg.length > 0 ? 1 / volumesAgg.length : 0 }));
 	const currentChapter = chapters.find((c) => c.active) ?? null;
 	const unassigned = chapters.filter((c) => !c.volumeId);
 	let currentVolumeName = "";
@@ -100,9 +109,11 @@ export function buildDashboardModel(detail: StatusDetail, typing: StatusTyping |
 		currentChapter,
 		currentVolumeName,
 		volumes,
+		chapters,
 		unassignedChapters: unassigned.length,
 		unassignedWords: unassigned.reduce((s, c) => s + c.words, 0),
 		chapterTargetWords,
+		dailyTargetWords: Math.max(0, Math.round(detail.dailyTargetWords ?? 0)),
 		bookTargetWords,
 		bookProgress: bookTargetWords > 0 ? detail.totalWords / bookTargetWords : 0,
 		chapterProgress: currentChapter && chapterTargetWords > 0 ? currentChapter.words / chapterTargetWords : 0,
@@ -110,9 +121,98 @@ export function buildDashboardModel(detail: StatusDetail, typing: StatusTyping |
 	};
 }
 
+/**
+ * v0.4.21+ 「当前状态」体量条（A＋B＋C）＝把全书结构画成一根横条：
+ * **段＝卷（宽度∝该卷字数）**、**段内每格＝一章（宽度∝该章字数）**、**格子颜色深浅＝本章字数 vs 每章目标（C）**、
+ * **段描边＝当前卷**、**段内小三角＝当前章位置**。纯计算、无 DOM＝可单测；渲染只在 `dashboard_view`。
+ * 口径：段序＝阅读序（未归卷在最前，其后按《卷.md》order）；字数全为 0（新书）＝按段数/章数等分，不留空白条；
+ * 零字数的卷不画段（宽度 0＝看不见，还会挤掉别人的宽度），其章节数在「卷状态」列表里照旧可见。
+ */
+export type DashboardCellHeat = "empty" | "short" | "done" | "over";
+
+/** 本章字数相对每章目标的档位（0 字＝empty；<目标＝short；1~2 倍＝done；>2 倍＝over）。目标≤0＝一律 done（无目标不比） */
+export function dashboardCellHeat(words: number, targetWords: number): DashboardCellHeat {
+	if (words <= 0) return "empty";
+	if (targetWords <= 0) return "done";
+	const ratio = words / targetWords;
+	if (ratio < 1) return "short";
+	if (ratio > 2) return "over";
+	return "done";
+}
+
+export interface DashboardStructureCell {
+	key: string;
+	num: number;
+	title: string;
+	words: number;
+	active: boolean;
+	heat: DashboardCellHeat;
+	/** 段内宽度占比（按字数；段内字数全为 0＝等分） */
+	share: number;
+}
+
+export interface DashboardStructureSegment {
+	id: string;
+	/** `volume`＝一卷一段；`ungrouped`＝有卷模式下还没挂卷的章（灰段＝提醒）；`flat`＝无卷模式下的「全书」单段（v0.4.21+＝与有卷模式同一热度色系，不做灰） */
+	kind: "ungrouped" | "volume" | "flat";
+	label: string;
+	active: boolean;
+	chapterCount: number;
+	words: number;
+	/** 整条里的宽度占比（按字数；全书字数为 0＝按段数等分） */
+	share: number;
+	cells: DashboardStructureCell[];
+	/** 当前章在段内的水平位置（0..1，取该格中心）；该段没有当前章＝null */
+	marker: number | null;
+}
+
+export interface DashboardStructure {
+	segments: DashboardStructureSegment[];
+	totalWords: number;
+	chapterTargetWords: number;
+}
+
+export function buildDashboardStructure(m: DashboardModel): DashboardStructure {
+	const target = m.chapterTargetWords;
+	const groups: { id: string; kind: "ungrouped" | "volume" | "flat"; label: string; active: boolean; items: DashboardChapterRow[] }[] = [];
+	const ungrouped = m.useVolumes ? m.chapters.filter((c) => !c.volumeId) : m.chapters.slice(); // 无卷模式＝整本书一段（不按 volumeId 拆）
+	// 无卷模式（扁平「书 → 章」）＝这一组是全书本身，不是「漏挂卷」＝kind:flat（走热度着色）；有卷模式下才叫未归卷＝灰段
+	if (ungrouped.length) groups.push({ id: "__ungrouped__", kind: m.useVolumes ? "ungrouped" : "flat", label: m.useVolumes ? "未归卷" : "全书", active: false, items: ungrouped });
+	for (const v of m.volumes) {
+		const items = m.chapters.filter((c) => c.volumeId === v.id);
+		if (items.length) groups.push({ id: v.id, kind: "volume", label: v.name, active: v.active, items });
+	}
+	const totalWords = m.chapters.reduce((s, c) => s + c.words, 0);
+	const equalShare = groups.length > 0 ? 1 / groups.length : 0;
+	const segments: DashboardStructureSegment[] = groups.map((g) => {
+		const words = g.items.reduce((s, c) => s + c.words, 0);
+		const cellEqual = g.items.length > 0 ? 1 / g.items.length : 0;
+		const activeIndex = g.items.findIndex((c) => c.active);
+		return {
+			id: g.id,
+			kind: g.kind,
+			label: g.label,
+			active: g.active,
+			chapterCount: g.items.length,
+			words,
+			share: totalWords > 0 ? words / totalWords : equalShare,
+			cells: g.items.map((c) => ({
+				key: c.key,
+				num: c.num,
+				title: c.title,
+				words: c.words,
+				active: c.active,
+				heat: dashboardCellHeat(c.words, target),
+				share: words > 0 ? c.words / words : cellEqual,
+			})),
+			marker: activeIndex >= 0 ? (activeIndex + 0.5) / g.items.length : null,
+		};
+	});
+	return { segments, totalWords, chapterTargetWords: target };
+}
+
 /** 码字柱状图时间粒度：日/周/月（周＝周一起，与码字日历同口径） */
 export type DashboardChartUnit = "day" | "week" | "month";
-
 /** 码字柱状图单个时间桶：三项指标均为该桶内按天数据之和（周/月＝综合统计值） */
 export interface DashboardChartBucket {
 	key: string;
@@ -138,6 +238,21 @@ export function dashboardChartAxisLabel(startMs: number, unit: DashboardChartUni
 		if (day.getDate() === 1) return `${String(day.getMonth() + 1)}月`;
 	}
 	return String(d.getDate());
+}
+
+/**
+ * v0.4.21+ 柱图「码字」柱的着色＝按离日更及格线的远近连续渐变（有及格线代替热力条看纪律）。
+ * 返回可直接喂给 `setCssStyles` 的 background 值（颜色全部走主题 token＝换主题跟着换）：
+ * - 未达线＝强调色从 25%（很淡）线性升到 100%（刚好及格＝实心强调色）；
+ * - 达线到两倍＝强调色继续混进 `--aw-db-heat-over`（超两倍档＝压深/提亮），越高越深；
+ * - 没有及格线（`passWords<=0`）＝退回实心强调色（旧行为）。
+ */
+export function dashboardBarColor(chars: number, passWords: number): string {
+	if (passWords <= 0) return "var(--aw-db-color-chars)";
+	const r = Math.max(0, chars) / passWords;
+	if (r <= 1) return `color-mix(in srgb, var(--interactive-accent) ${String(25 + Math.round(75 * r))}%, var(--aw-db-surface-2))`;
+	const over = Math.min(1, r - 1); // 1 倍→0%，2 倍及以上→100%
+	return `color-mix(in srgb, var(--aw-db-heat-over) ${String(Math.round(over * 100))}%, var(--interactive-accent))`;
 }
 
 function pad2(n: number): string {
@@ -223,4 +338,458 @@ export function buildDashboardChart(
 		b.pauseMs += d.pauseMs;
 	}
 	return [...buckets.values()].sort((a, b) => a.startMs - b.startMs);
+}
+
+// ---------- v0.4.21+「写作节奏 / 完成度预测 / 章节体检 / 待补清单 / 面板健康度」（全部零额外读盘：只吃已有快照） ----------
+
+/** 「写作节奏」＝从《码字记录.md》按天聚合里算出来的习惯指标（无记录＝null，视图不画这一行） */
+export interface DashboardRhythm {
+	/** 有码字记录的天数（净增字数 > 0 才算写过） */
+	activeDays: number;
+	/** 连续写作天数：今天没写不断链（今天有字先计今天，再从前一天往前数连续有字的天） */
+	streak: number;
+	/** 近 7 / 14 个自然日的日均净增字数（没写的天按 0 计入＝真实节奏，不只看有字的日子） */
+	avg7: number;
+	avg14: number;
+	/** 最近一个有字的日子（`YYYY-MM-DD`）；整本没有记录＝null */
+	lastActiveKey: string | null;
+	/** 距上次动笔 X 天（今天写过＝0；昨天＝1）；无记录＝null */
+	daysSinceLast: number | null;
+}
+
+/** `YYYY-MM-DD` → 本地零点 ms（非法串＝null） */
+function parseDayKey(key: string): number | null {
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+	if (!m) return null;
+	const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+	return Number.isNaN(d.getTime()) ? null : localDayStart(d.getTime());
+}
+
+export function buildDashboardRhythm(typing: StatusTyping | null, nowMs: number): DashboardRhythm | null {
+	if (!typing) return null;
+	const days = new Map<string, number>(); // 只有净增字数 > 0 的日期才登记（《码字记录.md》零字段不算动笔）
+	for (const [key, d] of Object.entries(typing.daily)) if (d.chars > 0) days.set(key, d.chars);
+	if (!days.size) return null;
+	const today = localDayStart(nowMs);
+	const charsOf = (dayMs: number): number => days.get(localDayKey(dayMs)) ?? 0;
+
+	let streak = 0;
+	let cursor = today;
+	if (charsOf(cursor) > 0) streak++; // 今天有字先记今天；今天还没写＝不记也不断更，从昨天往前数
+	cursor = addLocalDays(cursor, -1);
+	while (charsOf(cursor) > 0) { streak++; cursor = addLocalDays(cursor, -1); }
+
+	const sumDays = (n: number): number => {
+		let s = 0;
+		for (let i = 0; i < n; i++) s += charsOf(addLocalDays(today, -i));
+		return s;
+	};
+
+	let lastMs: number | null = null;
+	for (const key of days.keys()) {
+		const ms = parseDayKey(key);
+		if (ms != null && (lastMs == null || ms > lastMs)) lastMs = ms;
+	}
+	return {
+		activeDays: days.size,
+		streak,
+		avg7: Math.round(sumDays(7) / 7),
+		avg14: Math.round(sumDays(14) / 14),
+		lastActiveKey: lastMs != null ? localDayKey(lastMs) : null,
+		// DST 日跨度可能不是整 86400000＝用 round 兜掉一小时误差
+		daysSinceLast: lastMs != null ? Math.max(0, Math.round((today - lastMs) / 86400000)) : null,
+	};
+}
+
+/** 未设置日更额度时，图表上的「日更及格线」兜底值（字/天） */
+export const DEFAULT_DAILY_WORDS = 4_000;
+
+/**
+ * v0.4.21+ 图表「日更及格线」取数＝设了日更额度用额度（《故事状态.md》daily_words），
+ * 没设则兜底 {@link DEFAULT_DAILY_WORDS}（4000）。与「今日额度」条不同：那条没额度就只显示引导。
+ */
+export function resolveDailyPassWords(targetWords: number): number {
+	const target = Math.round(targetWords);
+	return target > 0 ? target : DEFAULT_DAILY_WORDS;
+}
+
+/**
+ * v0.4.21+ 通用「进度条」口径＝「今日额度」与「本章进度」两根横条**共用一份计算与一套样式**（原来各写一遍、逐字段重复）。
+ * 填充封顶 100%、超额另报＝不靠缩放撒谎；目标≤0 ＝ `hasBar:false`（视图只画一行引导，不画空条）。
+ */
+export interface DashboardProgress {
+	/** 目标已配置＝true；false＝视图只画一行引导 */
+	hasBar: boolean;
+	chars: number;
+	target: number;
+	/** 当前值 ÷ 目标（不封顶，可能 >1） */
+	ratio: number;
+	/** 填充宽度＝clamp 0..1 */
+	fill: number;
+	reached: boolean;
+	/** 还差多少字（已达到＝0） */
+	remaining: number;
+	/** 超出目标的字数（未达到＝0） */
+	excess: number;
+}
+
+export function buildDashboardProgress(chars: number, targetWords: number): DashboardProgress {
+	const value = Math.max(0, Math.round(chars));
+	const target = Math.max(0, Math.round(targetWords));
+	if (target <= 0) return { hasBar: false, chars: value, target: 0, ratio: 0, fill: 0, reached: false, remaining: 0, excess: 0 };
+	return {
+		hasBar: true,
+		chars: value,
+		target,
+		ratio: value / target,
+		fill: Math.min(1, value / target),
+		reached: value >= target,
+		remaining: Math.max(0, target - value),
+		excess: Math.max(0, value - target),
+	};
+}
+
+/** v0.4.21+「今日额度」＝今日码字 vs 日更额度（《故事状态.md》daily_words）＝`buildDashboardProgress` 的具名入口 */
+export function buildDashboardDailyProgress(todayChars: number, targetWords: number): DashboardProgress {
+	return buildDashboardProgress(todayChars, targetWords);
+}
+
+/**
+ * v0.4.21+「今日待办」＝把已算好的聚合数拼成至多 3 条人话（先看有没有开张，再还欠账）。
+ * 纯拼装＝零额外读盘；章名带 key＝视图可点开该章正文；文档缺项带 `gapKey`＝视图可点开对应面板（原来这条点了没反应）。
+ */
+export interface DashboardTodoItem {
+	text: string;
+	/** 带 key＝视图里可点（打开该章正文） */
+	chapterKey: string | null;
+	/** 文档缺项的 key（如 `chapter-scene`）＝视图按它打开对应面板；其余条目＝null */
+	gapKey: string | null;
+	kind: "start" | "quota" | "thin" | "doc" | "ok";
+}
+
+export function buildDashboardTodo(m: DashboardModel, h: DashboardChapterHealth, gaps: DashboardGap[], rhythm: DashboardRhythm | null): DashboardTodoItem[] {
+	const items: DashboardTodoItem[] = [];
+	const chars = m.today?.chars ?? 0;
+	const curKey = m.currentChapter?.key ?? null;
+	if (chars <= 0) {
+		const since = rhythm?.daysSinceLast;
+		items.push({ text: since != null && since >= 3 ? `已 ${String(since)} 天没动笔：先写 500 字开张` : "今天还没动笔：先写 500 字开张", chapterKey: curKey, gapKey: null, kind: "start" });
+	} else if (m.dailyTargetWords > 0 && chars < m.dailyTargetWords) {
+		items.push({ text: `今日日更还差 ${(m.dailyTargetWords - chars).toLocaleString()} 字`, chapterKey: curKey, gapKey: null, kind: "quota" });
+	}
+	if (h.thinChapters.length) {
+		const t = h.thinChapters[0];
+		const more = h.thinCount - 1;
+		items.push({ text: `先补最薄的第${String(t.num)}章 ${t.title || "未命名"}（${t.words.toLocaleString()} 字）${more > 0 ? `，另 ${String(more)} 章不足目标一半` : ""}`, chapterKey: t.key, gapKey: null, kind: "thin" });
+	}
+	if (gaps.length) {
+		const g = gaps[0];
+		items.push({ text: `补登记：${g.label}${g.items.length ? `（${String(g.items.length)} 处）` : ""}`, chapterKey: null, gapKey: g.key, kind: "doc" });
+	}
+	if (!items.length) items.push({ text: chars > 0 && m.dailyTargetWords > 0 ? "今日额度已达成，没有欠账" : "没有欠账：接着往下写", chapterKey: curKey, gapKey: null, kind: "ok" });
+	return items.slice(0, 3);
+}
+
+/** 「完成度预测」＝剩余字数 ÷ 近期日均；日均为 0（或没有记录）＝`days:null`，视图只说「暂无法预估」 */
+export interface DashboardForecast {
+	remaining: number;
+	avgDaily: number;
+	/** 还需多少个自然日；已达目标＝0；无法预估＝null */
+	days: number | null;
+}
+
+export function buildDashboardForecast(totalWords: number, targetWords: number, avgDaily: number): DashboardForecast {
+	const remaining = Math.max(0, Math.round(targetWords - totalWords));
+	if (remaining === 0) return { remaining, avgDaily, days: 0 };
+	return { remaining, avgDaily, days: avgDaily > 0 ? Math.ceil(remaining / avgDaily) : null };
+}
+
+/** 预测天数说人话＝几十天讲天、几十个月讲月、更久讲年（「约 9268 天」这种数字既读不出感觉又撑破数字卡） */
+export function formatForecastDays(days: number | null): string {
+	if (days == null) return "";
+	if (days <= 60) return `${String(days)} 天`;
+	if (days <= 730) return `${String(Math.round(days / 30))} 个月`;
+	const years = days / 365;
+	return `${String(years >= 10 ? Math.round(years) : Math.round(years * 10) / 10)} 年`;
+}
+
+/**
+ * 「本章进度」横条（v0.4.21+，替代旧的「写作进度」两枚环＝全书进度已在数字卡里）＝
+ * 与「今日额度」同一份计算（`buildDashboardProgress`）＝填充封顶、超额另报，视图共用同一套条样式。
+ * 没有当前章或没设每章目标＝`hasBar:false`（视图只画一行说明，不画条）。
+ */
+export type DashboardChapterProgress = DashboardProgress;
+
+export function buildDashboardChapterProgress(m: DashboardModel): DashboardChapterProgress {
+	const cur = m.currentChapter;
+	if (!cur || m.chapterTargetWords <= 0) return { ...buildDashboardProgress(0, 0), ratio: m.chapterProgress };
+	return buildDashboardProgress(cur.words, m.chapterTargetWords);
+}
+
+/** 「章节体检」＝按字数给章节点名（体量条只看得出深浅，这里给出可行动的章名＋章 key＝点了就能打开） */
+export interface DashboardChapterRef {
+	key: string;
+	num: number;
+	title: string;
+	words: number;
+}
+
+export interface DashboardChapterHealth {
+	shortest: DashboardChapterRef | null;
+	longest: DashboardChapterRef | null;
+	emptyCount: number;
+	/** 有字但不足每章目标一半的章数（目标≤0＝不比，恒 0） */
+	thinCount: number;
+	/** 最薄的至多 3 章（按字数升序）＝点名列表，带 key＝视图可直接打开该章正文 */
+	thinChapters: DashboardChapterRef[];
+	/** 有字但未达每章目标的章数 */
+	belowTargetCount: number;
+	/** 达标章数（words ≥ 每章目标；目标≤0＝不比，恒 null） */
+	metCount: number | null;
+	/** 未达标章数（words < 每章目标，含没有正文的章；与 metCount 互补＝两者相加＝总章数） */
+	unmetCount: number | null;
+}
+
+const toRef = (c: DashboardChapterRow): DashboardChapterRef => ({ key: c.key, num: c.num, title: c.title, words: c.words });
+
+export function buildDashboardChapterHealth(chapters: DashboardChapterRow[], targetWords: number): DashboardChapterHealth {
+	const sorted = [...chapters].sort((a, b) => a.words - b.words || a.num - b.num);
+	const empty = chapters.filter((c) => c.words <= 0).length;
+	const thin = targetWords > 0 ? chapters.filter((c) => c.words > 0 && c.words < targetWords / 2).sort((a, b) => a.words - b.words || a.num - b.num) : [];
+	const below = targetWords > 0 ? chapters.filter((c) => c.words > 0 && c.words < targetWords).length : 0;
+	// 达标/未达标＝按每章目标一刀切（未达标含 0 字章），两者相加＝总章数＝给「章节数」卡当副行
+	const met = targetWords > 0 ? chapters.filter((c) => c.words >= targetWords).length : null;
+	return {
+		shortest: sorted[0] ? toRef(sorted[0]) : null,
+		longest: sorted.length ? toRef(sorted[sorted.length - 1]) : null,
+		emptyCount: empty,
+		thinCount: thin.length,
+		thinChapters: thin.slice(0, 3).map(toRef),
+		belowTargetCount: below,
+		metCount: met,
+		unmetCount: met === null ? null : chapters.length - met,
+	};
+}
+
+/** 「待补清单」一行＝一种缺项（缺哪种文档 / 缺引言）；`items`＝缺项处的点名（章级带 `key`＝可点开该章正文，卷级/引言＝`key: null`） */
+export interface DashboardGapItem {
+	key: string | null;
+	label: string;
+}
+
+export interface DashboardGap {
+	key: string;
+	label: string;
+	items: DashboardGapItem[];
+}
+
+/**
+ * 文档名判定＝「裸名或前缀后缀」口径（新格式 `01-初见-场景.md`、旧格式 `第01章-初见-场景.md`、裸名 `场景.md` 都算有），
+ * 与写字台着色用的 `chapterLogicalBase`/`volumeLogicalBase` 同一语义，但不依赖章目录名/卷名＝只认物理文件名，
+ * 因此这里只判「有没有这类文档」，不参与写回定位（写回仍走 manager 的路径口径）。
+ */
+function hasDocNamed(names: string[], stems: string[]): boolean {
+	const re = new RegExp(`(?:^|-)(?:${stems.join("|")})(?:-[^-]+)?\\.md$`);
+	return names.some((n) => re.test(n));
+}
+
+/**
+ * 「待补清单」＝书/卷/章三层里缺掉的《场景.md》《人物关系.md》《时间线.md》＋还没建的引言＋（有卷模式下）没挂卷的章。
+ * 全部取 `StatusDetail` 已带的文件清单（`chapters[].files` / `volumes[].docs` / `prologueFiles`），不额外读盘。
+ */
+export function buildDashboardGaps(detail: StatusDetail, m: DashboardModel): DashboardGap[] {
+	const gaps: DashboardGap[] = [];
+	const named = (c: DashboardChapterRow): DashboardGapItem => ({ key: c.key, label: `${m.useVolumes && c.volumeName ? `${c.volumeName} · ` : ""}第${String(c.num)}章 ${c.title || "未命名"}`.trim() }); // 带 key＝视图上这点名可点开该章正文
+	const push = (key: string, label: string, items: DashboardGapItem[]): void => {
+		if (!items.length) return;
+		gaps.push({ key, label, items });
+	};
+
+	const chapterNames = new Map<string, string[]>(); // 章 key → 该章目录直属 md 文件名
+	for (const c of detail.chapters) chapterNames.set(c.key, c.files.map((f) => f.name));
+	const missing = (stems: string[]): DashboardGapItem[] => m.chapters.filter((c) => !hasDocNamed(chapterNames.get(c.key) ?? [], stems)).map(named);
+	push("chapter-scene", "缺《场景.md》", missing(["场景"]));
+	push("chapter-rel", "缺《人物关系.md》", missing(["人物关系", "角色关系"]));
+	push("chapter-timeline", "缺《时间线.md》", missing(["时间线"]));
+
+	if (m.useVolumes) {
+		const volDocs = new Map(detail.volumes.map((v) => [v.id, (v.docs ?? []).map((f) => f.name)]));
+		const missVol = (stems: string[]): DashboardGapItem[] => m.volumes.filter((v) => !hasDocNamed(volDocs.get(v.id) ?? [], stems)).map((v) => ({ key: null, label: `卷 · ${v.name}` })); // 卷级缺项＝没有「打开某一章」的落点＝key:null
+		push("volume-scene", "卷级缺《场景.md》", missVol(["场景"]));
+		push("volume-rel", "卷级缺《人物关系.md》", missVol(["人物关系", "角色关系"]));
+		if (m.unassignedChapters > 0) push("unassigned", "章节未归卷", m.chapters.filter((c) => !c.volumeId).map(named));
+	}
+	if (!detail.prologueFiles.length) gaps.push({ key: "prologue", label: "还没有「引言」", items: [] });
+	return gaps;
+}
+
+/** 三块缩略图的「健康度」副标题素材＝面板快照里顺手能算出来的缺项（都 0＝面板那侧不追加文案） */
+export interface DashboardAtlasHealth {
+	/** 《人物.md》里登记过、却从没出现在任何一条关系里的人物数 */
+	relIsolated: number;
+	/** 既没有 `- 父场景：` 也没有 `- 关联：` 的场景数（＝地图上的孤点） */
+	sceneUnlinked: number;
+	/** 时间点只写到年（没有月/日）的事件数 */
+	tlCoarseTime: number;
+}
+
+export function buildDashboardAtlasHealth(chars: { name: string }[], relRows: { a: string; b: string }[], scenes: { parent?: string; related?: string[] }[], tlRows: { month?: number; day?: number }[]): DashboardAtlasHealth {
+	const linked = new Set<string>();
+	for (const r of relRows) {
+		linked.add(String(r.a || "").trim());
+		linked.add(String(r.b || "").trim());
+	}
+	return {
+		relIsolated: chars.filter((c) => !linked.has(String(c.name || "").trim())).length,
+		sceneUnlinked: scenes.filter((s) => !String(s.parent ?? "").trim() && !(s.related ?? []).length).length,
+		tlCoarseTime: tlRows.filter((r) => r.month == null && r.day == null).length,
+	};
+}
+
+/** v0.4.21+「人物关系」缩略图列表的一行＝人物＋其关系对象数 */
+export interface DashboardCharRow {
+	name: string;
+	/** 关系对象数（口径＝面板图的度数＝同一对角色在书/卷/章多层登记只算一个；0＝只出现在「单角色」条目里＝图里的虚线孤点） */
+	degree: number;
+}
+
+/**
+ * 「人物关系」列表口径（v0.4.21+ 应要求把缩略图的小关系网换成列表）＝出现在关系里的人物（`buildRelationGraph` 的节点），
+ * 按关系对象数从多到少、同数按名字排＝枢纽在前。
+ * ⚠️ 只在《人物.md》登记、从没进过任何一条关系的人物**不进这张表**＝他们在关系面板里既没有节点也没有卡片＝点了跳不到。
+ */
+export function buildDashboardCharRows(nodes: Array<{ name: string; degree: number }>): DashboardCharRow[] {
+	const rows: DashboardCharRow[] = [];
+	for (const n of nodes) {
+		const name = String(n.name || "").trim();
+		if (!name) continue;
+		rows.push({ name, degree: Math.max(0, n.degree) });
+	}
+	rows.sort((x, y) => y.degree - x.degree || x.name.localeCompare(y.name, "zh"));
+	return rows;
+}
+
+/** 仪表盘「场景」列表的一行＝场景＋它在父子层级里的位置（列表按层级缩进＝把小地图的「谁在谁里面」搬进列表） */
+export interface DashboardSceneRow {
+	id: string; // ＝面板里的稳定身份（来源路径#scene_id）＝跳转定位的键
+	name: string; // 显示名（口径同 `sceneDisplayName`＝有「标题」用标题，否则用 scene_id）
+	scope: "book" | "volume" | "chapter";
+	/** 0＝顶层场景；≥1＝子场景＝列表里缩进这么多级（面板里它落在父场景的包含框内） */
+	depth: number;
+	/** 直接子场景数（面板里这张卡片是「区域头」＝虚线框） */
+	kids: number;
+	/** 有 `- 父场景：` 或 `- 关联：`＝地图上的连线点；false＝孤点（与 `DashboardAtlasHealth.sceneUnlinked` 同一口径） */
+	linked: boolean;
+}
+
+/**
+ * 「场景」列表口径（v0.4.21+ 应要求把小地图换成列表）＝**按父子层级展开的文档序**：
+ * 顶层场景按《场景.md》出现序排，子场景紧跟在父场景后面并缩进一级＝地图上「谁在谁里面」在列表里等价保留。
+ * 父场景解析口径与场景面板一致＝**同一文档优先** → 全局文档序首个（同名场景跨层不误连、不误认父）；
+ * 父场景找不到／成环＝按顶层处理（成环漏掉的按文档序补在末尾＝绝不丢场景、绝不无限递归）。
+ */
+export function buildDashboardSceneRows(
+	rows: Array<{ id: string; sourcePath: string; scene_id: string; title?: string; scope: "book" | "volume" | "chapter"; parent?: string; related?: string[] }>
+): DashboardSceneRow[] {
+	const byPathId = new Map<string, number>();
+	const byFirstId = new Map<string, number>();
+	for (let i = 0; i < rows.length; i++) {
+		const r = rows[i];
+		byPathId.set(`${r.sourcePath}##${r.scene_id}`, i);
+		if (!byFirstId.has(r.scene_id)) byFirstId.set(r.scene_id, i);
+	}
+	const kidsOf = new Map<number, number[]>();
+	const parentOf = new Map<number, number>();
+	for (let i = 0; i < rows.length; i++) {
+		const p = rows[i].parent?.trim();
+		if (!p) continue;
+		const pi = byPathId.get(`${rows[i].sourcePath}##${p}`) ?? byFirstId.get(p);
+		if (pi === undefined || pi === i) continue; // 父找不到／自己指自己＝当顶层
+		parentOf.set(i, pi);
+		const kids = kidsOf.get(pi) ?? [];
+		kids.push(i);
+		kidsOf.set(pi, kids);
+	}
+	const out: DashboardSceneRow[] = [];
+	const seen = new Set<number>();
+	const emit = (i: number, depth: number): void => {
+		if (seen.has(i)) return; // 成环＝走过的不再展开（环里剩下的由下一轮按顶层补上）
+		seen.add(i);
+		const r = rows[i];
+		out.push({
+			id: r.id,
+			name: (r.title ?? "").trim() || r.scene_id,
+			scope: r.scope,
+			depth,
+			kids: kidsOf.get(i)?.length ?? 0,
+			linked: !!r.parent?.trim() || (r.related?.length ?? 0) > 0,
+		});
+		for (const c of kidsOf.get(i) ?? []) emit(c, depth + 1);
+	};
+	for (let i = 0; i < rows.length; i++) if (!parentOf.has(i)) emit(i, 0); // 先按文档序发顶层
+	for (let i = 0; i < rows.length; i++) emit(i, 0); // 再兜住成环留下的缺口
+	return out;
+}
+
+/** 「伏笔台账」一行＝一条伏笔＋它在阅读序里的落点（v0.4.21+，只读；章 key 已知＝视图可打开该章正文） */
+export interface DashboardForeshadowRow {
+	/** 埋设章复合键（`N` / `卷id:N`）＝打开该章正文的键 */
+	chapterKey: string;
+	/** 该章仍在本书里＝可点；false＝章已删除（只留兜底标签） */
+	knownChapter: boolean;
+	/** 章节列：已知章＝`第N章`；已删除章＝`[卷名 · ]第N章`（兜底展示，不丢条目） */
+	chapterLabel: string;
+	/** 已知章的卷名（无卷模式＝空串；已删除章＝空串，卷名已并在 `chapterLabel` 里） */
+	volumeName: string;
+	/** 已知章的标题（tip 用；空＝未命名） */
+	chapterTitle: string;
+	/** 章内第几条（1 起＝《伏笔.md》里「伏笔K」的 K） */
+	ordinal: number;
+	/** 《伏笔.md》解析出的原始序号（0 起）＝写回「回收状态」时按它定位条目 */
+	index: number;
+	reason: string;
+	character: string;
+	/** 已回收＝《伏笔.md》里的「状态：已完成」 */
+	done: boolean;
+}
+
+/**
+ * 「伏笔台账」口径（v0.4.21+）＝《伏笔.md》全部条目按**阅读序**排：
+ * 先按章在书里的位置（= 同一份已排好的 `chapters`），再按章内序号；已删除章的条目排最后（按复合键兜底展示＝不丢条目）。
+ * 纯函数、零额外读盘；完整卷名/章名由视图拼 tip，列表里只留 `第N章`。
+ */
+export function buildDashboardForeshadowRows(
+	items: Array<{ chapter: string; index?: number; character?: string; reason?: string; done: boolean }>,
+	chapters: DashboardChapterRow[],
+	volNames: Record<string, string> = {},
+): DashboardForeshadowRow[] {
+	const known = new Map<string, DashboardChapterRow & { order: number }>();
+	chapters.forEach((c, i) => known.set(c.key, { ...c, order: i }));
+	const fallbackLabel = (key: string): string => {
+		const i = key.indexOf(":");
+		if (i < 0) return `第${key}章`;
+		const vol = volNames[key.slice(0, i)] ?? key.slice(0, i);
+		return `${vol} · 第${key.slice(i + 1)}章`;
+	};
+	const sorted = items.map((it) => {
+		const hit = known.get(it.chapter);
+		return {
+			order: hit ? hit.order : Number.MAX_SAFE_INTEGER,
+			index: it.index ?? 0,
+			row: {
+				chapterKey: it.chapter,
+				knownChapter: hit != null,
+				chapterLabel: hit ? `第${String(hit.num)}章` : fallbackLabel(it.chapter),
+				volumeName: hit?.volumeName ?? "",
+				chapterTitle: hit?.title ?? "",
+				ordinal: (it.index ?? 0) + 1,
+				index: it.index ?? 0,
+				reason: (it.reason ?? "").trim(),
+				character: (it.character ?? "").trim(),
+				done: it.done,
+			} satisfies DashboardForeshadowRow,
+		};
+	});
+	sorted.sort((a, b) => a.order - b.order || a.index - b.index);
+	return sorted.map((x) => x.row);
 }

@@ -7,6 +7,7 @@ import { parseBookSkill, type BookSkillSpec } from "./book_skill"; // v0.4.1+ �
 import { LlmChatView } from "./llm_chat_view";
 import { GenProgressView, formatElapsedMs, type WritingStreamSink } from "./gen_progress_view";
 import { StatusView, type StatusAction, type StatusChapterEntry, type StatusDetail, type StatusFileEntry, type StatusFolderEntry, type StatusSkillsGroup, type StatusSnapshot, type StatusStoryEntry, type StatusTyping } from "./status_view";
+import { DEFAULT_DAILY_WORDS } from "./dashboard"; // v0.4.21+ 取消日更额度时的兜底口径（柱图及格线默认值，跟仪表盘同一常量）
 import { DashboardView } from "./dashboard_view"; // v0.4.19+ 仪表盘文档区视图（数据与写字台同源：getStatusSnapshot/getStatusTyping）
 import { RelationshipView, REL_SCOPE_WORDS, type RelCharInfo, type RelEdgeEditInfo, type RelGroup, type RelRow, type RelSnapshot, type RelStoryEntry } from "./relationship_view";
 import { TimelineView, tlRowName, type TlDocRef, type TlLane, type TlRow, type TlSnapshot, type TlStoryEntry } from "./timeline_view"; // v0.3.3+ 合并大事件：面板承担事件增删改，构造第三参＝编辑弹窗人物候选；v0.4.7+ TlLane＝多时间线泳道汇总；v0.4.8+ tlRowName＝条目事件名口径（场景挂事件候选/索引共用）
@@ -400,6 +401,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("article-to-screenplay", "文章转剧本（按当前打开 Markdown 自动生成“原文件名+剧本.md”）", () => this.cmdArticleToScreenplay(), { ai: true });
 		this.awCmd("chapter-to-screenplay", "章节转剧本（按章节正文自动生成“原章节名+剧本.md”；留空＝当前章，裸章号跨卷逐个确认）", () => this.cmdChapterToScreenplay(), { ai: true }); // v0.4.14+：写字台章节右键入口移除后补的「命令行」入口
 		this.awCmd("set-word-range", "设置本章字数区间（写入当前书《故事状态.md》word_range，正文生成提示词的字数要求）", () => this.cmdSetWordRange());
+		this.awCmd("set-daily-words", "设置日更额度（写入当前书《故事状态.md》daily_words，仪表盘「今日额度」行＋柱状图日更及格线的基准；输入 0 取消）", () => this.cmdSetDailyWords());
 		this.awCmd("generate-usage-doc", "生成使用说明（在 work_dir 根建「使用说明.md」；已是当前插件版本则跳过，版本不符/升级则重建）", () => this.cmdGenerateUsageDoc());
 		this.awCmd("llm-test", "LLM 连接测试（/llm test：GET /models 验证编写文章阶段配置）", () => this.cmdLlmTest(), { ai: true });
 
@@ -430,7 +432,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw) => this.collectChatAutoRefBlocks(raw), (name, args) => this.chatExecTool(name, args)));
 		this.registerView(GenProgressView.VIEW_TYPE, (leaf) => new GenProgressView(leaf)); // v0.1.4+：摘要延迟生成的工作过程面板（notifyGenProgress 驱动）
 		this.registerView(StatusView.VIEW_TYPE, (leaf) => new StatusView(leaf, () => this.getStatusSnapshot(), (name) => this.statusSwitchStory(name), (story, key) => this.statusActivateChapter(story, key), (a) => this.handleStatusAction(a), () => this.getStatusTyping(), () => this.endTypeSession())); // 第 6＝写字台「码字状态」Tab 数据源；第 7＝写字台打开/重开＝结束上次「本次写作」（下次敲字重新锚定）
-		this.registerView(DashboardView.VIEW_TYPE, (leaf) => new DashboardView(leaf, { getSnapshot: () => this.getStatusSnapshot(), getTyping: () => this.getStatusTyping(), getRelationship: () => this.getRelationshipSnapshot(), getScenes: () => this.getSceneSnapshot(), getTimeline: () => this.getTimelineSnapshot(), openPanel: (kind) => { if (kind === "relationship") void this.openRelationshipPanel(); else if (kind === "scene") void this.openScenePanel(); else void this.openTimelinePanel(); }, openCurrentChapter: () => void this.openCurrentChapterForWriting() })); // v0.4.19+ 仪表盘：文档区自绘视图，数据与写字台同源（只读）；后三项＝底部「关系 · 场景 · 事件」缩略图（与三面板同源快照）；openPanel＝双击缩略图卡片打开对应常驻面板；openCurrentChapter＝双击「当前章进度」环打开当前章正文准备写作
+		this.registerView(DashboardView.VIEW_TYPE, (leaf) => new DashboardView(leaf, { getSnapshot: () => this.getStatusSnapshot(), getTyping: () => this.getStatusTyping(), getRelationship: () => this.getRelationshipSnapshot(), getScenes: () => this.getSceneSnapshot(), getTimeline: () => this.getTimelineSnapshot(), getForeshadows: (story) => this.manager.loadForeshadows(story), setForeshadowDone: (story, chapterKey, index, done) => this.manager.setForeshadowDone(story, chapterKey, index, done), openForeshadow: () => void this.cmdOpenDoc("伏笔.md", FORESHADOW_TEMPLATE), openPanel: (kind) => { if (kind === "relationship") void this.openRelationshipPanel(); else if (kind === "scene") void this.openScenePanel(); else void this.openTimelinePanel(); }, openTimelineEvent: (name) => void this.openTimelineEventFlow(name), openRelationshipChar: (name) => void this.openRelationshipCharFlow(name), openScene: (sceneId, name) => void this.openSceneFlow(sceneId, name), openChapter: (key) => void this.openChapterFromDashboard(key), openCurrentChapter: () => void this.openCurrentChapterForWriting(), setDailyTarget: () => void this.cmdSetDailyWords() })); // v0.4.19+ 仪表盘：文档区自绘视图，数据与写字台同源（只读）；后三项＝底部「事件 · 关系 · 场景」缩略图（与三面板同源快照）；openPanel＝双击缩略图卡片打开对应常驻面板；openTimelineEvent＝v0.4.21+ 单击事件缩略图里的某一条＝打开时间线面板并定位该条（复用场景面板跳事件的 openTimelineEventFlow）；openChapter＝v0.4.21+ 单击「体检」里点名的章（最短/最长/最薄/缺项）＝按章 key 打开该章正文；openCurrentChapter＝v0.4.21+ 单击「本章进度」横条打开当前章正文准备写作（旧的「写作进度」环块已删）；setDailyTarget＝v0.4.21+ 单击「今日额度」这一行＝弹设置日更额度输入（未设置＝空输入；已设置＝预填当前值，改数字或输 0 取消）；openRelationshipChar＝v0.4.21+ 单击「人物关系」列表里的某个人物＝打开人物关系面板并定位该人物（走 `RelationshipView.revealCharacter`，与事件行跳时间线同一套口径）；openScene＝v0.4.21+ 单击「场景」列表里的某个场景＝打开场景面板并定位那张卡片（走 `SceneView.revealScene`＝把卡片挪到视口中央＋闪烁、倍率不动；身份＝面板快照的 `row.id`＝同名场景跨层不误定位）
 		this.registerView(RelationshipView.VIEW_TYPE, (leaf) => new RelationshipView(leaf, () => this.getRelationshipSnapshot(), () => this.openAddCharacterDialog(), (seed) => this.openAddRelationshipDialog(seed), (info) => this.openEditRelationshipDialog(info), (info) => this.deleteRelationshipFlow(info), (name) => this.renameCharacterFlow(name), (name) => this.openEditCharacterDialog(name), (name) => this.deleteCharacterFlow(name), (name) => this.openMergeCharacterFlow(name))); // v0.1.9+：人物关系面板（v0.2.0+ 头部「添加人物」；v0.4.11+ 头部「＋ 关系」＝添加人物关系弹窗、人物菜单「合并 N 处登记」＝合并人物弹窗，均由 main.ts 注入写动作）
 		this.registerView(TimelineView.VIEW_TYPE, (leaf) => new TimelineView(leaf, () => this.getTimelineSnapshot(), () => this.getTimelineCharOptions())); // v0.2.x+：时间线面板；v0.3.3+ 合并大事件：可编辑（节点增删改写回《时间线.md》），人物候选走 getTimelineCharOptions
 		this.registerView(SceneView.VIEW_TYPE, (leaf) => new SceneView(leaf, () => this.getSceneSnapshot(), (moved) => this.moveSceneFlow(moved), (at) => this.addSceneFlow(undefined, at), (row) => this.editSceneFlow(row), (row) => this.deleteSceneFlow(row), (row, at) => this.addSceneFlow(row, at), (name) => this.openTimelineEventFlow(name))); // v0.4.7+：场景面板（卡片画布；写回＝整组位置拖动/新增/编辑/删除/添加子场景五流程；v0.4.9+ 新增可带画布落点＝空白处右键「在此添加场景」；v0.4.8+ 卡片「🕐」区事件点击＝跳时间线面板定位）
@@ -2931,6 +2933,49 @@ async cmdRenameChapterFile(): Promise<void> {
 		}
 	}
 
+	/** v0.4.21+：设置当前书「日更额度」（写《故事状态.md》daily_words）＝仪表盘「今日额度」行＋码字热力图分档基准；输入 0/空＝取消设置（删键） */
+	async cmdSetDailyWords(): Promise<void> {
+		if (!(await this.ensureWorkDir())) return;
+		const story = await this.requireStory();
+		if (!story) return;
+		const state = await this.manager.loadState(story);
+		if (!state) { new Notice("读取故事状态文档失败", 6000); return; }
+		const cur = state.daily_words;
+		const raw = await this.prompt(
+			"日更额度（daily_words）",
+			"每日码字目标，如 4000（0＝取消）",
+			[
+				`《${story}》的日更额度（写入《故事状态.md》frontmatter 的 daily_words）。`,
+				`仪表盘用它画「今日额度」进度条，并决定柱状图上的**日更及格线**（横线＋字数柱的深浅都按它走；没设额度时柱图按默认 4000 画线）。`,
+				`输入正整数（字/天）按回车确认，输入 0 取消设置，Esc 放弃：${cur ? `（当前 ${cur.toLocaleString()}）` : ""}`,
+			].join("\n"),
+			cur ? String(cur) : "",
+		);
+		if (raw == null) { new Notice("已取消设置日更额度", 4000); return; }
+		const s = raw.trim();
+		if (s === "" || s === "0") {
+			if (cur == null) { new Notice("《故事状态.md》本就没有日更额度，无需取消", 5000); return; }
+			try {
+				delete state.daily_words;
+				await this.manager.saveState(story, state);
+				new Notice(`《${story}》日更额度已取消（柱状图及格线退回默认 ${DEFAULT_DAILY_WORDS.toLocaleString()} 字）`, 6000);
+			} catch (e) {
+				this.notifyError("取消日更额度失败", e);
+			}
+			return;
+		}
+		if (!/^\d+$/.test(s)) { new Notice(`日更额度无效：请输入正整数或 0（收到「${raw}」）`, 6000); return; }
+		const n = Number(s);
+		if (!Number.isSafeInteger(n) || n <= 0) { new Notice(`日更额度无效：请输入正整数或 0（收到 ${raw}）`, 6000); return; }
+		try {
+			state.daily_words = n;
+			await this.manager.saveState(story, state);
+			new Notice(`《${story}》日更额度已设为 ${n.toLocaleString()} 字/天（仪表盘「今日额度」行即时生效）`, 6000);
+		} catch (e) {
+			this.notifyError("设置日更额度失败", e);
+		}
+	}
+
 	async cmdSetStyle(): Promise<void> {
 		if (!(await this.ensureWorkDir())) return;
 		const story = await this.requireStory();
@@ -4337,7 +4382,7 @@ async cmdRenameChapterFile(): Promise<void> {
 	/** v0.4.19+ 仪表盘「正在新开」去重标志（写字台激活/切书等连续触发时避免开出两个标签） */
 	private dashboardOpening = false;
 
-	/** v0.4.19+ 仪表盘「当前章进度」双击＝打开当前章正文准备写作（指针已是当前章、不写盘；正文缺失给引导提示） */
+	/** v0.4.19+ 仪表盘「本章进度」横条单击＝打开当前章正文准备写作（指针已是当前章、不写盘；正文缺失给引导提示） */
 	private async openCurrentChapterForWriting(): Promise<void> {
 		const story = (this.settings.lastStory || "").trim();
 		if (!story) {
@@ -4350,12 +4395,29 @@ async cmdRenameChapterFile(): Promise<void> {
 			new Notice("当前没有激活章节：先在写字台点章节行尾的选章圆点选一章。", 7000);
 			return;
 		}
-		const file = await this.manager.chapterBodyFile(story, key);
-		if (!(file instanceof TFile)) {
-			new Notice("当前章还没有正文文件：可在写字台新建章节，或用「编写本章」生成正文。", 7000);
+		const file = await this.chapterBodyOrNotice(story, key, "当前章还没有正文文件：可在写字台新建章节，或用「编写本章」生成正文。");
+		if (!file) return;
+		await this.manager.openMarkdown(file.path);
+	}
+
+	/** v0.4.21+ 仪表盘「体检」里点某章（最短/最长/最薄/缺项点名）＝打开该章正文，口径同「本章进度」横条单击 */
+	private async openChapterFromDashboard(key: string): Promise<void> {
+		const story = (this.settings.lastStory || "").trim();
+		if (!story) {
+			new Notice("尚未激活小说：无法打开该章。", 4000);
 			return;
 		}
+		const file = await this.chapterBodyOrNotice(story, key, "该章还没有正文文件：可在写字台新建章节，或用「编写本章」生成正文。");
+		if (!file) return;
 		await this.manager.openMarkdown(file.path);
+	}
+
+	/** 共用＝按章 key 取正文文件（取不到＝弹给定提示并返回 null），当前章与「体检」点名两条路都走这里 */
+	private async chapterBodyOrNotice(story: string, key: string, missingNotice: string): Promise<TFile | null> {
+		const file = await this.manager.chapterBodyFile(story, key);
+		if (file instanceof TFile) return file;
+		new Notice(missingNotice, 7000);
+		return null;
 	}
 
 	/** v0.4.19+ 打开仪表盘（文档区自绘视图）：已打开就激活并刷新，不另开重复标签；数据与写字台同源、只读。activate=false＝只显示不抢焦点（写字台顺带展示时用） */
@@ -5717,6 +5779,24 @@ async cmdRenameChapterFile(): Promise<void> {
 		await leaf.view.revealEvent(name);
 	}
 
+	/** v0.4.21+ 仪表盘「人物关系」列表点击人物＝跳人物关系面板：同上一条的走法＝先按常驻口径把面板带到前台，
+	 *  再让面板按人物名定位（图表模式＝居中＋选中＋闪烁，卡片模式＝滚到第一张相关卡片＋闪烁；面板里没有这个人时由它自己弹提示） */
+	private async openRelationshipCharFlow(name: string): Promise<void> {
+		await this.openRelationshipPanel();
+		const leaf = this.app.workspace.getLeavesOfType(RelationshipView.VIEW_TYPE)[0];
+		if (!(leaf?.view instanceof RelationshipView)) return; // 面板创建失败（openResidentPanel 已弹错）＝静默
+		await leaf.view.revealCharacter(name);
+	}
+
+	/** v0.4.21+ 仪表盘「场景」列表点击场景＝跳场景面板：同上一条的走法。
+	 *  身份用面板快照的 `row.id`（来源路径#scene_id）＝同名场景分处书/卷/章不同层也不会定位错；`name` 只进面板找不回来时的提示 */
+	private async openSceneFlow(sceneId: string, name: string): Promise<void> {
+		await this.openScenePanel();
+		const leaf = this.app.workspace.getLeavesOfType(SceneView.VIEW_TYPE)[0];
+		if (!(leaf?.view instanceof SceneView)) return; // 面板创建失败（openResidentPanel 已弹错）＝静默
+		await leaf.view.revealScene(sceneId, name);
+	}
+
 	/**
 	 * 场景改名（v0.4.8+）：共用通道内链式 `renameSceneBlock`（换 `## id` 块锚＋同文档 `- 父场景：`/`- 关联：`/等值 `- 标题：` 引用同步）→ `updateSceneBlock`（按新 id 写本次字段）；
 	 * 成功后按快照扫**其余**场景文档，含引用者逐份 `renameSceneRefs` 同步（口径＝同文档优先→全局首个：文档自身有同名块＝其引用指向本地块、不动；
@@ -5826,6 +5906,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			currentChapter: state?.current_chapter ?? null,
 			currentVolume: curVolId,
 			chapterTargetWords: Math.round((wr[0] + wr[1]) / 2),
+			dailyTargetWords: state?.daily_words ?? 0, // v0.4.21+ 仪表盘「今日额度」行／热力图基准
 			totalWords: chWords ? Object.values(chWords).reduce((s, w) => s + w, 0) : (state?.total_words ?? 0),
 			totalChars: chChars ? Object.values(chChars).reduce((s, w) => s + w, 0) : undefined, // 含标点总字符数：仅实时统计可用时给出（state 无此字段，故缺失则不显示）
 			updatedAt: state?.updated_at || "",

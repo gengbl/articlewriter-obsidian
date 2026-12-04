@@ -1,14 +1,12 @@
-import { ItemView, setIcon, setTooltip, WorkspaceLeaf } from "obsidian";
-import { buildDashboardChart, buildDashboardModel, dashboardChartAxisLabel, type DashboardChartUnit, type DashboardModel } from "./dashboard";
-import { edgeCurvePath, forceLayout, type GraphLayoutNode } from "./graph_layout";
-import { sceneTerrainColor, timelinePointEpochMs, timelineTimeText } from "./md_docs";
+import { ItemView, Notice, setIcon, setTooltip, WorkspaceLeaf } from "obsidian";
+import { buildDashboardAtlasHealth, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, resolveDailyPassWords, type DashboardAtlasHealth, type DashboardChapterHealth, type DashboardChapterRef, type DashboardChartUnit, type DashboardForeshadowRow, type DashboardGap, type DashboardModel, type DashboardRhythm } from "./dashboard";
+import { sceneTerrainColor, timelinePointEpochMs, timelineTimeText, type ForeshadowItem } from "./md_docs";
 import { buildRelationGraph } from "./relationship_view"; // v0.4.19+ 底部缩略图复用关系面板的聚合口径（同一份节点/边合并规则）
 import type { RelRow, RelSnapshot } from "./relationship_view";
-import { sceneDisplayName } from "./scene_view";
-import type { SceneRow, SceneSnapshot } from "./scene_view";
+import type { SceneRow, SceneScope, SceneSnapshot } from "./scene_view";
 import { formatLocalDateTime, storyDisplayName } from "./story_types";
 import { tlLaneStyle, tlRowName } from "./timeline_view";
-import type { TlSnapshot } from "./timeline_view";
+import type { TlRow, TlSnapshot } from "./timeline_view";
 import { durText } from "./typing_stats";
 import type { StatusSnapshot, StatusTyping } from "./status_view";
 
@@ -18,25 +16,54 @@ export type DashboardPanelKind = "relationship" | "scene" | "timeline";
 /** 三个面板的显示名（双击提示文案用） */
 const PANEL_LABEL: Record<DashboardPanelKind, string> = { relationship: "人物关系", scene: "场景", timeline: "时间线" };
 
+/** v0.4.21+ 三块缩略图卡片标题前的小图标（lucide 系统图标，与常驻面板对应） */
+const PANEL_ICON: Record<DashboardPanelKind, string> = { relationship: "users", scene: "map", timeline: "calendar-clock" };
+
+/** 「全书体量」条：段宽占比低于此值＝不写段名（只留色块＋tip），避免省略号挤成残字符 */
+const STRUCT_LABEL_MIN_SHARE = 0.04;
+
+/** 底部缩略图列表（事件／人物关系／场景）最多渲染多少行＝超出只画前 N 行并给一行「仅列前 N …」提示（容器自身也限高滚动） */
+const ATLAS_LIST_LIMIT = 30;
+
+/** 「场景」列表左列的层级徽章（列表合并书/卷/章三层《场景.md》＝这一列告诉你这个场景登记在哪一层；完整出处在悬停提示里） */
+const SCENE_SCOPE_LABEL: Record<SceneScope, string> = { book: "书", volume: "卷", chapter: "章" };
+
 /** 仪表盘数据来源（main.ts 注入；与写字台同源，避免两套统计口径） */
 export interface DashboardSource {
 	getSnapshot: () => Promise<StatusSnapshot>;
 	getTyping: () => Promise<StatusTyping | null>;
-	/** v0.4.19+ 底部「关系 · 场景 · 事件」三块缩略图的数据源（未注入/读失败＝该块显示占位，不影响其余区块） */
+	/** v0.4.19+ 底部「事件 · 关系 · 场景」三块缩略图的数据源（未注入/读失败＝该块显示占位，不影响其余区块） */
 	getRelationship?: () => Promise<RelSnapshot>;
 	getScenes?: () => Promise<SceneSnapshot>;
 	getTimeline?: () => Promise<TlSnapshot>;
+	/** v0.4.21+ 「伏笔台账」数据源：按当前书读《伏笔.md》（纯数据，未注入/读失败＝该块给占位，不影响其余区块） */
+	getForeshadows?: (story: string) => Promise<ForeshadowItem[]>;
+	/** v0.4.21+ 「伏笔台账」行尾「回收/撤销」按钮＝写回《伏笔.md》对应条目的状态（true=写成功；条目已不在文件里=null 由视图提示） */
+	setForeshadowDone?: (story: string, chapterKey: string, index: number, done: boolean) => Promise<boolean>;
+	/** v0.4.21+ 「伏笔台账」右上「打开 伏笔.md」（写动作留在 main） */
+	openForeshadow?: () => void;
 	/** v0.4.19+ 双击底部缩略图卡片＝打开对应常驻面板（业务实现留在 main.ts，视图只回调） */
 	openPanel?: (kind: DashboardPanelKind) => void;
-	/** v0.4.19+ 双击「当前章进度」环＝打开当前章正文准备写作（定位与打开文件的实现留在 main） */
+	/** v0.4.21+ 单击事件缩略图里的某一条＝打开时间线面板并定位到该条（按事件名走 `TimelineView.revealEvent`，与场景面板「🕐」区跳转同一入口） */
+	openTimelineEvent?: (name: string) => void;
+	/** v0.4.21+ 单击「人物关系」列表里的某个人物＝打开人物关系面板并定位到该人物（按名字走 `RelationshipView.revealCharacter`＝图表模式居中＋选中，卡片模式滚到第一张相关卡片） */
+	openRelationshipChar?: (name: string) => void;
+	/** v0.4.21+ 单击「场景」列表里的某个场景＝打开场景面板并定位到那张卡片（走 `SceneView.revealScene`＝把卡片挪到视口中央＋闪烁，倍率不动）。
+	 *  身份用面板快照的 `row.id`（来源路径#scene_id）＝同名场景分处不同层也不会点错；`name` 只用于找不回来时给用户看的提示 */
+	openScene?: (sceneId: string, name: string) => void;
+	/** v0.4.21+ 「体检」里的章名（最短/最长/最薄/缺项点名）＝单击打开该章正文（按章 key 定位，与「本章进度」横条同一口径） */
+	openChapter?: (chapterKey: string) => void;
+	/** v0.4.19+ 单击「本章进度」横条＝打开当前章正文准备写作（v0.4.21+ 前＝双击「当前章进度」环；定位与打开文件的实现留在 main） */
 	openCurrentChapter?: () => void;
+	/** v0.4.21+ 单击「今日额度」行的未设置引导＝弹「设置日更额度」输入（命令同一入口，弹窗实现留在 main） */
+	setDailyTarget?: () => void;
 }
 
 const DASHBOARD_VIEW_TYPE = "articlewriter-dashboard";
 
 /**
  * 仪表盘（v0.4.19+，文档区自绘视图，不再是弹窗）：
- * 一屏显示当前书状态、环状写作进度、码字柱状图与各卷聚合；不显示章节列表、不提供切换书籍、不含码字日历。
+ * 一屏显示当前书状态（数字卡＋写作节奏＋全书体量条＋本章进度横条）、体检、码字柱状图与各卷聚合；不显示章节列表、不提供切换书籍、不含码字日历。
  * 入口＝写字台「小说状态」页双击书名行、书籍列表右键「打开仪表盘…」、命令 `dashboard`；在当前文档区新标签打开。
  * 切书/激活章节由 main.ts 遍历已打开视图调 `refresh()`，所以写字台切书后仪表盘立即换书。
  */
@@ -49,6 +76,10 @@ export class DashboardView extends ItemView {
 	private subEl!: HTMLElement;
 	private bodyEl!: HTMLElement;
 	private typingEl: HTMLElement | null = null;
+	/** v0.4.21+「今日待办」横条（视图最上面）＝重算上下文（码字 10 秒刷新时拿新 typing 重画）＋「今日额度」行用的日更额度 */
+	private todoEl: HTMLElement | null = null;
+	private todoCtx: { m: DashboardModel; h: DashboardChapterHealth; gaps: DashboardGap[] } | null = null;
+	private dailyTarget = 0;
 	/** 码字柱状图：粒度（日/周/月）在视图会话内保持；滚动位置自动刷新时保留，切书/换粒度回到最近 20 天 */
 	private chartUnit: DashboardChartUnit = "day";
 	private chartCreatedAt = "";
@@ -62,6 +93,19 @@ export class DashboardView extends ItemView {
 	private rel: RelSnapshot | null = null;
 	private scenes: SceneSnapshot | null = null;
 	private tl: TlSnapshot | null = null;
+	/** v0.4.21+ 「伏笔台账」条目（全量刷新时读；null＝未注入或读失败） */
+	private fs: ForeshadowItem[] | null = null;
+	/** v0.4.21+ 伏笔台账「只看待回收」筛选（视图会话内保持，不落盘） */
+	private fsPendingOnly = false;
+	/** v0.4.21+ 当前激活书名（回收按钮写回《伏笔.md》时按它定位书） */
+	private activeName = "";
+	/** v0.4.21+ 伏笔台账区块正文＋最近一次模型（点「回收」后就地重绘本块，不整页刷新） */
+	private fsBody: HTMLElement | null = null;
+	private fsCtx: DashboardModel | null = null;
+	/** v0.4.21+ 回收按钮写盘串行链（连点＝按点击顺序写，不互相覆盖） */
+	private fsWrite: Promise<void> = Promise.resolve();
+	/** v0.4.21+ 回收点击代次（连点时只让最后一次写盘回读重绘＝中间态不闪） */
+	private fsGen = 0;
 	private timer: number | null = null;
 	private busy = false;
 	private pending = false;
@@ -103,12 +147,15 @@ export class DashboardView extends ItemView {
 
 	private renderHead(): void {
 		const head = this.docEl.createDiv({ cls: "aw-db-view-head" });
-		const title = head.createDiv({ cls: "aw-db-view-title" });
-		const icon = title.createSpan({ cls: "aw-db-view-icon" });
+		const icon = head.createDiv({ cls: "aw-db-view-icon" }); // v0.4.21+ 图标单独做成强调色方块＝头部一眼定位
 		setIcon(icon, "layout-dashboard");
-		title.createSpan({ text: "仪表盘" });
-		this.subEl = head.createSpan({ cls: "aw-db-view-sub" });
-		const refreshBtn = head.createEl("button", { text: "刷新", cls: "aw-db-refresh" });
+		const text = head.createDiv({ cls: "aw-db-view-text" });
+		text.createDiv({ text: "仪表盘", cls: "aw-db-view-title" });
+		this.subEl = text.createSpan({ cls: "aw-db-view-sub" });
+		const refreshBtn = head.createEl("button", { cls: "aw-db-refresh" });
+		const refreshIcon = refreshBtn.createSpan({ cls: "aw-db-refresh-icon" });
+		setIcon(refreshIcon, "refresh-cw");
+		refreshBtn.createSpan({ text: "刷新" });
 		setTooltip(refreshBtn, "重新读取当前书状态与字数统计");
 		refreshBtn.addEventListener("click", () => void this.refresh());
 	}
@@ -133,6 +180,10 @@ export class DashboardView extends ItemView {
 			this.rel = await this.readOptional(this.src.getRelationship);
 			this.scenes = await this.readOptional(this.src.getScenes);
 			this.tl = await this.readOptional(this.src.getTimeline);
+			const activeName = snap.stories.find((s) => s.active)?.name;
+			this.activeName = activeName ?? "";
+			const getFs = this.src.getForeshadows;
+			this.fs = activeName && getFs ? await this.readOptional(() => getFs(activeName)) : null;
 			this.renderBody();
 		} catch (e) {
 			this.snap = null;
@@ -140,6 +191,7 @@ export class DashboardView extends ItemView {
 			this.rel = null;
 			this.scenes = null;
 			this.tl = null;
+			this.fs = null;
 			this.renderError(e);
 		} finally {
 			this.busy = false;
@@ -169,7 +221,68 @@ export class DashboardView extends ItemView {
 		} catch {
 			this.typing = null;
 		}
+		// v0.4.21+「今日待办」跟着码字走（今天进度在涨）＝同一 10 秒节拍用新 typing 重画（上下文＝上次全量刷新的 m/h/gaps）
+		if (this.todoEl?.isConnected && this.todoCtx) this.fillTodo();
 		this.renderTypingBlock();
+	}
+
+	/** v0.4.21+「今日待办」＝一行短指令（至多 3 条）＝先开张、再还欠账；文案全在 `buildDashboardTodo`（有单测），这里只渲染＋挂点击 */
+	private fillTodo(): void {
+		const el = this.todoEl;
+		const ctx = this.todoCtx;
+		if (!el || !ctx) return;
+		el.empty();
+		setIcon(el.createSpan({ cls: "aw-db-todo-icon" }), "list-checks");
+		el.createSpan({ text: "今日待办", cls: "aw-db-todo-k" });
+		// 今天读数用此刻的 typing（缓存 ctx.m.today 可能已滞后 10 秒）
+		const t = this.typing;
+		const today = t ? t.daily[t.todayKey] ?? null : ctx.m.today;
+		const m = { ...ctx.m, today: today ? { chars: today.chars, activeMs: today.activeMs, pauseMs: today.pauseMs, segments: today.segments, live: today.live } : null };
+		const items = buildDashboardTodo(m, ctx.h, ctx.gaps, t ? buildDashboardRhythm(t, Date.now()) : null);
+		for (const it of items) {
+			const chip = el.createSpan({ text: it.text, cls: `aw-db-todo-item is-${it.kind}` });
+			if (it.chapterKey) this.bindChapterOpen(chip, it.chapterKey, "单击打开该章正文");
+			else if (it.gapKey) {
+				// 补登记条目＝点开对应面板去补（原来这条只有文字、点了没反应）
+				const panel = this.gapPanel(it.gapKey);
+				if (!panel) continue;
+				chip.addClass("is-link");
+				setTooltip(chip, `单击打开${PANEL_LABEL[panel]}面板`);
+				chip.addEventListener("click", () => this.src.openPanel?.(panel));
+			}
+		}
+		const more = [];
+		if (this.dailyTarget <= 0) more.push("想按日更及格线追踪＝点「码字统计」里的「今日额度」行设额度");
+		setTooltip(el, more.length ? more.join("\n") : "把体检／节奏／额度里已算好的欠账拼成短句＝先开张、再补最薄、再补登记");
+	}
+
+	/** v0.4.21+「今日额度」横条＝今日码字 vs 日更额度（《码字记录.md》口径＝含未落盘段）；整行可点＝弹设置输入（已设＝预填当前值、输入 0 取消） */
+	private renderDailyBar(parent: HTMLElement, t: StatusTyping): void {
+		const dp = buildDashboardDailyProgress(t.daily[t.todayKey]?.chars ?? 0, this.dailyTarget);
+		const wrap = parent.createDiv({ cls: "aw-db-daily" });
+		const head = wrap.createDiv({ cls: "aw-db-daily-head" });
+		head.createSpan({ text: "今日额度", cls: "aw-db-daily-k" });
+		const canSet = Boolean(this.src.setDailyTarget);
+		if (canSet) {
+			wrap.addClass("is-clickable");
+			setTooltip(wrap, dp.hasBar ? `单击重新设置日更额度（当前 ${dp.target.toLocaleString()} 字／天，输入 0 取消）` : "单击设置日更额度（写入《故事状态.md》daily_words）");
+			wrap.addEventListener("click", () => this.src.setDailyTarget?.());
+		}
+		if (!dp.hasBar) {
+			const hint = head.createSpan({ text: "未设置：点这里设一个（每天写多少算及格，如 4000）", cls: "aw-db-daily-note" });
+			if (canSet) hint.addClass("is-link");
+			return;
+		}
+		head.createSpan({ text: `${dp.chars.toLocaleString()} / ${dp.target.toLocaleString()} 字 · ${String(Math.round(dp.ratio * 100))}%`, cls: "aw-db-daily-num" });
+		if (canSet) head.createSpan({ text: "改", cls: "aw-db-daily-edit" }); // 「这一行可点」的可见把手（没注入 setDailyTarget 时不画）
+		const level = dashboardCellHeat(dp.chars, dp.target); // 与「本章进度」同一套热度色（共用 .aw-db-meter）
+		const track = wrap.createDiv({ cls: `aw-db-meter is-${level}` });
+		const fill = track.createDiv({ cls: "aw-db-meter-fill" });
+		fill.style.width = `${(dp.fill * 100).toFixed(2)}%`;
+		wrap.createDiv({
+			text: dp.reached ? `已达成日更额度${dp.excess ? ` · 超额 ${dp.excess.toLocaleString()} 字` : " ✓"}` : `还差 ${dp.remaining.toLocaleString()} 字到日更额度${t.typingNow ? "（正在写）" : ""}`,
+			cls: "aw-db-daily-note is-tail",
+		});
 	}
 
 	private renderError(e: unknown): void {
@@ -206,11 +319,19 @@ export class DashboardView extends ItemView {
 			this.chartBook = active.name;
 			this.chartScrollLeft = null; // 切书＝回到最近 20 天（格内滚动位置不留到新书）
 		}
-		this.renderCurrent(model);
-		this.renderVolumes(model); // v0.4.19+ 卷状态紧跟当前状态
-		this.renderProgress(model);
-		this.renderTypingBlock(model);
-		this.renderAtlas(); // v0.4.19+ 最下面：关系 / 场景 / 事件三块只读缩略图
+		const health = buildDashboardChapterHealth(model.chapters, model.chapterTargetWords); // 一处算、两处用（数字卡副行＋「体检」块）
+		const gaps = buildDashboardGaps(detail, model); // v0.4.21+ 一处算、两处用（「今日待办」＋「体检」文档缺项）
+		// v0.4.21+「今日待办」横条＝视图最上面（不是可折叠区块）＝一进仪表盘先看到「今天该干嘛」；10 秒码字刷新会拿新 typing 重算（今天进度在走）
+		this.todoCtx = { m: model, h: health, gaps };
+		this.todoEl = this.bodyEl.createDiv({ cls: "aw-db-todo" });
+		this.fillTodo();
+		this.dailyTarget = model.dailyTargetWords; // 10 秒定时重绘「码字统计」块时「今日额度」行要用（额度不随 typing 变＝缓存即可）
+		this.renderCurrent(model, health);
+		this.renderChecks(model, gaps, health); // v0.4.21+「体检」＝章节体量点名＋三层文档缺项（缺什么一目了然，点行直达对应面板）
+		this.renderVolumes(model); // v0.4.19+ 卷状态在当前状态之后（v0.4.21+ 中间插了「体检」块）
+		this.renderTypingBlock(model); // v0.4.21+ 「写作进度」整块（两枚环）已删＝全书进度在数字卡、本章进度在体量条下面
+		this.renderAtlas(); // v0.4.19+ 事件 / 场景 / 关系三块只读缩略图
+		this.renderForeshadows(model); // v0.4.21+ 「伏笔台账」放最后一块＝《伏笔.md》全部条目按阅读序（只读；点条目打开埋设章）
 	}
 
 	/**
@@ -237,55 +358,275 @@ export class DashboardView extends ItemView {
 		return sec.createDiv({ cls: "aw-db-sec-body" });
 	}
 
-	private kv(parent: HTMLElement, k: string, v: string, cls?: string): void {
-		const row = parent.createDiv({ cls: "aw-db-kv" });
-		row.createSpan({ text: k, cls: "aw-db-k" });
-		row.createSpan({ text: v, cls: `aw-db-v${cls ? ` ${cls}` : ""}` });
-	}
-
-	private renderCurrent(m: DashboardModel): void {
+	/** v0.4.21+「当前状态」＝图形化：徽章行＋**全书体量条（第一行）＋本章进度横条**＋数字卡＋当前位置（旧版是 7 行 kv 文字，`kv()` 已删） */
+	private renderCurrent(m: DashboardModel, health: DashboardChapterHealth): void {
 		const body = this.section("当前状态", "book-open");
-		this.kv(body, "书名", storyDisplayName(m.title, m.storyName));
-		this.kv(body, "题材 / 编写类型", `${m.genre || "-"} / ${m.writingStyle || "-"}`);
-		this.kv(body, "当前卷", m.useVolumes ? m.currentVolumeName || "无" : "无卷模式");
-		this.kv(body, "当前章", m.currentChapter ? `第${String(m.currentChapter.num)}章 ${m.currentChapter.title || "未命名"}` : "无当前章");
-		this.kv(body, "章节数", `${String(m.chapterCount)} 章`);
-		this.kv(body, "总字数", `${m.totalWords.toLocaleString()} 字${m.totalChars != null ? `（含标点 ${m.totalChars.toLocaleString()} 字）` : ""}`);
-		this.kv(body, "更新时间", m.updatedAt ? formatLocalDateTime(m.updatedAt, true) : "-");
+
+		// 标题行＝书名＋题材/编写类型徽章＋右端更新时间（徽章＝可扫的元数据，不再占两行 kv）
+		const head = body.createDiv({ cls: "aw-db-cur-head" });
+		head.createSpan({ text: storyDisplayName(m.title, m.storyName), cls: "aw-db-cur-title" });
+		const chips = head.createDiv({ cls: "aw-db-chips" });
+		if (m.genre) chips.createSpan({ text: m.genre, cls: "aw-db-chip" });
+		if (m.writingStyle) chips.createSpan({ text: m.writingStyle, cls: "aw-db-chip is-alt" });
+		head.createSpan({ text: `更新于 ${m.updatedAt ? formatLocalDateTime(m.updatedAt, true) : "-"}`, cls: "aw-db-cur-updated" });
+
+		// v0.4.21+ 应要求＝全书体量条提到「当前状态」的第一行（书名行下面第一块）＋本章进度横条仍紧跟其后＝两根条不拆开
+		this.renderStructureBar(body, m);
+		this.renderChapterBar(body, m); // v0.4.21+ 体量条下面＝本章进度横条（「写作进度」环块已删）
+
+		// 数字卡＝四枚大数字（总字数 / 章节数 / 今日码字 / 全书进度），窄屏自动换行
+		const rhythm = buildDashboardRhythm(this.typing, Date.now()); // v0.4.21+ 写作节奏＋完成度预测（都只吃《码字记录.md》的按天聚合＝零额外读盘）
+		const tiles = body.createDiv({ cls: "aw-db-tiles" });
+		this.tile(tiles, "总字数", m.totalWords.toLocaleString(), m.totalChars != null ? `含标点 ${m.totalChars.toLocaleString()} 字` : "", "chars");
+		// v0.4.21+「全书进度」挪到第二格＝用户要求；数字不封顶（与「本章进度」横条同一口径＝不撒谎）；副标题挂目标字数＋「按近期日均还要多少天」（F）
+		this.tile(tiles, "全书进度", `${String(Math.round(m.bookProgress * 100))}%`, this.progressSub(m, rhythm), "progress");
+		// v0.4.21+ 副行改报「达标 / 未达标章数」＝直接回答「这些章里有几章够字数」；没设每章目标才退回卷数／未归卷口径
+		const countSub = health.metCount != null && health.unmetCount != null
+			? `达标 ${String(health.metCount)} 章 · 未达标 ${String(health.unmetCount)} 章`
+			: m.useVolumes
+				? `${String(m.volumes.length)} 卷${m.unassignedChapters ? ` · ${String(m.unassignedChapters)} 章未归卷` : ""}`
+				: "无卷模式";
+		this.tile(tiles, "章节数", `${String(m.chapterCount)} 章`, countSub, "count", health.metCount != null ? this.countTip(m, health) : undefined);
+		this.tile(tiles, "今日码字", m.today ? m.today.chars.toLocaleString() : "0", m.today ? `码字 ${durText(m.today.activeMs)}${m.today.live ? "（进行中）" : ""}` : "今天还没有记录", "today");
+		// v0.4.21+ 全局美化＝删掉独立的「当前位置」一行：章名与「字数/目标」在上面的「本章进度」行里已经写过一遍（同一屏出现两遍＝噪音），卷名并进本章进度那行
 	}
 
-	private renderProgress(m: DashboardModel): void {
-		const body = this.section("写作进度", "target");
-		const wrap = body.createDiv({ cls: "aw-db-rings" });
-		const bookSub = m.bookTargetWords > 0
-			? `${m.totalWords.toLocaleString()} / 目标约 ${m.bookTargetWords.toLocaleString()} 字（${String(m.chapterCount)} 章 × 每章 ${m.chapterTargetWords.toLocaleString()} 字）`
-			: "暂无章节目标（章节数为 0）";
-		this.ringCard(wrap, "全书进度", m.bookProgress, bookSub);
-		const chapterSub = m.currentChapter
-			? `第${String(m.currentChapter.num)}章 ${m.currentChapter.title || "未命名"} · ${m.currentChapter.words.toLocaleString()} / ${m.chapterTargetWords.toLocaleString()} 字`
-			: "无当前章";
-		// v0.4.19+ 双击「当前章进度」＝打开当前章正文准备写作（无当前章时不挂交互）
-		this.ringCard(wrap, "当前章进度", m.chapterProgress, chapterSub, m.currentChapter ? () => this.src.openCurrentChapter?.() : undefined);
+	/** 「全书进度」卡的小字＝目标字数 ＋（有近期日均时）按日均还要多少天到目标 */
+	private progressSub(m: DashboardModel, rhythm: DashboardRhythm | null): string {
+		if (m.bookTargetWords <= 0) return "暂无章节目标";
+		const target = `目标 ${m.bookTargetWords.toLocaleString()} 字`;
+		const fc = buildDashboardForecast(m.totalWords, m.bookTargetWords, rhythm?.avg14 ?? 0);
+		if (fc.days === 0) return `${target} · 已达目标`;
+		if (fc.days == null) return target; // 近 14 天没写＝不猜
+		return `${target} · 按 14 天日均约 ${formatForecastDays(fc.days)}`;
 	}
 
-	/** 环卡片；onDblClick 存在时＝可双击（光标＋悬停提示＋强调描边），当前只有「当前章进度」用 */
-	private ringCard(parent: HTMLElement, title: string, ratio: number, sub: string, onDblClick?: () => void): void {
-		const pct = Math.max(0, Math.min(1, ratio));
-		const card = parent.createDiv({ cls: "aw-db-ring-card" });
-		if (onDblClick) {
-			card.addClass("is-clickable");
-			setTooltip(card, "双击打开当前章准备写作");
-			card.addEventListener("dblclick", onDblClick);
+	/** 「章节数」卡的 tip＝达标口径说清楚（目标是多少、未达标里有多少是压根没正文的）＝避免只剩两个数字看不懂 */
+	private countTip(m: DashboardModel, h: DashboardChapterHealth): string {
+		const lines = [`每章目标 ${m.chapterTargetWords.toLocaleString()} 字（《故事状态.md》word_range 中值）`];
+		lines.push(`达标 ${String(h.metCount ?? 0)} 章＝字数 ≥ 目标`);
+		lines.push(`未达标 ${String(h.unmetCount ?? 0)} 章＝字数 < 目标（其中 ${String(h.belowTargetCount)} 章有字但不够、${String(h.emptyCount)} 章还没有正文）`);
+		if (m.useVolumes) lines.push(`本书 ${String(m.volumes.length)} 卷${m.unassignedChapters ? ` · ${String(m.unassignedChapters)} 章未归卷` : ""}`); // 副行让位给达标数＝卷数收进 tip
+		return lines.join("\n");
+	}
+
+	/** v0.4.21+「写作节奏」一行＝连续写作天数 / 近 14 天日均 / 距上次动笔 / 有字天数（没有任何码字记录＝整行不画）。**渲染位置＝「码字统计」块顶部**（应要求从「当前状态」搬来＝跟柱状图同数据源，10 秒定时刷新一起重绘） */
+	private renderRhythm(parent: HTMLElement, rhythm: DashboardRhythm | null): void {
+		if (!rhythm) return;
+		const row = parent.createDiv({ cls: "aw-db-rhythm" });
+		const since = rhythm.daysSinceLast;
+		const items: Array<[string, string, "good" | "warn" | ""]> = [
+			["连续写作", `${String(rhythm.streak)} 天`, rhythm.streak >= 3 ? "good" : ""],
+			["近 14 天日均", `${rhythm.avg14.toLocaleString()} 字`, ""],
+			["距上次动笔", since == null ? "—" : since === 0 ? "今天" : `${String(since)} 天`, since != null && since >= 3 ? "warn" : ""],
+			["有字天数", `${String(rhythm.activeDays)} 天`, ""],
+		];
+		for (const [k, v, tone] of items) {
+			const it = row.createSpan({ cls: `aw-db-rhythm-item${tone ? ` is-${tone}` : ""}` });
+			it.createSpan({ text: k, cls: "aw-db-rhythm-k" });
+			it.createSpan({ text: v, cls: "aw-db-rhythm-v" });
 		}
-		const ring = card.createDiv({ cls: "aw-db-ring" });
-		const svg = ring.createSvg("svg", { cls: "aw-db-ring-svg", attr: { viewBox: "0 0 120 120", "aria-hidden": "true" } });
-		svg.createSvg("circle", { cls: "aw-db-ring-bg", attr: { cx: "60", cy: "60", r: "52" } });
-		svg.createSvg("circle", { cls: "aw-db-ring-fg", attr: { cx: "60", cy: "60", r: "52", pathLength: "100", "stroke-dasharray": "100", "stroke-dashoffset": (100 - pct * 100).toFixed(2) } });
-		const label = ring.createDiv({ cls: "aw-db-ring-label" });
-		label.createDiv({ text: `${String(Math.round(ratio * 100))}%`, cls: "aw-db-ring-pct" });
-		label.createDiv({ text: "进度", cls: "aw-db-ring-cap" });
-		card.createDiv({ text: title, cls: "aw-db-ring-title" });
-		card.createDiv({ text: sub, cls: "aw-db-ring-sub" });
+		setTooltip(row, `连续写作＝从今天往前数连续有字的天数（今天还没写不算断）；日均按自然日计（没写的天算 0）；有字天数＝《码字记录.md》里有净增字数的天数合计`);
+	}
+
+	/** v0.4.21+「体检」＝章节体量点名（最短/最长／未达目标／写薄了）＋三层文档缺项清单（缺哪几处、点行直达对应面板）；gaps 由 renderBody 一处算 */
+	private renderChecks(m: DashboardModel, gaps: DashboardGap[], h: DashboardChapterHealth): void {
+		const body = this.section("体检", "clipboard-check");
+
+		const chap = body.createDiv({ cls: "aw-db-check-group" });
+		chap.createDiv({ cls: "aw-db-check-cap", text: "章节体量" });
+		const line = chap.createDiv({ cls: "aw-db-check-line" });
+		if (!m.chapterCount) {
+			line.createSpan({ text: "还没有章节", cls: "aw-db-check-part" }); // 新书＝不摆一串 0，也不给「各章都达到目标」这种空话
+		} else {
+			if (h.shortest) this.chapterPart(line, "最短", h.shortest);
+			if (h.longest && h.longest.key !== h.shortest?.key) this.chapterPart(line, "最长", h.longest);
+			const chips = chap.createDiv({ cls: "aw-db-check-chips" });
+			const chip = (text: string, tone: "warn" | "bad" | "ok") => chips.createSpan({ text, cls: `aw-db-check-chip is-${tone}` });
+			if (m.chapterTargetWords > 0) {
+				// 「N 章未达目标」不再重复：那个数已经在「章节数」数字卡副行＝这里只报更细的（不足一半／点名最薄）
+				if (h.thinCount) chip(`${String(h.thinCount)} 章不足目标一半`, "bad");
+				if (h.thinChapters.length) {
+					// 点名最薄的至多三章＝每段章名各自可点＝直接打开那一章正文（点了就能改）
+					const names = chips.createSpan({ cls: "aw-db-check-chip is-names" });
+					names.appendText("最薄 ");
+					h.thinChapters.forEach((ref, i) => {
+						if (i) names.appendText("、");
+						this.chapterLink(names, ref.key, `第${String(ref.num)}章 ${ref.title || "未命名"}`);
+					});
+				}
+			}
+			if (h.emptyCount) chip(`${String(h.emptyCount)} 章还没有正文`, "bad");
+			if (!chips.children.length) chip("各章都达到目标", "ok");
+		}
+
+		const doc = body.createDiv({ cls: "aw-db-check-group" });
+		doc.createDiv({ cls: "aw-db-check-cap", text: "文档缺项" });
+		if (!gaps.length) {
+			// v0.4.21+ 全局美化＝「齐备」不再用虚线框（虚线在本视图＝缺数据的语义）＝改绿色一行带 ✓
+			const ok = doc.createDiv({ cls: "aw-db-check-ok is-good" });
+			setIcon(ok.createSpan({ cls: "aw-db-check-ok-icon" }), "check");
+			ok.appendText("书 / 卷 / 章三层文档齐备，没有缺项。");
+			return;
+		}
+		for (const g of gaps) this.gapRow(doc, g);
+	}
+
+	/** 一行「最短/最长 第N章 标题 · X 字」＝整段可点＝打开该章正文 */
+	private chapterPart(parent: HTMLElement, label: string, ref: DashboardChapterRef): void {
+		const el = parent.createSpan({ text: `${label} 第${String(ref.num)}章 ${ref.title || "未命名"} · ${ref.words.toLocaleString()} 字`, cls: "aw-db-check-part" });
+		this.bindChapterOpen(el, ref.key);
+	}
+
+	/** 药丸里的一段可点章名 */
+	private chapterLink(parent: HTMLElement, chapterKey: string, text: string): HTMLElement {
+		const el = parent.createSpan({ text, cls: "aw-db-chapter-link" });
+		this.bindChapterOpen(el, chapterKey);
+		return el;
+	}
+
+	/** 挂「单击打开该章正文」＝与「本章进度」横条同一打开口径（main.ts 按章 key 找正文文件）；未注入则不挂交互、也不给手型。`tip` 让各处复用同一件、tooltip 各自不同 */
+	private bindChapterOpen(el: HTMLElement, chapterKey: string, tip: string = "单击打开该章正文"): void {
+		if (!this.src.openChapter) {
+			el.addClass("is-plain");
+			return;
+		}
+		el.addClass("is-link");
+		setTooltip(el, tip);
+		el.addEventListener("click", (ev) => {
+			ev.stopPropagation(); // 缺项行整行另有动作（打开对应面板）＝点章名时不串味
+			this.src.openChapter?.(chapterKey);
+		});
+	}
+
+	/** 文档缺项 key → 可打开的常驻面板（「体检」行与「今日待办」的补登记条目共用这一份映射） */
+	private gapPanel(key: string): DashboardPanelKind | null {
+		if (key.includes("scene")) return "scene";
+		if (key.includes("rel")) return "relationship";
+		if (key.includes("timeline")) return "timeline";
+		return null;
+	}
+
+	/** 缺项一行＝标签＋「缺 N 处」＋点名（章名各自可点＝打开该章正文）；标签区单击＝打开对应面板 */
+	private gapRow(parent: HTMLElement, g: DashboardGap): void {
+		const panel = this.gapPanel(g.key);
+		const row = parent.createDiv({ cls: `aw-db-check-row${panel ? " is-actionable" : ""}` });
+		row.createSpan({ text: g.label, cls: "aw-db-check-k" });
+		if (g.items.length) row.createSpan({ text: `${String(g.items.length)} 处`, cls: "aw-db-check-v" }); // 没有点名单元的缺项（如「还没有引言」）＝不报「0 处」
+		const shown = g.items.slice(0, 3);
+		if (shown.length) {
+			const names = row.createDiv({ cls: "aw-db-check-names" });
+			shown.forEach((it, i) => {
+				if (i) names.appendText("、");
+				if (it.key) this.chapterLink(names, it.key, it.label);
+				else names.createSpan({ text: it.label }); // 卷级/引言缺项没有「打开某一章」的落点＝纯文字（原来挂了个不存在的类）
+			});
+			const rest = g.items.length - shown.length;
+			if (rest > 0) names.appendText(` …（共 ${String(g.items.length)} 处）`);
+		}
+		const all = g.items.map((it) => it.label).join("、");
+		setTooltip(row, [all ? all : "", panel ? "单击标签区打开" + PANEL_LABEL[panel] + "面板" : ""].filter(Boolean).join(" · ") || g.label);
+		if (!panel) return;
+		row.addEventListener("click", () => this.src.openPanel?.(panel));
+	}
+
+	/** 数字卡：小标签（前置色点）＋大数字＋可选小字说明（四枚共用同一结构＝flex 平分/换行，`tone` 只换色点与数字强调色） */
+	private tile(parent: HTMLElement, k: string, v: string, sub: string, tone: "chars" | "count" | "today" | "progress", tip?: string): void {
+		const t = parent.createDiv({ cls: `aw-db-tile is-tone-${tone}` });
+		const lab = t.createDiv({ cls: "aw-db-tile-k" });
+		lab.createSpan({ cls: "aw-db-tile-dot" });
+		lab.appendText(k);
+		t.createDiv({ text: v, cls: "aw-db-tile-v" });
+		if (sub) t.createDiv({ text: sub, cls: "aw-db-tile-sub" });
+		// 副行最多两行（超出＝省略号）＝卡高一致；完整文案挂 tip
+		if (tip) setTooltip(t, tip);
+		else if (sub) setTooltip(t, `${k} ${v}\n${sub}`);
+	}
+
+	/**
+	 * v0.4.21+「全书体量」条（B＋C）＝一根横条看全书结构：
+	 * 段＝卷（宽＝该卷字数占比、当前卷描边、未归卷段单独着色）／格＝章（宽＝该章字数占比、深浅＝字数 vs 每章目标）／
+	 * 段内小三角＝当前章位置；上方一行同名标签按同一占比排布＝段名可读又能截断。几何全在 `buildDashboardStructure`（有单测）。
+	 */
+	private renderStructureBar(parent: HTMLElement, m: DashboardModel): void {
+		const st = buildDashboardStructure(m);
+		if (!st.segments.length) return; // 新书一章都没有＝不画条（数字卡已说明状态）
+		const wrap = parent.createDiv({ cls: "aw-db-struct" });
+		// 格子极窄时（几百章）每格 1px 内描边＝整条变梳齿＝密集模式撤掉格间细线（段间 3px 缝仍在＝卷的边界照样读得出）
+		wrap.toggleClass("is-dense", m.chapterCount > 48);
+		// v0.4.21+ 全局美化＝说明文字拆「标题＋一句短提示」并限一行，完整口径挪进 tip（原来两行灰字压在条上面＝头重）
+		const cap = wrap.createDiv({ cls: "aw-db-struct-cap" });
+		cap.createSpan({ text: "全书体量", cls: "aw-db-struct-cap-k" });
+		cap.createSpan({
+			text: `段＝卷 · 格＝章 · 深浅＝字数对比每章目标${st.chapterTargetWords > 0 ? `（${st.chapterTargetWords.toLocaleString()} 字）` : ""} · ▾＝当前章${this.src.openChapter ? " · 单击格子＝打开该章" : ""}`,
+			cls: "aw-db-struct-hint",
+		});
+		setTooltip(cap, "全书体量条：一段＝一卷（段宽＝该卷字数占全书的比例）、段内每格＝一章（格宽＝该章字数占比）、格子深浅＝本章字数对比每章目标（未写／未达目标／达标／超两倍四档）、小三角＝当前章位置。未归卷章节排最前、画成灰段。");
+		// 只有一段（无卷模式／只有一卷）＝标签行写的就是条本身的意思（「全书」），撤掉一行
+		const showLabels = st.segments.length > 1;
+		const labels = showLabels ? wrap.createDiv({ cls: "aw-db-struct-labels" }) : null;
+		const bar = wrap.createDiv({ cls: "aw-db-struct-bar" });
+		for (const seg of st.segments) {
+			const grow = (seg.share * 1000).toFixed(3);
+			const tip = `${seg.label} · ${String(seg.chapterCount)} 章 · ${seg.words.toLocaleString()} 字`; // 标签与色块共用同一份 tip
+			const lb = labels ? labels.createDiv({ cls: `aw-db-struct-label${seg.active ? " is-current" : ""}` }) : null;
+			if (lb) {
+				lb.style.flexGrow = grow;
+				// 段太窄就不写段名（写进去＝省略号只剩一个残字符、看着像乱码）；条上的色块＋悬停 tip 仍然认得出来
+				if (seg.share >= STRUCT_LABEL_MIN_SHARE) lb.setText(seg.label);
+				setTooltip(lb, tip);
+			}
+			const s = bar.createDiv({ cls: `aw-db-struct-seg${seg.kind === "ungrouped" ? " is-ungrouped" : ""}${seg.active ? " is-current" : ""}` });
+			s.style.flexGrow = grow;
+			setTooltip(s, tip);
+			for (const cell of seg.cells) {
+				const c = s.createDiv({ cls: `aw-db-struct-cell is-${cell.heat}${cell.active ? " is-current" : ""}` });
+				c.style.flexGrow = (cell.share * 1000).toFixed(3);
+				const info = `第${String(cell.num)}章 ${cell.title || "未命名"} · ${cell.words.toLocaleString()} 字${st.chapterTargetWords > 0 ? `（目标 ${st.chapterTargetWords.toLocaleString()}）` : ""}`;
+				if (this.src.openChapter) this.bindChapterOpen(c, cell.key, `${info} · 单击打开该章正文`); // v0.4.21+ 格子＝可点（悬停给章节名＋字数，单击开正文）
+				else setTooltip(c, info);
+			}
+			if (seg.marker != null) {
+				const mk = s.createDiv({ cls: "aw-db-struct-marker" });
+				mk.style.left = `${(seg.marker * 100).toFixed(3)}%`;
+			}
+		}
+		const legend = wrap.createDiv({ cls: "aw-db-struct-legend" });
+		for (const [cls, text] of [["is-empty", "未写"], ["is-short", "未达目标"], ["is-done", "达标"], ["is-over", "超两倍"]] as [string, string][]) {
+			const item = legend.createSpan({ cls: "aw-db-struct-leg-item" });
+			item.createSpan({ cls: `aw-db-struct-leg-swatch ${cls}` });
+			item.appendText(text);
+		}
+	}
+
+	/**
+	 * v0.4.21+「本章进度」横条＝本章字数 ÷ 每章目标，排在「全书体量」条下面（旧的「写作进度」两枚环已删＝全书进度在数字卡里）。
+	 * 条的填充按体量条同一套热度配色；整条可单击＝打开当前章正文（承接原来双击环的入口）。
+	 */
+	private renderChapterBar(parent: HTMLElement, m: DashboardModel): void {
+		const cp = buildDashboardChapterProgress(m);
+		const wrap = parent.createDiv({ cls: "aw-db-cprog" });
+		const head = wrap.createDiv({ cls: "aw-db-cprog-head" });
+		head.createSpan({ text: "本章进度", cls: "aw-db-cprog-k" });
+		// v0.4.21+ 全局美化＝这一行同时承担「当前位置」＝卷 · 第N章 标题（原来另起一行重复一遍章名＋字数/目标＝噪音）
+		head.createSpan({
+			text: m.currentChapter
+				? `${m.useVolumes ? `${m.currentVolumeName || "未归卷"} · ` : ""}第${String(m.currentChapter.num)}章 ${m.currentChapter.title || "未命名"}`
+				: "没有当前章：在写字台点章节行尾的选章圆点选一章",
+			cls: "aw-db-cprog-name",
+		});
+		if (!cp.hasBar) {
+			if (m.currentChapter) head.createSpan({ text: "没有每章目标：在《故事状态.md》设字数区间后再看", cls: "aw-db-cprog-note" });
+			return;
+		}
+		head.createSpan({ text: `${cp.chars.toLocaleString()} / ${cp.target.toLocaleString()} 字 · ${String(Math.round(cp.ratio * 100))}%`, cls: "aw-db-cprog-num" });
+		const track = wrap.createDiv({ cls: `aw-db-meter is-${dashboardCellHeat(cp.chars, cp.target)}` });
+		const fill = track.createDiv({ cls: "aw-db-meter-fill" });
+		fill.style.width = `${(cp.fill * 100).toFixed(2)}%`;
+		wrap.createDiv({ text: cp.reached ? `已达到每章目标${cp.excess ? ` · 超额 ${cp.excess.toLocaleString()} 字` : ""}` : `还差 ${cp.remaining.toLocaleString()} 字到每章目标`, cls: "aw-db-cprog-note is-tail" });
+		wrap.addClass("is-clickable");
+		setTooltip(wrap, "单击打开当前章正文准备写作");
+		wrap.addEventListener("click", () => this.src.openCurrentChapter?.());
 	}
 
 	private renderTypingBlock(m?: DashboardModel): void {
@@ -301,6 +642,10 @@ export class DashboardView extends ItemView {
 			body.createDiv({ text: "无法读取码字统计：尚未激活小说或《码字记录.md》读取失败。", cls: "aw-db-empty" });
 			return;
 		}
+		// v0.4.21+「写作节奏」一行搬进本块（原来在「当前状态」里）＝跟柱状图同源同口径，10 秒定时刷新时一起重绘
+		this.renderRhythm(body, buildDashboardRhythm(t, Date.now()));
+		// v0.4.21+ 今日额度进度条＝吃《码字记录.md》按天聚合＝放本块顶部跟节奏行一起 10 秒重绘（近 30 天热力条已删＝及格线进了柱图）
+		this.renderDailyBar(body, t);
 		this.renderChart(body); // v0.4.19+：码字统计只保留柱状图，不再显示文字读数
 	}
 
@@ -327,7 +672,16 @@ export class DashboardView extends ItemView {
 			});
 		}
 		const legend = toolbar.createDiv({ cls: "aw-db-chart-legend" });
-		this.chartLegendItem(legend, "码字", "is-chars");
+		// v0.4.21+ 日更及格线（只有日粒度画：周/月柱是累计量，跟「每天写多少」不同口径）＝横线＋字数柱的深浅都按它走
+		const pass = this.chartUnit === "day" ? resolveDailyPassWords(this.dailyTarget) : 0;
+		this.chartLegendItem(
+			legend,
+			"码字",
+			"is-chars",
+			pass > 0
+				? `柱子深浅＝离日更及格线（${pass.toLocaleString()} 字）多近：越接近越实，刚好及格＝实心强调色，超 1～2 倍＝强调色压深`
+				: "该时间桶内的净增字数（周/月＝桶内求和）",
+		);
 		this.chartLegendItem(legend, "码字时长", "is-active");
 		this.chartLegendItem(legend, "摸鱼时长", "is-pause");
 		const buckets = buildDashboardChart(this.typing.daily, this.chartCreatedAt, this.chartUnit, Date.now());
@@ -335,7 +689,8 @@ export class DashboardView extends ItemView {
 			wrap.createDiv({ text: "还没有码字记录。", cls: "aw-db-empty" });
 			return;
 		}
-		const maxChars = Math.max(1, ...buckets.map((b) => b.chars));
+		if (pass > 0) this.chartLegendPass(legend, pass);
+		const maxChars = Math.max(1, ...buckets.map((b) => b.chars), pass);
 		const maxMin = Math.max(1, ...buckets.map((b) => Math.max(b.activeMs, b.pauseMs) / 60_000));
 		const main = wrap.createDiv({ cls: "aw-db-chart-main" });
 		this.chartAxis(main, maxChars, true);
@@ -374,11 +729,19 @@ export class DashboardView extends ItemView {
 		const grid = plot.createDiv({ cls: "aw-db-chart-grid" });
 		for (let i = 0; i < 3; i++) grid.createDiv({ cls: "aw-db-chart-gridline" });
 		const bars = plot.createDiv({ cls: "aw-db-chart-bars" });
+		if (pass > 0) {
+			// 挂在 bars 内（`position:relative`＋高 180px）＝top 百分比与柱高同一坐标系（用 top 不用 bottom：bottom:100% 会把 1px 线身顶出容器被裁掉）
+			const line = bars.createDiv({ cls: "aw-db-chart-pass" });
+			line.setCssStyles({ top: `${(100 - (pass / maxChars) * 100).toFixed(2)}%` });
+		}
 		for (const b of buckets) {
 			const group = bars.createDiv({ cls: "aw-db-chart-group" });
 			group.setCssStyles({ width: `${String(slot)}px` });
-			setTooltip(group, `${b.key} · 码字 ${b.chars.toLocaleString()} 字 · 码字 ${durText(b.activeMs)} · 摸鱼 ${durText(b.pauseMs)}`);
-			this.chartBar(group, "is-chars", (b.chars / maxChars) * 100);
+			setTooltip(
+				group,
+				`${b.key} · 码字 ${b.chars.toLocaleString()} 字${pass > 0 ? `（及格线的 ${String(Math.round((b.chars / pass) * 100))}%）` : ""} · 码字 ${durText(b.activeMs)} · 摸鱼 ${durText(b.pauseMs)}`,
+			);
+			this.chartBar(group, "is-chars", (b.chars / maxChars) * 100, pass > 0 ? dashboardBarColor(b.chars, pass) : undefined);
 			this.chartBar(group, "is-active", (b.activeMs / 60_000 / maxMin) * 100);
 			this.chartBar(group, "is-pause", (b.pauseMs / 60_000 / maxMin) * 100);
 		}
@@ -394,10 +757,24 @@ export class DashboardView extends ItemView {
 		window.requestAnimationFrame(() => { if (scroll.isConnected) scroll.scrollLeft = target; }); // 首帧宽度未定兜底
 	}
 
-	private chartLegendItem(parent: HTMLElement, text: string, cls: string): void {
+	private chartLegendItem(parent: HTMLElement, text: string, cls: string, tip?: string): void {
 		const item = parent.createDiv({ cls: "aw-db-chart-legend-item" });
 		item.createSpan({ cls: `aw-db-chart-dot ${cls}` });
 		item.createSpan({ text });
+		if (tip) setTooltip(item, tip);
+	}
+
+	/** v0.4.21+ 图例里的「日更及格线」一项：虚线色块＋数值，说明横线是什么 */
+	private chartLegendPass(parent: HTMLElement, pass: number): void {
+		const item = parent.createDiv({ cls: "aw-db-chart-legend-item" });
+		item.createSpan({ cls: "aw-db-chart-dash" });
+		item.createSpan({ text: `日更及格线 ${pass.toLocaleString()} 字` });
+		setTooltip(
+			item,
+			this.dailyTarget > 0
+				? `横线＝本书日更额度（《故事状态.md》daily_words）· 命令「设置日更额度」可改`
+				: `横线＝默认及格线 ${pass.toLocaleString()} 字（本书还没设日更额度）· 点「今日额度」行或命令「设置日更额度」可改`,
+		);
 	}
 
 	/** 左轴＝字数，右轴＝分钟；三点刻度（max/中值/0），单位写在顶端标签里 */
@@ -413,10 +790,11 @@ export class DashboardView extends ItemView {
 		axis.createDiv({ text: "0", cls: "aw-db-chart-axis-val" });
 	}
 
-	private chartBar(parent: HTMLElement, cls: string, pct: number): void {
+	private chartBar(parent: HTMLElement, cls: string, pct: number, background?: string): void {
 		const bar = parent.createDiv({ cls: `aw-db-bar ${cls}` });
 		const h = pct <= 0 ? 0 : Math.max(1.5, Math.min(100, pct));
 		bar.setCssStyles({ height: `${h.toFixed(2)}%` });
+		if (background) bar.setCssStyles({ background });
 	}
 
 	private renderVolumes(m: DashboardModel): void {
@@ -435,20 +813,146 @@ export class DashboardView extends ItemView {
 
 	private volumeRow(parent: HTMLElement, v: DashboardModel["volumes"][number]): void {
 		const row = parent.createDiv({ cls: `aw-db-row${v.active ? " is-current" : ""}` });
-		row.createSpan({ text: v.name, cls: "aw-db-row-main" });
-		row.createSpan({ text: `${String(v.chapters)} 章 · ${v.words.toLocaleString()} 字`, cls: "aw-db-row-meta" });
-		if (v.active) row.createSpan({ text: "当前", cls: "aw-db-badge" });
+		const top = row.createDiv({ cls: "aw-db-row-top" });
+		const pct = Math.max(0, Math.min(1, v.share));
+		top.createSpan({ text: v.name, cls: "aw-db-row-main" });
+		// 每卷的占比只在「全书体量」条上画一次（段的宽度）＝这里把数字并进副行，不再重复一根条。
+		// 用户口径（v0.4.21+）：这根占比条只在无卷模式才画；无卷模式整块不显示（renderVolumes 提前 return）＝实际不画。
+		top.createSpan({ text: `${String(v.chapters)} 章 · ${v.words.toLocaleString()} 字 · 占 ${String(Math.round(pct * 100))}%`, cls: "aw-db-row-meta" });
+		if (v.active) top.createSpan({ text: "当前", cls: "aw-db-badge" });
+		setTooltip(row, `${v.name} · ${String(v.chapters)} 章 · ${v.words.toLocaleString()} 字 · 占全书 ${String(Math.round(pct * 100))}%`);
 	}
 
-	// ---------- 底部三块只读缩略图（v0.4.19+：关系 / 场景 / 事件） ----------
+	/** v0.4.21+「伏笔台账」＝《伏笔.md》全部条目按阅读序：先报总数/待回收/已回收，再逐条列「章节 · 角色 · 事由」；点条目＝打开埋设章、行尾按钮＝改回收状态 */
+	private renderForeshadows(m: DashboardModel): void {
+		if (!this.src.getForeshadows) return; // 未注入＝整块不出现（不给空壳区块）
+		this.fsCtx = m;
+		this.fsBody = this.section("伏笔台账", "bookmark");
+		this.drawForeshadows(this.fsBody, m);
+	}
 
-	/** 三块并排：`.aw-db-atlas` 是 flex-wrap 容器＝宽度够就一行三张，不够自动换行 */
+	/** 重绘本区块正文（点「回收/撤销」后就地更新＝不整页刷新、不打断其它块的滚动/折叠态；列表滚动位置保留） */
+	private redrawForeshadows(): void {
+		const body = this.fsBody;
+		const m = this.fsCtx;
+		if (!body || !m) return;
+		const list = body.querySelector(".aw-db-fs-list");
+		const top = list && list.instanceOf(HTMLElement) ? list.scrollTop : 0;
+		body.empty();
+		this.drawForeshadows(body, m);
+		const next = body.querySelector(".aw-db-fs-list");
+		if (next && next.instanceOf(HTMLElement)) next.scrollTop = top;
+	}
+
+	private drawForeshadows(body: HTMLElement, m: DashboardModel): void {
+		const volNames: Record<string, string> = {};
+		for (const v of m.volumes) volNames[v.id] = v.name;
+		const rows: DashboardForeshadowRow[] = this.fs ? buildDashboardForeshadowRows(this.fs, m.chapters, volNames) : [];
+		const pending = rows.filter((r) => !r.done).length;
+		const doneCount = rows.length - pending;
+		if (pending === 0) this.fsPendingOnly = false; // 没有待回收条目时清掉筛选态＝否则切书后会把整列表藏空
+		const head = body.createDiv({ cls: "aw-db-fs-meta" });
+		head.createSpan({ text: `共 ${String(rows.length)} 条 · 待回收 ${String(pending)} · 已回收 ${String(doneCount)}`, cls: "aw-db-fs-count" });
+		let list: HTMLElement | null = null; // 筛选 chip 在列表之前创建＝点击时闭包取到下面赋值的列表
+		if (pending > 0 && doneCount > 0) {
+			const filter = head.createSpan({ text: `只看待回收 (${String(pending)})`, cls: "aw-db-fs-filter" });
+			filter.toggleClass("is-on", this.fsPendingOnly);
+			setTooltip(filter, "只显示还没回收的伏笔；再点一次显示全部");
+			filter.addEventListener("click", () => {
+				this.fsPendingOnly = !this.fsPendingOnly;
+				filter.toggleClass("is-on", this.fsPendingOnly);
+				list?.toggleClass("is-pending-only", this.fsPendingOnly);
+			});
+		}
+		if (this.src.openForeshadow) {
+			const open = head.createSpan({ text: "打开 伏笔.md", cls: "aw-db-fs-open is-link" });
+			setTooltip(open, "在编辑器打开全书《伏笔.md》（可手工补登/编辑原文）");
+			open.addEventListener("click", () => this.src.openForeshadow?.());
+		}
+		if (!this.fs) {
+			body.createDiv({ text: "伏笔记录读取失败：点右上「刷新」重试。", cls: "aw-db-empty aw-db-error" });
+			return;
+		}
+		if (!rows.length) {
+			body.createDiv({ text: "还没有伏笔：在大纲里用 [伏]…[/] 包裹会自动登记，也可用「添加伏笔」命令补一条。", cls: "aw-db-empty" });
+			return;
+		}
+		list = body.createDiv({ cls: `aw-db-fs-list${this.fsPendingOnly ? " is-pending-only" : ""}` });
+		for (const r of rows) this.foreshadowRow(list, r);
+	}
+
+	/**
+	 * v0.4.21+ 「回收/撤销」＝改《伏笔.md》对应条目的「状态」。
+	 * 连点连改：先就地翻本地状态并立刻重绘（点击即有反馈），写盘按点击顺序串行（`fsWrite`），
+	 * 每次写完再回读一次文件（`formatForeshadows` 会按章重编号，回读保证后续点击仍打在同一条上）；失败＝提示并回读真相。
+	 */
+	private toggleForeshadow(r: DashboardForeshadowRow): void {
+		const set = this.src.setForeshadowDone;
+		const item = this.fs?.find((i) => i.chapter === r.chapterKey && i.index === r.index);
+		if (!set || !item) return;
+		const next = !item.done;
+		item.done = next; // 乐观更新＝不等写盘
+		if (this.fsPendingOnly && next) this.fsPendingOnly = false; // 回收后该行会被筛掉＝顺手退出「只看待回收」，否则看着像点丢了
+		this.redrawForeshadows();
+		const gen = ++this.fsGen;
+		this.fsWrite = this.fsWrite
+			.then(() => set(this.activeName, r.chapterKey, r.index, next))
+			.then(async (ok) => {
+				if (!ok) throw new Error("这条已不在《伏笔.md》里（序号可能被手工改过）");
+				if (gen === this.fsGen) await this.reloadForeshadows(); // 还有更新的一次点击＝让它写完后统一回读
+			})
+			.catch(async (e: unknown) => {
+				new Notice(`改回收状态失败：${e instanceof Error ? e.message : String(e)}`, 6000);
+				if (gen === this.fsGen) await this.reloadForeshadows();
+			});
+	}
+
+	/** 回读《伏笔.md》最新内容并重绘本块（写盘后校准序号／写失败时回到文件真相） */
+	private async reloadForeshadows(): Promise<void> {
+		const get = this.src.getForeshadows;
+		if (!get || !this.activeName) return;
+		this.fs = await this.readOptional(() => get(this.activeName));
+		this.redrawForeshadows();
+	}
+
+	/** 伏笔台账一行＝状态点＋章节＋章内序号＋角色＋事由＋回收按钮＋回收状态；已知章整行可点开正文（已删除章＝只留兜底标签＋提示） */
+	private foreshadowRow(parent: HTMLElement, r: DashboardForeshadowRow): void {
+		const row = parent.createDiv({ cls: `aw-db-fs-row${r.done ? " is-done" : ""}` });
+		row.createSpan({ cls: "aw-db-fs-dot" });
+		row.createSpan({ text: `${r.volumeName ? `${r.volumeName} · ` : ""}${r.chapterLabel}`, cls: "aw-db-fs-ch" });
+		row.createSpan({ text: `#${String(r.ordinal)}`, cls: "aw-db-fs-idx" });
+		if (r.character) row.createSpan({ text: r.character, cls: "aw-db-fs-char" });
+		row.createSpan({ text: r.reason || "（未写事由）", cls: "aw-db-fs-reason" });
+		if (this.src.setForeshadowDone && this.fs) {
+			const btn = row.createSpan({ text: r.done ? "撤销" : "回收", cls: `aw-db-fs-btn${r.done ? " is-undo" : ""}` });
+			setTooltip(btn, r.done ? "改回「待回收」（写回《伏笔.md》的状态）" : "标记为「已回收」（写回《伏笔.md》的状态）");
+			btn.addEventListener("click", (ev) => {
+				ev.stopPropagation(); // 整行另有「打开埋设章」动作＝点按钮不串味
+				this.toggleForeshadow(r);
+			});
+		}
+		row.createSpan({ text: r.done ? "已回收" : "待回收", cls: "aw-db-fs-status" });
+		const where = r.knownChapter ? `${r.volumeName ? `${r.volumeName} · ` : ""}${r.chapterLabel} ${r.chapterTitle || "未命名"}` : `${r.chapterLabel}（这一章已不在本书里）`;
+		const tip = `${where} · 伏笔 #${String(r.ordinal)}${r.character ? ` · ${r.character}` : ""}${r.reason ? `\n${r.reason}` : ""}`;
+		if (r.knownChapter && this.src.openChapter) this.bindChapterOpen(row, r.chapterKey, `单击打开埋设该伏笔的章节\n${tip}`);
+		else setTooltip(row, tip);
+	}
+
+	// ---------- 底部三块只读缩略图（v0.4.19+；v0.4.21+ 应要求改顺序＝事件 / 关系 / 场景＝场景挪到最后） ----------
+
+	/** 三块并排：`.aw-db-atlas` 是 grid（`auto-fit`/`minmax(220px,1fr)`）＝宽度够一行三张、不够自动换行 */
+	/** v0.4.21+ 三块缩略图共用一次行数据（＋面板健康度＝缺项口径只在 `buildDashboardAtlasHealth` 里算）；顺序＝事件 → 人物关系 → 场景（应要求把场景放到最后） */
 	private renderAtlas(): void {
-		const body = this.section("关系 · 场景 · 事件", "waypoints");
+		const body = this.section("事件 · 关系 · 场景", "waypoints");
 		const grid = body.createDiv({ cls: "aw-db-atlas" });
-		this.atlasRelCard(grid);
-		this.atlasSceneCard(grid);
-		this.atlasTlCard(grid);
+		const relRows: RelRow[] = [];
+		if (this.rel) for (const g of this.rel.groups) for (const r of g.rows) relRows.push(r);
+		const sceneRows = this.scenes?.rows ?? [];
+		const tlRows = this.tl?.rows ?? [];
+		const ah = buildDashboardAtlasHealth(this.rel?.chars ?? [], relRows, sceneRows, tlRows);
+		this.atlasTlCard(grid, tlRows, ah);
+		this.atlasRelCard(grid, relRows, ah);
+		this.atlasSceneCard(grid, sceneRows, ah);
 	}
 
 	/** 缩略图卡片骨架：标题＋计数副标题＋图形区（三张卡宽高口径一致，靠 CSS flex 平分/换行）；双击＝打开对应常驻面板 */
@@ -457,144 +961,113 @@ export class DashboardView extends ItemView {
 		setTooltip(card, `双击打开${PANEL_LABEL[kind]}面板`);
 		card.addEventListener("dblclick", () => this.src.openPanel?.(kind));
 		const head = card.createDiv({ cls: "aw-db-atlas-head" });
+		const ico = head.createSpan({ cls: "aw-db-atlas-icon" });
+		setIcon(ico, PANEL_ICON[kind]);
 		head.createSpan({ text: title, cls: "aw-db-atlas-title" });
 		head.createSpan({ text: sub, cls: "aw-db-atlas-sub" });
 		return card.createDiv({ cls: "aw-db-atlas-canvas" });
 	}
 
-	/** 人物关系缩略图：复用 `buildRelationGraph`（与关系面板同一套合并口径）+ graph_layout 的力导向与弧线 */
-	private atlasRelCard(parent: HTMLElement): void {
-		const rows: RelRow[] = [];
-		if (this.rel) for (const g of this.rel.groups) for (const r of g.rows) rows.push(r);
+	/**
+	 * v0.4.21+「人物关系」缩略图＝**列表**（原来是力导向小关系网＝看不清也点不中人，应要求改成跟「事件」同一形态）：
+	 * 一行一个人物＝色点＋关系对象数＋名字，按对象数从多到少（枢纽在前）；
+	 * **单击一行＝打开人物关系面板并定位到那个人物**（`DashboardSource.openRelationshipChar` → main → `RelationshipView.revealCharacter`）。
+	 * 副标题的「N 人未挂钩」＝只在《人物.md》登记、从没进过任何一条关系的人物＝他们**不在列表里**（面板里既无节点也无卡片＝跳过去也找不到）。
+	 */
+	private atlasRelCard(parent: HTMLElement, rows: RelRow[], ah: DashboardAtlasHealth): void {
 		const { nodes, edges } = buildRelationGraph(rows);
-		const box = this.atlasCard(parent, "relationship", "人物关系", nodes.length ? `${String(nodes.length)} 人 · ${String(edges.length)} 条` : "");
-		if (!nodes.length) {
+		const chars = buildDashboardCharRows(nodes);
+		const sub = chars.length ? `${String(chars.length)} 人 · ${String(edges.length)} 条${ah.relIsolated ? ` · ${String(ah.relIsolated)} 人未挂钩` : ""}` : "";
+		const box = this.atlasCard(parent, "relationship", "人物关系", sub);
+		if (!chars.length) {
 			box.createDiv({ text: "还没有登记人物关系。", cls: "aw-db-empty" });
 			return;
 		}
-		const W = 320;
-		const H = 150;
-		const svg = box.createSvg("svg", { cls: "aw-db-atlas-svg", attr: { viewBox: `0 0 ${String(W)} ${String(H)}`, preserveAspectRatio: "xMidYMid meet", "aria-label": "人物关系缩略图" } });
-		const layout = forceLayout(
-			nodes.map((n) => ({ name: n.name, degree: n.degree })),
-			edges.map((e) => ({ a: e.a, b: e.b, weight: e.count })),
-			{ width: W, height: H, pad: 24, iterations: 220, hubUp: 0.24 },
-		);
-		const pos = new Map<string, GraphLayoutNode>();
-		for (const p of layout) pos.set(p.name, p);
-		for (const e of edges) {
-			const pa = pos.get(e.a);
-			const pb = pos.get(e.b);
-			if (!pa || !pb) continue;
-			// 注意：createSvg 的 cls 会原样交给 classList.add，**不能带空格**（多类名必须 setAttribute("class", …)）
-			svg.createSvg("path", { cls: "aw-db-atlas-edge", attr: { d: edgeCurvePath(pa, pb) } });
+		const list = box.createDiv({ cls: "aw-db-atlas-events" }); // 与事件列表同一套容器/行样式＝两块形态一致（代码重用）
+		for (const c of chars.slice(0, ATLAS_LIST_LIMIT)) {
+			const row = list.createDiv({ cls: "aw-db-atlas-ev" });
+			const dot = row.createSpan({ cls: "aw-db-atlas-evdot" });
+			dot.setCssStyles({ background: c.degree ? "var(--interactive-accent)" : "var(--text-faint)" });
+			row.createSpan({ text: c.degree ? `${String(c.degree)} 条` : "孤点", cls: "aw-db-atlas-evtime" });
+			row.createSpan({ text: c.name, cls: "aw-db-atlas-evname" });
+			setTooltip(row, c.degree ? `单击在人物关系面板中定位「${c.name}」` : `「${c.name}」只出现在「单角色」条目里＝还没有对手人物（关系图里是虚线孤点），单击仍可定位`);
+			row.addEventListener("click", (ev) => {
+				ev.stopPropagation(); // 卡片本身没有单击动作＝这里拦下，语义清晰
+				if (this.src.openRelationshipChar) this.src.openRelationshipChar(c.name);
+				else this.src.openPanel?.("relationship");
+			});
+			row.addEventListener("dblclick", (ev) => ev.stopPropagation()); // 连点两下＝只做两次定位，不触发卡片的「双击打开面板」（那会刷新面板、把定位高亮洗掉）
 		}
-		const labelled = nodes.slice(0, 6).map((n) => n.name); // 只给度数最高的几个人物标名，缩略图里全标会糊
-		for (const p of layout) {
-			const deg = nodes.find((n) => n.name === p.name)?.degree ?? 0;
-			const r = Math.min(6.5, 2.4 + deg * 0.7);
-			const dot = svg.createSvg("circle", { cls: "aw-db-atlas-dot", attr: { cx: String(p.x), cy: String(p.y), r: String(r) } });
-			const tip = dot.createSvg("title");
-			tip.textContent = `${p.name}（${String(deg)} 条）`;
-			if (labelled.includes(p.name)) {
-				const t = svg.createSvg("text", { cls: "aw-db-atlas-label", attr: { x: String(p.x), y: String(p.y + r + 9), "text-anchor": "middle" } });
-				t.textContent = p.name;
-			}
-		}
+		if (chars.length > ATLAS_LIST_LIMIT) box.createDiv({ text: `仅列前 ${String(ATLAS_LIST_LIMIT)} 人（共 ${String(chars.length)} 人）。`, cls: "aw-db-note" });
 	}
 
-	/** 场景缩略图：有画布坐标（`- 位置：x,y`）的场景按真实相对位置落点，其余按网格兜底；关联/父子连线画淡线 */
-	private atlasSceneCard(parent: HTMLElement): void {
-		const rows = this.scenes ? this.scenes.rows : [];
-		const box = this.atlasCard(parent, "scene", "场景", rows.length ? `${String(rows.length)} 个` : "");
-		if (!rows.length) {
+	/**
+	 * v0.4.21+「场景」缩略图＝**列表**（原来是一张按 `- 位置：x,y` 摆的小地图＝小图上点不中也看不出名字，应要求改成跟「事件」「人物关系」同一形态）：
+	 * 一行一个场景＝色点＋层级徽章＋名字，**按父子层级展开**＝子场景紧跟父场景并缩进一级（＝地图上「谁在谁里面」在列表里等价保留）；
+	 * 色点＝面板那套地形色（`sceneTerrainColor`），没地形时＝有关系（有父/有关联）用强调色、孤点用淡灰；
+	 * **单击一行＝打开场景面板并定位到那张卡片**（`DashboardSource.openScene` → main → `SceneView.revealScene`＝把该卡片挪到视口中央＋闪一下，倍率不动）。
+	 * 行身份用面板的 `row.id`（来源路径#scene_id）＝同名场景跨层也不会点错。
+	 */
+	private atlasSceneCard(parent: HTMLElement, rows: SceneRow[], ah: DashboardAtlasHealth): void {
+		const scenes = buildDashboardSceneRows(rows);
+		const sub = scenes.length ? `${String(scenes.length)} 个${ah.sceneUnlinked ? ` · ${String(ah.sceneUnlinked)} 个未关联` : ""}` : "";
+		const box = this.atlasCard(parent, "scene", "场景", sub);
+		if (!scenes.length) {
 			box.createDiv({ text: "还没有登记场景。", cls: "aw-db-empty" });
 			return;
 		}
-		const W = 320;
-		const H = 150;
-		const PAD = 14;
-		const pts = this.sceneThumbPoints(rows, PAD, W - PAD, PAD, H - PAD);
-		const svg = box.createSvg("svg", { cls: "aw-db-atlas-svg", attr: { viewBox: `0 0 ${String(W)} ${String(H)}`, preserveAspectRatio: "xMidYMid meet", "aria-label": "场景缩略图" } });
-		for (const p of pts) {
-			for (const other of [p.row.parent, ...(p.row.related ?? [])]) {
-				if (!other) continue;
-				const q = pts.find((x) => x.row.scene_id === other);
-				if (!q) continue;
-				svg.createSvg("line", { cls: "aw-db-atlas-link", attr: { x1: String(p.x), y1: String(p.y), x2: String(q.x), y2: String(q.y) } });
-			}
+		const byId = new Map(rows.map((r) => [r.id, r])); // 取回原始行＝地形色与完整出处（纯函数只留列表要用的口径）
+		const list = box.createDiv({ cls: "aw-db-atlas-events" }); // 与事件／人物列表同一套容器/行样式＝三块形态一致（代码重用）
+		for (const s of scenes.slice(0, ATLAS_LIST_LIMIT)) {
+			const row = list.createDiv({ cls: `aw-db-atlas-ev${s.depth > 0 ? " is-nested" : ""}` });
+			if (s.depth > 0) row.setCssStyles({ marginLeft: `${String(s.depth * 12)}px` }); // 缩进＝层级深度（.is-nested 在左缘画一根细引线）
+			const src = byId.get(s.id);
+			const dot = row.createSpan({ cls: "aw-db-atlas-evdot" });
+			dot.setCssStyles({ background: (src ? sceneTerrainColor(src) : undefined) ?? (s.linked ? "var(--interactive-accent)" : "var(--text-faint)") });
+			row.createSpan({ text: SCENE_SCOPE_LABEL[s.scope], cls: "aw-db-atlas-evtime" });
+			row.createSpan({ text: s.name, cls: "aw-db-atlas-evname" });
+			const tips = [`单击在场景面板中定位「${s.name}」`];
+			if (src?.sourceLabel) tips.push(src.sourceLabel);
+			if (s.kids) tips.push(`${String(s.kids)} 个子场景`);
+			if (!s.linked) tips.push("没有父场景也没有关联＝场景图上的孤点");
+			setTooltip(row, tips.join(" · "));
+			row.addEventListener("click", (ev) => {
+				ev.stopPropagation(); // 卡片本身没有单击动作＝这里拦下，语义清晰
+				if (this.src.openScene) this.src.openScene(s.id, s.name);
+				else this.src.openPanel?.("scene");
+			});
+			row.addEventListener("dblclick", (ev) => ev.stopPropagation()); // 连点两下＝只做两次定位，不触发卡片的「双击打开面板」（那会刷新面板、把定位高亮洗掉）
 		}
-		for (const p of pts) {
-			const color = sceneTerrainColor(p.row);
-			const dot = svg.createSvg("rect", { cls: "aw-db-atlas-scene", attr: { x: String(p.x - 6), y: String(p.y - 4), width: "12", height: "8", rx: "2" } });
-			if (color) dot.setAttribute("fill", color);
-			const tip = dot.createSvg("title");
-			tip.textContent = `${sceneDisplayName(p.row)}${p.row.parent ? "（子场景）" : ""}`;
-		}
-	}
-
-	/** 场景落点：全无坐标＝等比网格；有坐标＝按真实包围盒等比映射（无坐标的补在包围盒内的网格位上） */
-	private sceneThumbPoints(rows: SceneRow[], x0: number, x1: number, y0: number, y1: number): Array<{ row: SceneRow; x: number; y: number }> {
-		const real = rows.filter((r) => typeof r.x === "number" && typeof r.y === "number");
-		if (!real.length) return this.sceneGridPoints(rows, x0, x1, y0, y1);
-		let minX = Infinity;
-		let minY = Infinity;
-		let maxX = -Infinity;
-		let maxY = -Infinity;
-		for (const r of real) {
-			const rx = r.x ?? 0;
-			const ry = r.y ?? 0;
-			minX = Math.min(minX, rx);
-			minY = Math.min(minY, ry);
-			maxX = Math.max(maxX, rx);
-			maxY = Math.max(maxY, ry);
-		}
-		const spanX = maxX - minX;
-		const spanY = maxY - minY;
-		const mapX = (v: number): number => (spanX <= 0 ? (x0 + x1) / 2 : x0 + ((v - minX) / spanX) * (x1 - x0));
-		const mapY = (v: number): number => (spanY <= 0 ? (y0 + y1) / 2 : y0 + ((v - minY) / spanY) * (y1 - y0));
-		const out = rows.map((r) => ({ row: r, x: mapX(r.x ?? minX), y: mapY(r.y ?? minY) }));
-		const spare = out.filter((p) => typeof p.row.x !== "number" || typeof p.row.y !== "number");
-		if (spare.length) {
-			// 无坐标的场景：在包围盒内按网格摊开（不与真实点重合到同一像素）
-			const grid = this.sceneGridPoints(spare.map((p) => p.row), x0, x1, y0, y1);
-			for (let i = 0; i < spare.length; i++) {
-				spare[i].x = grid[i].x;
-				spare[i].y = grid[i].y;
-			}
-		}
-		return out;
-	}
-
-	/** 网格落点（无坐标退化布局）：列数≈√n，格子中心均匀铺满给定框 */
-	private sceneGridPoints(rows: SceneRow[], x0: number, x1: number, y0: number, y1: number): Array<{ row: SceneRow; x: number; y: number }> {
-		const cols = Math.max(1, Math.ceil(Math.sqrt(rows.length)));
-		const lineCount = Math.max(1, Math.ceil(rows.length / cols));
-		return rows.map((row, i) => ({
-			row,
-			x: x0 + (((i % cols) + 0.5) / cols) * (x1 - x0),
-			y: y0 + ((Math.floor(i / cols) + 0.5) / lineCount) * (y1 - y0),
-		}));
+		if (scenes.length > ATLAS_LIST_LIMIT) box.createDiv({ text: `仅列前 ${String(ATLAS_LIST_LIMIT)} 个（共 ${String(scenes.length)} 个）。`, cls: "aw-db-note" });
 	}
 
 	/** 事件缩略图：按时间点（年→月→日）升序的极简纵向列表，色点走时间线面板的泳道配色 */
-	private atlasTlCard(parent: HTMLElement): void {
-		const rows = this.tl ? this.tl.rows.slice() : [];
-		const box = this.atlasCard(parent, "timeline", "事件", rows.length ? `${String(rows.length)} 条` : "");
+	private atlasTlCard(parent: HTMLElement, src: TlRow[], ah: DashboardAtlasHealth): void {
+		const rows = src.slice();
+		const sub = rows.length ? `${String(rows.length)} 条${ah.tlCoarseTime ? ` · ${String(ah.tlCoarseTime)} 条只写到年` : ""}` : "";
+		const box = this.atlasCard(parent, "timeline", "事件", sub);
 		if (!rows.length) {
 			box.createDiv({ text: "还没有登记时间线事件。", cls: "aw-db-empty" });
 			return;
 		}
 		rows.sort((a, b) => timelinePointEpochMs(a) - timelinePointEpochMs(b));
-		const LIMIT = 30;
 		const list = box.createDiv({ cls: "aw-db-atlas-events" });
-		for (const r of rows.slice(0, LIMIT)) {
+		for (const r of rows.slice(0, ATLAS_LIST_LIMIT)) {
+			const name = tlRowName(r) || "未命名事件";
 			const row = list.createDiv({ cls: "aw-db-atlas-ev" });
 			const dot = row.createSpan({ cls: "aw-db-atlas-evdot" });
 			dot.setCssStyles({ background: tlLaneStyle(r.laneIndex).color });
 			row.createSpan({ text: timelineTimeText(r), cls: "aw-db-atlas-evtime" });
-			row.createSpan({ text: tlRowName(r) || "未命名事件", cls: "aw-db-atlas-evname" });
+			row.createSpan({ text: name, cls: "aw-db-atlas-evname" });
+			// v0.4.21+ 单条事件＝单击跳到时间线面板里的那一条（与场景面板「🕐」区同一入口；无名条目按详情首行匹配）
+			setTooltip(row, "单击在时间线面板中定位该事件");
+			row.addEventListener("click", (ev) => {
+				ev.stopPropagation(); // 卡片本身没有单击动作＝这里拦下，语义清晰（将来卡片加单击也不串味）
+				if (this.src.openTimelineEvent) this.src.openTimelineEvent(name);
+				else this.src.openPanel?.("timeline");
+			});
+			row.addEventListener("dblclick", (ev) => ev.stopPropagation()); // 连点两下＝只做两次上面的定位，不触发卡片的「双击打开面板」（那会刷新面板、把定位高亮洗掉）
 		}
-		if (rows.length > LIMIT) box.createDiv({ text: `仅列前 ${String(LIMIT)} 条（共 ${String(rows.length)} 条）。`, cls: "aw-db-note" });
+		if (rows.length > ATLAS_LIST_LIMIT) box.createDiv({ text: `仅列前 ${String(ATLAS_LIST_LIMIT)} 条（共 ${String(rows.length)} 条）。`, cls: "aw-db-note" });
 	}
 }

@@ -83,6 +83,7 @@ export interface StatusDetail {
 	totalWords: number;
 	totalChars?: number; // 含标点符号的总字符数（非空白字符；与 totalWords 的差额即标点/符号数）；缺失时状态行不显示
 	chapterTargetWords: number; // v0.4.19+：每章目标字数（《故事状态.md》word_range 中值），仪表盘环状进度用
+	dailyTargetWords?: number; // v0.4.21+：本书级日更额度（《故事状态.md》daily_words）；0/缺失＝未配置（仪表盘不画「今日额度」行）
 	createdAt: string; // v0.4.19+：书创建时间（仪表盘码字柱状图起点）
 	updatedAt: string;
 	volumes: StatusVolumeEntry[];

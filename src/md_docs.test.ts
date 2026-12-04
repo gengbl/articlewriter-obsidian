@@ -14,6 +14,7 @@ import {
 	formatCharacterBlock,
 	formatTimelineBlock,
 	formatTimelines,
+	formatTlLinks,
 	insertTimelineBlock,
 	isTimelineDocName,
 	mergeBulletsIntoSection,
@@ -21,8 +22,11 @@ import {
 	parseRelationships,
 	parseTimelineHeading,
 	parseTimelines,
+	parseTlLinks,
 	rewriteTimelineEntryTime,
 	rewriteTimelineEntryTimes,
+	rewriteTimelineLinks,
+	rewriteTimelineOffset,
 	shiftTimelinePointBy,
 	sliceVolOutlineChapters,
 	splitOutlineByStructure,
@@ -34,6 +38,7 @@ import {
 	timelineLaneOf,
 	updateRelationshipBlock,
 	updateTimelineBlock,
+	tlLinksEqual,
 	upsertCharacterBlock,
 	type CharacterMergeSource,
 	type TimelineEntryInput,
@@ -653,4 +658,119 @@ void test("splitOutlineByStructure：章名遇标点截断并限长、去尾部�
 	assert.equal(splitOutlineByStructure("第一章要点：主角入城\n后续\n\n第二章要点：结仇\n后续").segments.map((s) => s.title).join("|"), "第一章要点|第二章要点");
 	const empty = splitOutlineByStructure("## ！\n正文\n\n## 第二章 起风\n正文");
 	assert.equal(empty.segments[0].title, "", "纯标点标题清空→回落「第N章」");
+});
+
+// ---------- v0.4.21+ 时间线画布字段：`- 横偏移：`（相对父事件）／`- 连线：目标（说明）` ----------
+
+const canvasDoc = `# 时间线
+
+# 120 黑石城之围
+- 详情：围城
+
+## 120-06 黑市陷阱
+- 详情：入黑市
+- 连线：黑石城之围（伏笔呼应）
+- 横偏移：120
+
+## 120-07 另一条线
+- 连线：黑市陷阱
+`;
+
+void test("parseTimelines 读画布字段：连线拆 `名字（说明）`、横偏移取数字；0 与非法值＝缺省不出字段", () => {
+	const es = parseTimelines(canvasDoc);
+	assert.equal(es.length, 3);
+	assert.deepEqual(es[1].links, [{ to: "黑石城之围", note: "伏笔呼应" }]);
+	assert.equal(es[1].dx, 120);
+	assert.deepEqual(es[2].links, [{ to: "黑市陷阱" }]);
+	assert.equal(es[2].dx, undefined);
+	assert.equal(es[0].links, undefined);
+	assert.equal(es[0].dx, undefined);
+	const zero = parseTimelines("# 120 A\n- 横偏移：0\n- 连线：\n");
+	assert.equal(zero[0].dx, undefined, "写 0＝缺省不落字段（保证往返一致）");
+	assert.equal(zero[0].links, undefined);
+	const bad = parseTimelines("# 120 A\n- 横偏移：偏右一点\n");
+	assert.equal(bad[0].dx, undefined, "非数字偏移＝忽略");
+});
+
+void test("parseTimelines 连线别名与去重：`- 事件连线：` 同口径、同名只留第一项、多行累加", () => {
+	const es = parseTimelines("# 120 A\n- 事件连线：甲（旧怨）、乙\n- 连线：甲（新仇）、丙\n");
+	assert.deepEqual(es[0].links, [{ to: "甲", note: "旧怨" }, { to: "乙" }, { to: "丙" }]);
+});
+
+void test("formatTimelineBlock 写回画布字段并往返一致（说明里的括号/顿号净化成「·」）", () => {
+	const blk = formatTimelineBlock({ level: 2, time: 120, month: 6, day: 15, title: "黑市陷阱", chars: [], dx: -35, links: [{ to: "甲", note: "（伏笔）、呼应" }, { to: "乙" }] });
+	assert.match(blk, /- 连线：甲（伏笔·呼应）、乙/);
+	assert.match(blk, /- 横偏移：-35/);
+	const back = parseTimelines(`# 时间线\n\n${blk}`);
+	assert.equal(back[0].dx, -35);
+	assert.deepEqual(back[0].links, [{ to: "甲", note: "伏笔·呼应" }, { to: "乙" }]);
+	assert.equal(parseTimelines(formatTimelineBlock({ level: 1, time: 1, chars: [], dx: 0, links: [] }))[0].dx, undefined, "0/空连线不出行");
+});
+
+void test("rewriteTimelineOffset：无行时插到块尾、有行时替换、写 0＝删行", () => {
+	const head = "## 120-06 黑市陷阱";
+	const base = `# 时间线\n\n# 120 黑石城之围\n- 详情：围城\n\n${head}\n- 详情：入黑市\n\n## 120-07 另一条线\n- 详情：接应\n`;
+	const once = rewriteTimelineOffset(base, head, 0, null, 120);
+	assert.ok(once);
+	assert.equal(parseTimelines(once)[1].dx, 120, "新增偏移行落在本条目块内");
+	const twice = rewriteTimelineOffset(once, head, 0, 120, -30);
+	assert.ok(twice);
+	assert.deepEqual(parseTimelines(twice)[1].dx, -30);
+	assert.equal((twice.match(/横偏移/g) ?? []).length, 1, "替换而非重复追加");
+	const dropped = rewriteTimelineOffset(twice, head, 0, -30, 0);
+	assert.ok(dropped);
+	assert.equal(parseTimelines(dropped)[1].dx, undefined);
+	assert.doesNotMatch(dropped, /横偏移/);
+	assert.equal(rewriteTimelineOffset(base, head, 0, 999, 10), null, "expectOld 与原文不符＝快照过期");
+	assert.equal(rewriteTimelineOffset(base, "# 不存在的标题", 0, null, 10), null, "定位失败");
+	assert.equal(rewriteTimelineOffset("# 时间线\n\n## 1 A\n- 横偏移：10\n- 横偏移：20\n", "## 1 A", 0, 10, 30), null, "重复偏移行＝文档异常，放弃防误写");
+	const nested = rewriteTimelineOffset(base, "# 120 黑石城之围", 0, null, 40);
+	assert.ok(nested);
+	assert.equal(parseTimelines(nested)[0].dx, 40);
+	assert.equal(parseTimelines(nested)[1].dx, undefined, "写父块不连带子块");
+});
+
+void test("rewriteTimelineLinks：插行/整行替换/删行；围栏与相邻块不被误改", () => {
+	const head = "## 120-07 另一条线";
+	const base = "# 时间线\n\n# 120 A\n- 详情：\n```text\n- 连线：围栏里的假连线\n```\n\n## 120-07 另一条线\n- 详情：正文\n";
+	const added = rewriteTimelineLinks(base, head, 0, null, [{ to: "甲", note: "呼应" }]);
+	assert.ok(added);
+	assert.match(added, /- 连线：甲（呼应）/);
+	assert.match(added, /围栏里的假连线/, "围栏内容不动");
+	assert.equal(parseTimelines(added)[1].links?.length, 1, "写进目标块而不是别的块");
+	const upd = rewriteTimelineLinks(added, head, 0, [{ to: "甲", note: "呼应" }], [{ to: "甲", note: "新说明" }, { to: "乙" }]);
+	assert.ok(upd);
+	assert.deepEqual(parseTimelines(upd)[1].links, [{ to: "甲", note: "新说明" }, { to: "乙" }]);
+	const del = rewriteTimelineLinks(upd, head, 0, [{ to: "甲", note: "新说明" }, { to: "乙" }], []);
+	assert.ok(del);
+	assert.equal(parseTimelines(del)[1].links, undefined);
+	assert.equal(rewriteTimelineLinks(base, head, 0, [{ to: "别" }], [{ to: "甲" }]), null, "expectOld 不符＝快照过期");
+	assert.equal(rewriteTimelineLinks(base, head, 0, [{ to: "别" }], []), null, "删线同样校验 expectOld");
+});
+
+void test("连线项序列化/解析辅助函数：formatTlLinks、parseTlLinks、tlLinksEqual", () => {
+	assert.equal(formatTlLinks([{ to: "甲" }, { to: "乙", note: "a" }]), "甲、乙（a）");
+	assert.deepEqual(parseTlLinks("甲（说明一）、乙"), [{ to: "甲", note: "说明一" }, { to: "乙" }]);
+	assert.deepEqual(parseTlLinks("甲（说明一）、甲（重复）"), [{ to: "甲", note: "说明一" }], "同名去重");
+	assert.equal(tlLinksEqual([{ to: "甲", note: "x" }], [{ to: " 甲 ", note: "x" }]), true);
+	assert.equal(tlLinksEqual([{ to: "甲", note: "x" }], [{ to: "甲" }]), false);
+});
+
+void test("formatTimelineBlock({layout:false})＝提示词侧只丢纯排版的 `- 横偏移：`，有语义的 `- 连线：` 照常带", () => {
+	const e: Tl = { level: 1, time: 120, title: "黑石城之围", chars: [], dx: 120, links: [{ to: "黑市陷阱", note: "伏笔" }] };
+	assert.match(formatTimelineBlock(e), /- 横偏移：120/, "默认＝面板写回路径必须带布局字段（整块改写不能抹掉卡片位置）");
+	const prompt = formatTimelineBlock(e, { layout: false });
+	assert.doesNotMatch(prompt, /横偏移/);
+	assert.match(prompt, /- 连线：黑市陷阱（伏笔）/);
+});
+
+void test("updateTimelineBlock 带上画布字段＝编辑事件不抹掉卡片位置与连线（entryFrom 必须原样携带 dx/links）", () => {
+	const upd = updateTimelineBlock(canvasDoc, "## 120-06 黑市陷阱", 0, { level: 2, time: 120, title: "黑市陷阱改名", chars: [], dx: 120, links: [{ to: "黑石城之围", note: "伏笔呼应" }] });
+	assert.ok(upd);
+	const back = parseTimelines(upd).find((e) => e.title === "黑市陷阱改名");
+	assert.equal(back?.dx, 120);
+	assert.deepEqual(back?.links, [{ to: "黑石城之围", note: "伏笔呼应" }]);
+	const bare = updateTimelineBlock(canvasDoc, "## 120-06 黑市陷阱", 0, { level: 2, time: 120, title: "黑市陷阱改名", chars: [] });
+	assert.ok(bare);
+	assert.equal(parseTimelines(bare).find((e) => e.title === "黑市陷阱改名")?.dx, undefined, "不带 dx/links＝整块改写会抹掉画布字段（＝回归断言）");
 });

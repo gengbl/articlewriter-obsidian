@@ -1,10 +1,12 @@
 import { ItemView, Menu, Notice, setTooltip, TFile, WorkspaceLeaf, type MarkdownView } from "obsidian";
-import { deleteTimelineBlock, insertTimelineBlock, parseTimelineHeading, parseTimelineTime, rewriteTimelineEntryTimes, docRelPath, docLocationLabel, shiftTimelinePointBy, timelinePointEpochMs, timelineTimeText, updateTimelineBlock, TIMELINE_DAY_MS, type TimelineEntry, type TimelineEntryInput, type TimelinePoint, type TimelineTimeMove, type TimelineUnit } from "./md_docs";
-import { ConfirmModal, EventEditModal, type EventEditResult } from "./modals"; // v0.3.3+ 合并大事件：面板承担原事件树面板的新增/编辑/删除/完成切换
+import { deleteTimelineBlock, insertTimelineBlock, parseTimelineHeading, parseTimelineTime, rewriteTimelineEntryTimes, rewriteTimelineLinks, rewriteTimelineOffset, docRelPath, docLocationLabel, shiftTimelinePointBy, timelinePointEpochMs, timelineTimeText, updateTimelineBlock, TIMELINE_DAY_MS, type TimelineEntry, type TimelineEntryInput, type TimelinePoint, type TimelineTimeMove, type TimelineUnit, type TlLink } from "./md_docs";
+import { ConfirmModal, EventEditModal, TextInputModal, type EventEditResult } from "./modals"; // v0.3.3+ 合并大事件：面板承担原事件树面板的新增/编辑/删除/完成切换；v0.4.21+ 连线说明输入用共用 TextInputModal
+import { nearestTlAnchor, projectTlLinks, tlAnchorOf, tlDxOf, tlIsAncestorPair, tlLinkKey, type TlAnchor, type TlBox, type TlLinkEdge, type TlLinkNode, type TlRawLink } from "./timeline_links"; // v0.4.21+ 连线折叠归并＋四边中点锚点＋横偏移口径（纯函数＋单测）
+import { polylineMidpoint, relEdgePathD } from "./scene_geometry"; // v0.4.21+ 连线走线与中点定位与场景面板共用同一份纯函数（就近选边折线）
 import { buildOutlineTree, countSubtree, flattenOutlineOrdered, subtreeHas, type OutlineNode } from "./outline_tree"; // v0.3.1+：轮廓树算法与事件树面板共用（v0.4.9+ 树挂视图另用 subtreeHas 剪枝；v0.4.11+ flattenOutlineOrdered＝全局时间序压平）
 import { CanvasPanel } from "./panel_canvas"; // v0.3.1+：缩放/平移画布设施与事件树面板共用
 import { revealEditorLine } from "./editor_nav"; // v0.4.3+：「在编辑器里定位到某一行」与灵感工具包/写字台共用
-import { assignTlLaneXs } from "./timeline_lanes"; // v0.4.11+：子时间线轨道的横向通道分配（纯函数＋单测）
+import { assignTlLaneXs, tlRailTieGeom } from "./timeline_lanes"; // v0.4.11+：子时间线轨道的横向通道分配；v0.4.21+ 另有「轨道→被摆开的子事件」水平连接线几何（纯函数＋单测）
 
 /** 时间线条目所属层级（书根 / 卷 / 章） */
 export type TlScope = "book" | "volume" | "chapter";
@@ -36,6 +38,21 @@ export interface TlLane {
 
 /** 合并时间轴的轮廓节点（v0.3.1+ 起复用 outline_tree 通用算法）：条目 + 子节点。**挂父按文档结构**：父＝**同一《时间线.md》内**其前最近一条级别更小的条目（跨文档不挂父）；无更小级别前驱者为根 */
 type TlNode = OutlineNode<TlRow>;
+
+/** 一次拖动手势的会话状态（v0.4.21+ 同一只手势按**位移主方向定档**：上下＝改时间点、左右＝改卡片横向位置）：
+ *  `startX/startY`＝起手屏幕点；`axis`＝已定档方向（起手为 ""＝第一次越阈值时定）；`dxNew`＝横向拖动算出的新 `- 横偏移：`（相对父事件、布局 px）；
+ *  `els`＝本行＋其**全部已渲染**结构后代行（预览一起平移）；`badge`／`kids`＝自身与各后代的时间徽章（上下拖时实时显示各自新时间点） */
+interface TlDragState {
+	row: TlRow;
+	node: TlNode;
+	startX: number;
+	startY: number;
+	axis: "" | "x" | "y";
+	dxNew: number;
+	els: HTMLElement[];
+	badge: HTMLElement | null;
+	kids: Array<{ row: TlRow; badge: HTMLElement | null }>;
+}
 
 /** v0.4.9+（用户要求＝默认树挂、去掉显示方式选项）：时间线面板只有**树挂分支**一种渲染——
  *  轮廓树先压平成「全部可见条目按时间全局升序」的行序列（`renderTlTree`＋`flattenOutlineOrdered`），旧的「扁平时间升序趟」（buildFlatRows/TlFlatNode/祖先链折叠判定）已删除 */
@@ -119,7 +136,11 @@ const TL_HOLD_MS = 400;
 const TL_HOLD_MOVE_PX = 10; // 长按判定期间手指允许的最大位移（超过＝用户在滚动页面＝取消「抓住」）
 
 /** 底部汇总行末尾的拖动手势提示（同一文案也写进《使用说明》＝口径唯一） */
-const TL_DRAG_HINT = "改时间点：桌面按住 Ctrl/⌘ 再拖卡片 · 手机长按卡片上的时间徽章再上下拖动";
+const TL_DRAG_HINT = "改时间点：按住 Ctrl/⌘ 再上下拖卡片 · 左右拖＝改卡片横向位置 · 手机长按时间徽章抓住再拖 · 从卡片四边中点拖到另一张卡片＝连线";
+
+/** v0.4.21+ 手动连线：松手时把橡皮筋**吸附**到目标卡片某个引出点（四边中点）的最大距离（布局 px）＝
+ *  超出此距离＝松手处没有可连的卡片＝放弃这条线。取 48px≈卡片高的 1/2、够贴到相邻卡片边缘 */
+const TL_LINK_SNAP_PX = 48;
 
 /**
  * 时间线面板（自定义 ItemView，可停靠任意区域、重载保留位置）：
@@ -160,11 +181,21 @@ export class TimelineView extends ItemView {
 	// 事件编辑支撑（v0.3.3+ 合并大事件）：条目 id → 条目行元素（关联 chip 跳转后高亮闪烁定位）；「事件名（小写 trim）→ 行 id」关联索引（renderBody 每趟重建，仅带事件名的条目入索引）
 	private nodeEls = new Map<string, HTMLElement>();
 	private relatedIndex = new Map<string, string>();
+	// v0.4.21+ 画布化（手动连线 `- 连线：` ＋横向偏移 `- 横偏移：`）：
+	private rowById = new Map<string, TlRow>(); // 行 id → 行（连线标签菜单要按 id 找回条目与它 `links` 里的下标才能写回）
+	private linkIndex = new Map<string, string>(); // 事件名（小写 trim）→ 行 id＝`- 连线：` 的目标解析口径（同 relatedIndex，但覆盖折叠中的条目）
+	private linkBoxes = new Map<string, TlBox>(); // 行 id → 卡片矩形（list 内布局坐标）＝layoutTlLanes 实测写入＝连线端点／四边引出点／落点吸附共用的几何
+	private linkSvg: SVGSVGElement | null = null; // 本次渲染的连线层（绝对定位、沉在卡片下层；重渲染随 zoomEl 一起拆）
+	private linkChipLayer: HTMLElement | null = null; // 连线标签层（DOM chip＝承载 setTooltip 与点击菜单，故不能沉到下层）
+	private linkSources = new Map<string, Array<{ rowId: string; linkIdx: number }>>(); // 投影边（`tlLinkKey`）→ 它归并了哪几条原始连线（折叠归并后一条可见线可能代表多条）
+	private linkTrees: TlLinkNode[] = []; // 本次渲染的轮廓树（`{id,children}` 口径）＝折叠归并、祖孙不连线判定与新建连线挡重共用同一份结构
+	private tlLinkDrag: { row: TlRow; box: TlBox; side: TlAnchor["side"]; temp: SVGPathElement; targetId: string | null } | null = null; // 正在拖的橡皮筋（起手卡片＋起手那个引出点）
 	// 时间比例间距的本次渲染趟状态（renderBody 每趟开头重置，随同步 DFS 渲染逐条推进）：是否启用＋上一条已渲染条目的毫秒时刻
 	private tlSpacingOn = false;
 	private tlPrevMs: number | null = null;
-	// 拖动更新时间点的手势状态（仅非筛选比例视图挂载；元素引用每次 renderRow 重建、不跨渲染持有）：候选 {row,startY,els}／激活标志／最近Δ天数／浮标元素
-	private tlDrag: { row: TlRow; node: TlNode; startY: number; els: HTMLElement[]; badge: HTMLElement | null; kids: Array<{ row: TlRow; badge: HTMLElement | null }> } | null = null; // node＝结构子树（松手时连同全部子事件同步改时）；badge／kids＝自身与已渲染后代的时间徽章（.aw-tl-time），拖动中 setText 立即显示各自新时间点
+	// 拖动更新时间点的手势状态（仅非筛选比例视图挂载；元素引用每次 renderRow 重建、不跨渲染持有）：见 `TlDragState`
+	// v0.4.21+ 同一只手势按**位移主方向定档**：上下拖＝改时间点（axis="y"）、左右拖＝改卡片横向位置（axis="x"，写 `- 横偏移：`）
+	private tlDrag: TlDragState | null = null;
 	private tlDragLive = false; // 本手势是否越过阈值成为有效拖拽（未越界＝普通点击/双击，照常放行）
 	private tlDragSteps = 0; // 拖动中最近一次算出的 Δ 步数（步＝条目自身精度单位：含日＝天、只含月＝月、纯年＝年；松手时据此决定是否写回）
 	private tlDragLbl: HTMLElement | null = null; // 拖动期间跟随光标的目标时间浮标（挂 rootEl——zoomEl 有 transform 会破坏 position:fixed）
@@ -235,6 +266,7 @@ export class TimelineView extends ItemView {
 		this.containerEl.doc.removeEventListener("keyup", this.onModKeyChange);
 		window.removeEventListener("blur", this.onModBlur);
 		this.clearTlHold(); // 关闭前收尾：长按定时器与「已抓住」卡片/提示浮标一并清掉（浮标挂 rootEl，DOM 即将整体拆除）
+		this.clearTlLinkDrag(); // v0.4.21+ 正在拖的连线橡皮筋同摘（document 级监听不随面板拆除自动消失＝摘干净才不会下一次打开时误判「正在连线」）
 		this.canvas?.dispose(); // v0.4.3+：断开尺寸观察器（避免观察器持有已移除的 DOM）
 	}
 
@@ -305,7 +337,7 @@ export class TimelineView extends ItemView {
 	 *  重渲染只清 zoomEl——缩放倍率、滚动位置、折叠状态都保持。
 	 *  拖动更新时间点手势期间跳过：行元素正被拖动逻辑持有，清 DOM 会中断手势。 */
 	private onCanvasResize(): void {
-		if (!this.built || this.busy || this.tlDrag || !this.lastSnap) return;
+		if (!this.built || this.busy || this.tlDrag || this.tlLinkDrag || !this.lastSnap) return; // v0.4.21+ 连线橡皮筋进行中同样跳过＝重建 DOM 会拆掉正在跟手的 path（同「拖动期间跳过」口径）
 		this.render(this.lastSnap);
 	}
 
@@ -313,6 +345,10 @@ export class TimelineView extends ItemView {
 	private zoomElClear(): void {
 		this.nodeEls.clear();
 		this.clearTlHold(); // 卡片元素整体重建＝长按待定态与「已抓住」卡片（连同描边/提示浮标）一并作废，否则旧引用会指向已拆除的行
+		this.clearTlLinkDrag(); // v0.4.21+ 正在拖的连线橡皮筋同理：先摘 document 监听、归零标志（手势标志滞留＝之后每次按下都算「在连线」）
+		this.linkSvg = null;
+		this.linkChipLayer = null;
+		this.linkBoxes.clear();
 		this.zoomEl.empty();
 	}
 
@@ -418,10 +454,17 @@ export class TimelineView extends ItemView {
 		const visible = this.laneFilter ? snap.rows.filter((r) => r.lane === this.laneFilter) : snap.rows;
 		// 关联 chip 的跳转索引：带事件名（或无名条目按详情首行推导的显示名，tlRowName）的条目入索引（v0.4.7+ 无名条目也可被关联命中）
 		this.relatedIndex.clear();
+		// v0.4.21+ 手动连线的目标索引：同样按**事件名**（`- 连线：` 与 `- 关联：` 同一口径），但要把折叠隐藏的子事件也收进来（＝连线归并到父事件绘制时目标仍解析得到）；
+		// 只收当前泳道筛选下的条目＝跨泳道的连线在当前视图不画（行本身都不在树上，见 drawTlLinks）
+		this.linkIndex.clear();
+		this.rowById.clear();
 		for (const r of visible) {
 			const n = tlRowName(r);
-			if (n) this.relatedIndex.set(n.toLowerCase(), r.id);
+			if (!n) continue;
+			this.relatedIndex.set(n.toLowerCase(), r.id);
+			this.linkIndex.set(n.toLowerCase(), r.id);
 		}
+		for (const r of snap.rows) this.rowById.set(r.id, r); // 写回路径按 id 找回条目（含折叠/筛选隐藏的行＝连线菜单可能命中归并后的父事件）
 		const ph = this.placeholderFor(snap);
 		if (ph) {
 			this.sumEl.empty();
@@ -550,7 +593,9 @@ export class TimelineView extends ItemView {
 		// 轨道布局（v0.4.11+ 方法一）：行块画完后再按实测坐标给每行写 `--tl-x`（＝它挂在哪条轨道的 X 上）＋给每个有子事件的父事件画一条连续轨道
 		const maxX = this.layoutTlLanes(list, roots, step);
 		// 横向滚动范围（画布共用 setContentWidth）：最右一条轨道上的卡片右缘超出视口时撑出可滚区（apply 取 max(视口, contentW)）
-		this.canvas.setContentWidth(maxX + TL_TREE_CARD_W + 38);
+		const contentW = maxX + TL_TREE_CARD_W + 38; // 卡片右缘＝最右卡片 X ＋ 盒宽（30px 内衬＋--tl-card-w）＋画布留白
+		this.canvas.setContentWidth(contentW);
+		this.drawTlLinks(list, roots, contentW); // v0.4.21+ 手动连线：必须排在布局之后（端点＝layoutTlLanes 实测存下的卡片矩形），且尺寸取刚算出的内容宽
 	}
 
 	/**
@@ -559,8 +604,13 @@ export class TimelineView extends ItemView {
 	 * ② 轨道 X＝父事件所在 X ＋ `step`，**同一 X 上时间区间重叠的轨道逐条右移一个 `step`**（Y 序＝全局时间序 ⇒ 不同子树的子事件会在时间上交错、纵向区间重叠，若同 X 就糊成一条＝用户要求处理的「不同一级事件的子时间线在时间上重叠」）；
 	 * ③ 轨道从父事件圆点圆心起、水平一段后以小圆角（CSS `.aw-tl-rail` 的 `border-top-right-radius:12px`）向下弯到**其最后一个直接子事件圆点**为止＝不再垂直一路向下、也没有旧的大半径 swoosh；
 	 * ④ 子事件卡片左缘＝该轨道 X（行内联 `--tl-x`，styles.css `.is-tl-tree .aw-tl-item{margin-left:calc(var(--tl-x) - 14px)}`）＝圆点端正挂在轨道上。
+	 * ⑤ **v0.4.21+ 手动横向偏移**：每行再叠上自己的 `dx`（＝《时间线.md》`- 横偏移：`，**相对父事件**的布局 px，缺省 0）。
+	 *    轨道 X 本身就是「父事件所在 X ＋ step」，dx 由 `assignTlLaneXs` 并进基准 ⇒ **祖先的偏移沿挂载链自动继承**＝
+	 *    左右拖动父事件时，没自己存过偏移的整支子时间线跟着一起走；卡片左缘＝`所挂轨道 X ＋ 本行 dx`（夹到 ≥0＝绝不画到列表左缘之外）。
 	 * **不测宽度、只测 Y**：卡片宽度与各深度无关（固定 `--tl-card-w`）⇒ 行高与 X 无关，故先按默认 X 排完版再实测 `offsetTop/offsetHeight` 写 X，坐标不会自我循环。
-	 * 返回最右轨道 X（供撑横向滚动区）。折叠中的父事件没有已渲染子行 ⇒ 不画轨道。
+	 * 顺带把每行卡片矩形（`x`＝上面算出的左缘、`y/w/h`＝实测 `offsetTop/offsetWidth/offsetHeight`，全是 list 内坐标）存进 `linkBoxes`
+	 * ＝连线端点、卡片四边中点锚点与落点吸附共用的几何（与 `.aw-tl-rail`／连线层同一坐标系）。
+	 * 返回最右卡片／轨道 X（供撑横向滚动区）。折叠中的父事件没有已渲染子行 ⇒ 不画轨道。
 	 */
 	private layoutTlLanes(list: HTMLElement, roots: TlNode[], step: number): number {
 		const geo = new Map<string, { top: number; bottom: number }>(); // rowId → 行块纵向区间（offsetParent＝list，list 已 position:relative）
@@ -572,7 +622,7 @@ export class TimelineView extends ItemView {
 			}
 		};
 		collect(roots);
-		const slots: { node: TlNode; parentId: string | null; kids: TlNode[]; top: number; bottom: number }[] = []; // 先序收集「有已渲染子事件的父事件」＝待分配轨道（父先于子＝assignTlLaneXs 的解析前提）
+		const slots: { node: TlNode; parentId: string | null; top: number; bottom: number }[] = []; // 先序收集「有已渲染子事件的父事件」＝待分配轨道（父先于子＝assignTlLaneXs 的解析前提）
 		const walk = (node: TlNode, parentId: string | null): void => {
 			const kids = node.children.filter((c) => geo.has(c.item.id)); // 只认已渲染的子行（折叠/筛选剪掉的不上轨）
 			const g = geo.get(node.item.id);
@@ -587,24 +637,58 @@ export class TimelineView extends ItemView {
 					if (kx < top) top = kx; // 子事件时间点早于父事件（数据异常）＝轨道也把它盖进去，不塌成 0 高
 					if (kx > bottom) bottom = kx; // 正常情况＝终点＝最后一个直接子事件的圆点
 				}
-				slots.push({ node, parentId, kids, top, bottom });
+				slots.push({ node, parentId, top, bottom });
 			}
 			for (const c of node.children) if (geo.has(c.item.id)) walk(c, node.item.id);
 		};
 		for (const r of roots) walk(r, null); // 一级事件钉主轴（X＝TL_AXIS_X＝`.aw-tl-list::before` 圆心）
-		const lanes = assignTlLaneXs(slots.map((s) => ({ id: s.node.item.id, parentId: s.parentId, top: s.top, bottom: s.bottom })), TL_AXIS_X, step, TL_RAIL_VGAP);
+		const lanes = assignTlLaneXs(slots.map((s) => ({ id: s.node.item.id, parentId: s.parentId, top: s.top, bottom: s.bottom, dx: tlDxOf(s.node.item) })), TL_AXIS_X, step, TL_RAIL_VGAP);
+		const cardX = new Map<string, number>(); // rowId → 卡片左缘（list 内布局 px）＝所挂轨道 X ＋ 本行 dx
+		const placeX = (node: TlNode, parentId: string | null): void => {
+			const base = parentId === null ? TL_AXIS_X : (lanes.get(parentId) ?? TL_AXIS_X); // 一级事件钉主轴，其余挂在父事件那条轨道上
+			const x = Math.max(0, base + tlDxOf(node.item));
+			cardX.set(node.item.id, x);
+			const el = this.nodeEls.get(node.item.id);
+			if (el) el.style.setProperty("--tl-x", `${String(Math.round(x))}px`); // 卡片左缘＝轨道 X ＋ 本行横偏移＝子事件圆点端正挂在轨道上
+			for (const c of node.children) if (geo.has(c.item.id)) placeX(c, node.item.id);
+		};
+		for (const r of roots) placeX(r, null);
 		let maxX = TL_AXIS_X;
+		for (const x of cardX.values()) if (x > maxX) maxX = x;
 		for (const s of slots) {
 			const laneX = lanes.get(s.node.item.id) ?? (TL_AXIS_X + step);
-			const parentX = s.parentId === null ? TL_AXIS_X : (lanes.get(s.parentId) ?? TL_AXIS_X); // 父事件自己挂的 X＝出针起点
+			const parentX = cardX.get(s.node.item.id) ?? TL_AXIS_X; // 出针起点＝父卡片当前真实左缘（已含它自己的横偏移）
 			if (laneX > maxX) maxX = laneX;
 			this.drawTlRail(list, s.node, parentX, laneX, s.top, s.bottom);
-			for (const c of s.kids) {
-				const el = this.nodeEls.get(c.item.id);
-				if (el) el.style.setProperty("--tl-x", `${String(laneX)}px`); // 子卡片左缘＝轨道 X＝子事件圆点端正挂在轨道上
+			// v0.4.21+ 用户要求＝「拖动子事件时，父事件到子事件的时间线要水平连接到子事件上：原来的竖线保留，水平线从竖线连接到子事件」。
+			// 子事件带自己的 `- 横偏移：`＝卡片左缘不再落在轨道 X 上＝竖线补一条水平线接到那颗圆点（竖线与出针本身一律照旧）
+			for (const c of s.node.children) {
+				const g = geo.get(c.item.id);
+				const cx = cardX.get(c.item.id);
+				if (!g || cx == null) continue; // 未渲染的子行（被折叠/筛选剪掉）＝不画
+				this.drawTlTie(list, s.node, laneX, cx, g.top + TL_DOT_CY);
 			}
 		}
+		this.linkBoxes.clear();
+		for (const n of this.flattenRendered(roots)) {
+			const el = this.nodeEls.get(n.item.id);
+			const x = cardX.get(n.item.id);
+			if (!el || x == null) continue;
+			this.linkBoxes.set(n.item.id, { id: n.item.id, x, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+		}
 		return maxX;
+	}
+
+	/** 轮廓树里**已渲染**（在 nodeEls 里有行元素＝未被折叠/筛选剪掉）的全部节点，先序展平＝本次画面上看得见的那批条目 */
+	private flattenRendered(roots: TlNode[]): TlNode[] {
+		const out: TlNode[] = [];
+		const walk = (n: TlNode): void => {
+			if (!this.nodeEls.has(n.item.id)) return;
+			out.push(n);
+			for (const c of n.children) walk(c);
+		};
+		for (const r of roots) walk(r);
+		return out;
 	}
 
 	/** 画一条子时间线轨道：盒子左上角＝父圆点圆心，宽＝到子轨道的水平距离＋1（2px 右描边的**中心线**正好落在轨道 X＝子卡片左缘/子圆点上），高＝父圆点到最后一个子圆点。
@@ -617,11 +701,344 @@ export class TimelineView extends ItemView {
 		rail.style.height = `${String(Math.max(1, Math.round(bottom - top)))}px`;
 	}
 
+	/** 补一段「轨道竖线 → 被横偏移摆开的子事件」的**水平连接线**（v0.4.21+ 用户要求＝「原来的竖线保留，水平线从竖线连接到子事件」）：
+	 *  只在**子卡片左缘 ≠ 轨道 X** 时画（＝该子事件自己存了 `- 横偏移：`）。2px 横线的**中心线**正好落在该子事件圆点的圆心上（与轨道/主轴同一「描边中心线＝列 X」口径）；
+	 *  线段两端各让开 1px＝不与轨道那条 2px 描边、也不与卡片 outline 重叠（两段 `opacity:.7` 叠在一起会在接口处显出一块深色＝接缝脏）；
+	 *  颜色随**父事件**那条轨道（同一个 lv-N 类＝一整支子时间线一种颜色，读起来是「这条轨道伸到这张卡片上」而不是另一条线）；`z-index:-1`＋`pointer-events:none`＝同轨道一起沉在卡片之下、不吃指针 */
+	private drawTlTie(list: HTMLElement, parent: TlNode, laneX: number, cardX: number, dotCy: number): void {
+		const tie = tlRailTieGeom(laneX, cardX); // 口径与取整全在纯函数里（含「两端各让 1px 不留接缝深色」）
+		if (!tie) return; // 卡片正挂在轨道上＝不需要连接段
+		const el = list.createDiv({ cls: `aw-tl-rail-tie lv-${String(Math.min(parent.item.level, 5))}` });
+		el.style.left = `${String(tie.left)}px`;
+		el.style.top = `${String(Math.round(dotCy) - 1)}px`; // 2px 粗线的中心线＝该子事件圆点圆心
+		el.style.width = `${String(tie.width)}px`;
+	}
+
 	/** 切换某条目的折叠状态（圆点点击；仅对有子事件的条目生效） */
 	private toggleCollapse(id: string): void {
 		if (this.collapsedIds.has(id)) this.collapsedIds.delete(id);
 		else this.collapsedIds.add(id);
 	}
+
+	// ---------- v0.4.21+ 手动连线（《时间线.md》`- 连线：目标事件（说明）`）：折叠归并绘制＋四边中点引出点＋橡皮筋连线 ----------
+
+	/** TlNode 轮廓树 → 连线投影要的最小结构（`{id, children}`＝`timeline_links` 纯函数的入参口径；每次渲染现建，条目量级很小） */
+	private tlLinkTrees(roots: TlNode[]): TlLinkNode[] {
+		const walk = (n: TlNode): TlLinkNode => ({ id: n.item.id, children: n.children.map(walk) });
+		return roots.map(walk);
+	}
+
+	/** 画本次视图的全部连线（**必须排在 `layoutTlLanes` 之后**＝端点取刚实测的卡片矩形 `linkBoxes`）：
+	 *  ① 原始连线＝轮廓树里**全部**条目（含折叠隐藏的子事件）的 `- 连线：`，目标按**事件名**查 `linkIndex`（查不到＝同名事件不在当前视图＝这条不画）；
+	 *  ② `projectTlLinks` 做折叠归并：子事件指向外部的线**改由最靠上的可见祖先绘出**、结构上的祖孙之间不画（层级已有子时间线轨道）、
+	 *     归并后塌成同一个点（＝父子/同一折叠子树内部）不画、同一对可见端点的多条线合成一条（说明并列）；
+	 *  ③ 走线复用场景面板同一份 `relEdgePathD`（几何就近选边的直角折线，**边侧不落盘**）、标签走 `polylineMidpoint` 挂折线中点；
+	 *  ④ 线本身 `pointer-events:none` 且 `z-index:-1` 沉在卡片下层（同 `.aw-tl-rail`＝不抢拖卡片/平移视野）；只有 DOM 标签 chip 可点＝弹「改说明／删除连线」菜单（`setTooltip` 只吃 HTMLElement＝标签必须是 DOM 而非 svg text）。 */
+	private drawTlLinks(list: HTMLElement, roots: TlNode[], contentW: number): void {
+		this.linkSvg = null;
+		this.linkChipLayer = null;
+		this.linkTrees = this.tlLinkTrees(roots); // 无条件建＝`createLink` 的「祖孙不给连线」判定与投影共用同一份结构（哪怕本次一条连线都没有）
+		this.linkSources.clear();
+		const raw: TlRawLink[] = [];
+		const collect = (n: TlNode): void => {
+			const links = n.item.links;
+			if (links?.length) {
+				for (let i = 0; i < links.length; i++) {
+					const to = this.linkIndex.get(links[i].to.trim().toLowerCase());
+					if (!to || to === n.item.id) continue; // 目标名解析不到（事件被删/不在当前泳道）或自连＝不画
+					raw.push({ fromId: n.item.id, toId: to, note: links[i].note });
+					const key = tlLinkKey(n.item.id, to); // 写回查表＝「这条可见线归并了哪几条原始连线（哪个条目的第几条）」
+					const arr = this.linkSources.get(key) ?? [];
+					arr.push({ rowId: n.item.id, linkIdx: i });
+					this.linkSources.set(key, arr);
+				}
+			}
+			for (const c of n.children) collect(c);
+		};
+		for (const r of roots) collect(r);
+		// 层与 svg/标签层**无条件建**＝一条连线都没有时也要有橡皮筋的宿主（否则「第一次连线」无处可画）
+		const w = Math.max(1, Math.round(contentW));
+		const h = Math.max(1, list.offsetHeight);
+		const layer = list.createDiv({ cls: "aw-tl-link-layer" }); // 沉在下层、不吃指针（拖卡片/平移视野完全不受影响）
+		layer.style.width = `${String(w)}px`;
+		layer.style.height = `${String(h)}px`;
+		const svg = layer.createSvg("svg", { cls: "aw-tl-link-svg" });
+		svg.setAttribute("width", String(w));
+		svg.setAttribute("height", String(h));
+		this.linkSvg = svg;
+		const chips = list.createDiv({ cls: "aw-tl-link-chips" }); // 标签层：盖在卡片之上、只有 chip 自己吃指针
+		chips.style.width = `${String(w)}px`;
+		chips.style.height = `${String(h)}px`;
+		this.linkChipLayer = chips;
+		if (!raw.length) return;
+		const edges = projectTlLinks(this.linkTrees, raw, this.collapsedIds);
+		for (const e of edges) {
+			const a = this.linkBoxes.get(e.fromId);
+			const b = this.linkBoxes.get(e.toId);
+			if (!a || !b) continue; // 端点行没被渲染（筛选/折叠边界外）＝不画
+			const d = relEdgePathD(a, b);
+			if (!d) continue;
+			svg.createSvg("path", { cls: "aw-tl-link-edge", attr: { d } });
+			const note = e.notes.join("、");
+			const chip = chips.createDiv({ cls: `aw-tl-link-chip${note ? "" : " is-tl-link-blank"}`, text: note || "·" });
+			const mid = polylineMidpoint(d); // 折线按总段长取半＝与场景面板同一口径
+			if (mid) {
+				chip.style.left = `${String(Math.round(mid.x))}px`;
+				chip.style.top = `${String(Math.round(mid.y))}px`;
+			}
+			setTooltip(chip, this.linkTip(e));
+			chip.addEventListener("click", (ev: MouseEvent) => { ev.stopPropagation(); this.openLinkMenu(ev, e); });
+			chip.addEventListener("dblclick", (ev: MouseEvent) => ev.stopPropagation()); // 标签上的双击不弹编辑弹窗
+		}
+	}
+
+	/** 连线标签的悬停说明：两端事件名＋归并的说明文字＋（折叠归并时）它代表几条原始连线 */
+	private linkTip(e: TlLinkEdge): string {
+		const name = (id: string): string => {
+			const r = this.rowById.get(id);
+			return r ? tlRowName(r) || timelineTimeText(r) : "?";
+		};
+		const merged = e.count > 1 ? `｜折叠归并了 ${String(e.count)} 条连线` : "";
+		const notes = e.notes.length ? `（说明：${e.notes.join("、")}）` : "（无说明）";
+		return `连线：${name(e.fromId)} ↔ ${name(e.toId)}${notes}${merged}｜点击可改说明或删除`;
+	}
+
+	/** 连线标签点击菜单＝连线唯一的编辑入口（卡片上的 `- 连线：` 行不在卡面显示）。
+	 *  折叠归并后一条可见线可能代表多条原始连线（不同条目各写一条）＝逐条列出「改说明／删除」，写回精确到「哪个条目的第几条」 */
+	private openLinkMenu(ev: MouseEvent, edge: TlLinkEdge): void {
+		const srcs = this.linkSources.get(tlLinkKey(edge.fromId, edge.toId)) ?? [];
+		const items = srcs
+			.map((s) => ({ row: this.rowById.get(s.rowId), idx: s.linkIdx }))
+			.filter((x): x is { row: TlRow; idx: number } => {
+				const r = x.row;
+				return !!r && !!r.links && !!r.links[x.idx];
+			});
+		if (!items.length) { new Notice("这条连线已不可写回（原文可能已变化），请点「刷新」后再操作"); return; }
+		const menu = new Menu();
+		for (const it of items) {
+			const link = it.row.links?.[it.idx];
+			if (!link) continue;
+			const note = link.note?.trim() ?? "";
+			const owner = items.length > 1 ? `（来自「${tlRowName(it.row) || timelineTimeText(it.row)}」）` : "";
+			const tag = `${note ? `「${note}」` : "（无说明）"}${owner}`;
+			menu.addItem((mi) => mi.setTitle(`改说明 ${tag}`).setIcon("pencil").onClick(() => void this.editLinkNote(it.row, it.idx)));
+			menu.addItem((mi) => mi.setTitle(`删除连线 ${tag}`).setIcon("trash").onClick(() => void this.deleteLink(it.row, it.idx)));
+		}
+		menu.showAtPosition({ x: ev.x, y: ev.y });
+	}
+
+	/** 改一条连线的说明（留空＝删掉说明、只留线）：复用共用 `TextInputModal`（空串也照样提交＝留空合法） */
+	private async editLinkNote(row: TlRow, idx: number): Promise<void> {
+		const link = row.links?.[idx];
+		if (!link) return;
+		const from = tlRowName(row) || timelineTimeText(row);
+		const cur = link.note ?? "";
+		new TextInputModal(
+			this.app,
+			`连线说明：${from} → ${link.to}`,
+			"这条连线代表什么关系（可留空＝只连线）",
+			(value) => {
+				if (value === cur.trim()) { new Notice("说明没有变化"); return; }
+				const next = (row.links ?? []).map((l, i) => (i === idx ? (value ? { to: l.to, note: value } : { to: l.to }) : { ...l }));
+				void this.writeLinks(row, next, value ? "已更新连线说明" : "已清空连线说明");
+			},
+			undefined,
+			"说明写在该条目的 `- 连线：目标事件（说明）` 行里，提示词【时间线】块同样看得见（括号/顿号会被规范成「·」）。",
+			cur,
+		).open();
+	}
+
+	/** 删掉一条连线（整行只剩一条时连行一起删＝由 rewriteTimelineLinks 负责） */
+	private async deleteLink(row: TlRow, idx: number): Promise<void> {
+		const next = (row.links ?? []).filter((_, i) => i !== idx).map((l) => ({ ...l }));
+		await this.writeLinks(row, next, "已删除连线");
+	}
+
+	/** 新建连线（橡皮筋落到另一张卡片）：先挡掉无效组合，再弹说明输入（留空合法），确认后写回起点条目 */
+	private async createLink(from: TlRow, to: TlRow): Promise<void> {
+		const toName = tlRowName(to);
+		if (!toName) { new Notice("目标事件没有事件名，无法连线（先给它起个名字）"); return; }
+		if ((this.linkIndex.get(toName.toLowerCase()) ?? "") !== to.id) { new Notice(`事件名「${toName}」在当前视图里有重名，连线按名索引会指错，请先消除重名`); return; }
+		if (tlIsAncestorPair(this.linkTrees, from.id, to.id)) { new Notice("这两个事件之间已有子时间线（父子关系），不需要连线"); return; }
+		const fromName = tlRowName(from);
+		const dup = (from.links ?? []).some((l) => l.to.trim().toLowerCase() === toName.toLowerCase()) ||
+			(!!fromName && (to.links ?? []).some((l) => l.to.trim().toLowerCase() === fromName.toLowerCase()));
+		if (dup) { new Notice(`「${fromName || timelineTimeText(from)}」与「${toName}」之间已有连线`); return; }
+		const links = (from.links ?? []).map((l) => ({ ...l }));
+		links.push({ to: toName });
+		const label = `${tlRowName(from) || timelineTimeText(from)} → ${toName}`;
+		new TextInputModal(
+			this.app,
+			`连线说明：${label}`,
+			"这条连线代表什么关系（可留空＝只连线）",
+			(value) => {
+				if (value) links[links.length - 1] = { to: toName, note: value };
+				void this.writeLinks(from, links, `已连线：${label}`);
+			},
+			() => new Notice("已取消这条连线"),
+			"留空＝只画一条不带说明的线；取消＝不写入。",
+		).open();
+	}
+
+	/** 连线写回（新建／改说明／删线共用）：整条 `- 连线：` 行按 `expectOld`＝面板快照值校验后整体替换，
+	 *  原文已变/重复字段行 → null＝提示刷新；成功压撤销栈（与「移动事件」同一栈，「↶ 撤销」与 Ctrl/Cmd+Z 可撤回） */
+	private async writeLinks(row: TlRow, next: TlLink[], okMsg: string): Promise<void> {
+		if (!row.srcHeading || row.srcOrdinal == null) { new Notice("写回失败：该条目缺少来源定位信息，请点「刷新」后重试"); return; }
+		const head = row.srcHeading;
+		const ord = row.srcOrdinal;
+		const expect = row.links && row.links.length ? row.links.map((l) => ({ ...l })) : null;
+		await this.mutateCanvas(okMsg, row.sourcePath, (text) => rewriteTimelineLinks(text, head, ord, expect, next), okMsg);
+	}
+
+	/** 画布字段写回通道（横偏移／连线共用）：与 `mutate` 同一套「adapter 读 → 纯函数改写 → 写回 → 重渲染」，
+	 *  多出来的一步＝把改写前/后整份文本压进 `tlUndo`（＝头部「↶ 撤销」与 Ctrl/Cmd+Z 也能撤回卡片位置与连线；点「刷新」仍清空）。
+	 *  `requireChange`＝改写前后一样时中止＝拖回原位（横偏移没变）不空跑一次 IO */
+	private async mutateCanvas(okMsg: string, docPath: string, fn: (text: string) => string | null, label: string): Promise<void> {
+		if (this.busy) { new Notice("正在刷新时间线，请稍候再试"); return; }
+		this.busy = true;
+		let res: { before: string; after: string } | null;
+		try {
+			res = await this.readModifyWrite(docPath, fn, true);
+		} finally {
+			this.busy = false;
+		}
+		if (!res) return;
+		this.pushTlUndo(docPath, res.before, res.after, label);
+		new Notice(okMsg);
+		void this.refresh();
+	}
+
+	/** 读→改→写的底层通道（`mutate`／`mutateCanvas` 共用）：adapter 读目标《时间线.md》（不存在按空文档处理＝写入即自动创建）
+	 *  → fn 生成新文本（null＝定位失败/原文已变＝提示刷新）→ adapter 写回。成功返回改写前/后整份文本（供撤销栈），失败返回 null（已弹提示） */
+	private async readModifyWrite(docPath: string, fn: (text: string) => string | null, requireChange: boolean): Promise<{ before: string; after: string } | null> {
+		let before = "";
+		try {
+			if (await this.app.vault.adapter.exists(docPath)) before = await this.app.vault.adapter.read(docPath);
+		} catch (e) {
+			new Notice(`读取《时间线.md》失败：${e instanceof Error ? e.message : String(e)}`);
+			return null;
+		}
+		let made: string | null;
+		try {
+			made = fn(before); // 纯函数侧抛异常＝同样按「写回失败」报出，不留未处理的 promise rejection
+		} catch (e) {
+			new Notice(`写回失败：${e instanceof Error ? e.message : String(e)}`);
+			return null;
+		}
+		if (made === null) { new Notice("写回失败：源文档自面板加载后可能已变化，请点「刷新」后重试"); return null; }
+		if (requireChange && made === before) { new Notice("没有变化"); return null; }
+		const after = made;
+		try {
+			await this.app.vault.adapter.write(docPath, after);
+		} catch (e) {
+			new Notice(`写入《时间线.md》失败：${e instanceof Error ? e.message : String(e)}`);
+			return null;
+		}
+		return { before, after };
+	}
+
+	/** 撤销栈压栈（移动事件／画布字段共用）＋上限裁剪＋按钮态同步 */
+	private pushTlUndo(path: string, before: string, after: string, label: string): void {
+		this.tlUndo.push({ path, before, after, label });
+		if (this.tlUndo.length > TimelineView.TL_UNDO_LIMIT) this.tlUndo.shift();
+		this.syncTlUndoBtn();
+	}
+
+	/** 卡片四边中点＝引出点（v0.4.21+ 用户要求＝「卡片四边各一个引出点，从引出点拖到另一事件即连线」）。
+	 *  这里只建**抓取起点**（四个小圆点、hover 显现，见 `styles.css` `.aw-tl-anchor`）；连线的**端点边侧不落盘**＝
+	 *  绘制时由 `relEdgePathD` 按几何就近选边（同场景面板口径）＝手动摆位之后走线仍自动贴合 */
+	private attachTlAnchors(item: HTMLElement, row: TlRow): void {
+		for (const side of ["left", "right", "top", "bottom"] as const) {
+			const dot = item.createDiv({ cls: `aw-tl-anchor aw-tl-anchor-${side}` });
+			setTooltip(dot, "按住拖到另一张卡片＝给这两个事件画一条连线");
+			dot.addEventListener("pointerdown", (ev: PointerEvent) => {
+				if (ev.button !== 0) return; // 右键＝仍交回条目节点菜单
+				ev.stopPropagation(); // 这次起手专用于连线＝不进「改时间点」拖动、也不被画布平移抢走
+				ev.preventDefault();
+				this.beginTlLink(row, side);
+			});
+			dot.addEventListener("dblclick", (ev: MouseEvent) => ev.stopPropagation()); // 引出点上的双击不弹编辑弹窗
+		}
+	}
+
+	/** 起手一条连线（从某个引出点）：建橡皮筋 `<path>`，document 级 move/up/cancel 接管（与拖动改时同一监听口径，跨卡片不丢事件） */
+	private beginTlLink(row: TlRow, side: TlAnchor["side"]): void {
+		const svg = this.linkSvg;
+		const box = this.linkBoxes.get(row.id);
+		if (!svg || !box) { new Notice("连线层尚未就绪，请先点「刷新」"); return; }
+		this.clearTlLinkDrag(); // 上一根还没收尾（异常路径）＝先拆干净，绝不让两根橡皮筋并存
+		const temp = svg.createSvg("path", { cls: "aw-tl-link-temp" });
+		this.tlLinkDrag = { row, box, side, temp, targetId: null };
+		this.nodeEls.get(row.id)?.addClass("is-tl-link-source");
+		this.containerEl.doc.addEventListener("pointermove", this.onTlLinkMove);
+		this.containerEl.doc.addEventListener("pointerup", this.endTlLink);
+		this.containerEl.doc.addEventListener("pointercancel", this.endTlLink);
+	}
+
+	/** 屏幕坐标 → list 内布局坐标（`list.getBoundingClientRect()` 已含画布 transform＝除以 zoom 即布局 px；
+	 *  比 `viewPointToContent` 更直接＝不必知道 sizer/zoomEl 的偏移） */
+	private linkPoint(cx: number, cy: number): { x: number; y: number } {
+		const listEl = this.linkChipLayer?.parentElement;
+		const z = this.canvas.zoom > 0 ? this.canvas.zoom : 1;
+		if (!listEl) return { x: 0, y: 0 };
+		const r = listEl.getBoundingClientRect();
+		return { x: (cx - r.left) / z, y: (cy - r.top) / z };
+	}
+
+	/** 橡皮筋跟随：吸附到最近的目标卡片引出点（≤`TL_LINK_SNAP_PX`）＝直接用最终走线 `relEdgePathD`（所见即所得）；
+	 *  没吸到＝退化成一条从起手引出点到光标的直线段（预览用，不预判最终形状）。同时给目标卡片描边高亮 */
+	private onTlLinkMove = (ev: PointerEvent): void => {
+		const d = this.tlLinkDrag;
+		if (!d) return;
+		ev.preventDefault();
+		const pt = this.linkPoint(ev.clientX, ev.clientY);
+		// 吸附候选＝排除自己与**结构上的祖孙**（它们之间本来就不给连线＝`createLink` 会拒，这里干脆不吸附＝橡皮筋不会误停在不能连的卡片上）
+		const boxes = [...this.linkBoxes.values()].filter((b) => !tlIsAncestorPair(this.linkTrees, d.row.id, b.id));
+		const hit = nearestTlAnchor(pt, boxes, d.row.id, TL_LINK_SNAP_PX);
+		if (d.targetId && d.targetId !== (hit?.id ?? "")) this.markLinkTarget(d.targetId, false);
+		const anchor = tlAnchorOf(d.box, d.side);
+		if (hit) {
+			const to = this.linkBoxes.get(hit.id);
+			d.temp.setAttribute("d", to ? relEdgePathD(d.box, to) : `M ${String(anchor.x)} ${String(anchor.y)} L ${String(Math.round(pt.x))} ${String(Math.round(pt.y))}`);
+		} else {
+			d.temp.setAttribute("d", `M ${String(Math.round(anchor.x))} ${String(Math.round(anchor.y))} L ${String(Math.round(pt.x))} ${String(Math.round(pt.y))}`);
+		}
+		d.targetId = hit?.id ?? null;
+		if (hit) this.markLinkTarget(hit.id, true);
+	};
+
+	/** 目标卡片高亮开关（`is-tl-link-target`＝可松手落点；起手卡片另挂 `is-tl-link-source`） */
+	private markLinkTarget(id: string, on: boolean): void {
+		const el = this.nodeEls.get(id);
+		if (!el) return;
+		if (on) el.addClass("is-tl-link-target");
+		else el.removeClass("is-tl-link-target");
+	}
+
+	/** 拆掉橡皮筋：摘 document 监听＋删临时 path＋去高亮。⚠ 手势标志一律在此归零（滞留＝之后每次按下都被当成「在连线」，与 v0.4.11+ 拖动标志滞留同类坑） */
+	private clearTlLinkDrag(): void {
+		this.containerEl.doc.removeEventListener("pointermove", this.onTlLinkMove);
+		this.containerEl.doc.removeEventListener("pointerup", this.endTlLink);
+		this.containerEl.doc.removeEventListener("pointercancel", this.endTlLink);
+		const d = this.tlLinkDrag;
+		this.tlLinkDrag = null;
+		if (!d) return;
+		d.temp.remove(); // 视图已重建＝节点早不在 DOM，remove() 对未连接节点是安全 no-op
+		this.markLinkTarget(d.targetId ?? d.row.id, false);
+		this.nodeEls.get(d.row.id)?.removeClass("is-tl-link-source");
+	}
+
+	/** 松手收尾：有吸附到的目标卡片＝进入「连线说明」弹窗（取消＝不写）；没吸到＝静默作废 */
+	private endTlLink = (): void => {
+		const d = this.tlLinkDrag;
+		const targetId = d?.targetId ?? null;
+		const from = d?.row ?? null;
+		this.clearTlLinkDrag();
+		if (!d || !from || !targetId) return;
+		const to = this.rowById.get(targetId);
+		if (!to) return;
+		void this.createLink(from, to);
+	};
 
 	/** 时间比例间距：本条目时刻与上一条已渲染条目之差 Δ，在**当前容器内、本条目之前**插入间隔元素，随后更新 tlPrevMs。Δ≤TL_SPACER_MAX_DAYS 天 → `.aw-tl-spacer` 纯留白定高块（按 TL_PX_PER_DAY px/天 换算，空白即「故事里流逝的时间」）；Δ＞上限 → `.aw-tl-skip` 定高时间跳跃标记块（居中「⋯ 约 N 年 ⋯」小字），防极端跨度的孤立点把画布拉到无法使用。v0.4.11+：间隔块**自身不再画任何层级导引线**——子时间线是 list 级绝对定位的连续轨道（`drawTlRail`），本来就一整条贯穿留白，不需要逐块接长。渲染行序列已按 (年,月,日) **全局**升序（v0.4.11+；timelinePointEpochMs 缺月日按年初/一号＝同序）→ 渲染顺序恒为时间非降序 → Δ≥0；同刻条目不插块自然堆叠；折叠隐藏的条目被跳过后，其前后可见行之间的间隔＝两者真实时差；筛选趟（tlSpacingOn=false）整体跳过保持紧凑布局 */
 	private pushTlSpacer(parent: HTMLElement, row: TlRow): void {
@@ -767,6 +1184,7 @@ export class TimelineView extends ItemView {
 		}); // 右键菜单＝编辑动作的替代入口（触屏/长按同用）
 		item.addEventListener("dblclick", () => void this.openEdit(row)); // v0.4.9+ 用户要求＝双击弹**编辑事件弹窗**（不再在编辑器打开文档＝与场景面板同口径）；打开来源文档＝右键「打开来源文档」。提示文字仍不占用 Tip（Tip 专显描述内容）
 		if (q === "") this.attachTlDrag(item, row, node); // 拖动更新时间点仅非筛选比例视图（筛选紧凑布局下位移无比例语义）
+		this.attachTlAnchors(item, row); // v0.4.21+ 四边中点引出点（筛选视图也可连线＝只是排布紧凑，连线语义与写回完全一致）
 		if (collapsedCount !== null) item.createSpan({ text: `（已折叠 ${String(collapsedCount)} 条子事件）`, cls: "aw-dim aw-tl-collapsed-hint" }); // 折叠提示（按结构子树条数，由 renderBody 判定）
 	}
 
@@ -798,13 +1216,13 @@ export class TimelineView extends ItemView {
 				if (!(ev.ctrlKey || ev.metaKey)) return; // 桌面闸门＝**读按下事件自带的修饰键**（不看跟踪标志，标志可能滞留）；没按住 Ctrl/⌘＝不拖，点击/双击/平移视野完全照旧
 				ev.stopPropagation(); // 拦掉画布平移对本手势的接管
 				ev.preventDefault(); // 不触发文字选中等副作用
-				this.beginTlDrag(item, row, node, ev.clientY);
+				this.beginTlDrag(item, row, node, ev.clientX, ev.clientY);
 				return;
 			}
 			if (this.tlHeld && this.tlHeld.item !== item) this.clearTlHeld(); // 按到别的卡片＝上一张「已抓住」作废
 			if (this.tlHeld && this.tlHeld.item === item) {
 				ev.stopPropagation(); // 已抓住的卡片被再次按下＝本次起手专用于拖动（不平移视野）
-				this.beginTlDrag(item, row, node, ev.clientY);
+				this.beginTlDrag(item, row, node, ev.clientX, ev.clientY);
 				return;
 			}
 			if (!this.tlHoldPending) {
@@ -881,9 +1299,10 @@ export class TimelineView extends ItemView {
 		this.clearTlHeld();
 	}
 
-	/** 起手进入拖动：记录条目行＋其全部已渲染结构后代行（位移与预览徽章一起走）、挂 document 的 move/up/cancel 监听。startY＝起手点（屏幕 px） */
-	private beginTlDrag(item: HTMLElement, row: TlRow, node: TlNode, startY: number): void {
-		this.tlDrag = { row, node, startY, els: [item], badge: item.querySelector<HTMLElement>(".aw-tl-time") ?? null, kids: [] };
+	/** 起手进入拖动：记录条目行＋其全部已渲染结构后代行（位移与预览徽章一起走）、挂 document 的 move/up/cancel 监听。startX/startY＝起手点（屏幕 px）；
+	 *  `axis` 起手未定档＝第一次越过阈值时按位移主方向定（上下＝改时间点、左右＝改横向位置） */
+	private beginTlDrag(item: HTMLElement, row: TlRow, node: TlNode, startX: number, startY: number): void {
+		this.tlDrag = { row, node, startX, startY, axis: "", dxNew: tlDxOf(row), els: [item], badge: item.querySelector<HTMLElement>(".aw-tl-time") ?? null, kids: [] };
 		this.collectTlDescendantEls(node, this.tlDrag.els, this.tlDrag.kids); // 结构后代行一并位移（v0.4.11+ 行序＝全局时间序，后代可能被其它事件隔开＝按结构递归收集条目行，不依赖 DOM 连续段）
 		this.tlDragLive = false;
 		this.tlDragSteps = 0;
@@ -911,19 +1330,25 @@ export class TimelineView extends ItemView {
 		return { kind: "year", char: "年", px: TL_DRAG_PX_PER_UNIT };
 	}
 
-	/** 拖动移动：屏幕位移÷画布缩放→布局 px，再按条目精度单位的灵敏度（tlDragUnit）换算 Δ 步数。未越阈值不动作；激活后对子树块各元素施加 translateY＋更新浮标（增减步数×单位） */
+	/** 拖动移动：先按位移**主方向定档**（v0.4.21+ 用户要求＝「纵向移动」改为「横向拖动改变事件位置」＝同一只手势两档语义，起手后第一次越阈值时定）：
+	 *  ① 上下档＝改时间点（原口径）：屏幕位移÷画布缩放→布局 px，再按条目精度单位的灵敏度（tlDragUnit）换算 Δ 步数，对子树块各元素施加 translateY＋更新浮标；
+	 *  ② 左右档＝改卡片横向位置（见 `previewTlOffset`）。未越阈值不动作＝点击/双击语义完全不受影响 */
 	private onTlDragMove = (ev: PointerEvent): void => {
 		const d = this.tlDrag;
 		if (!d) return;
 		ev.preventDefault();
+		const dxScreen = ev.clientX - d.startX;
 		const dyScreen = ev.clientY - d.startY;
 		if (!this.tlDragLive) {
-			if (Math.abs(dyScreen) < 5) return; // 未越阈值 → 仍属点击手势
+			if (Math.abs(dxScreen) < 5 && Math.abs(dyScreen) < 5) return; // 未越阈值 → 仍属点击手势
 			this.tlDragLive = true;
+			d.axis = Math.abs(dxScreen) >= Math.abs(dyScreen) ? "x" : "y"; // 主方向定档＝这一次手势要么改时间、要么改位置，不会中途换语义
 			d.els.forEach((el) => el.addClass("is-dragging"));
 			this.tlDragLbl = this.rootEl.createDiv({ cls: "aw-tl-draglbl" });
 		}
-		const dyLayout = dyScreen / this.canvas.zoom; // 屏幕 px → 画布局部 px（zoomEl transform scale＝画布倍率）
+		const zoom = this.canvas.zoom > 0 ? this.canvas.zoom : 1; // 屏幕 px → 画布局部 px（zoomEl transform scale＝画布倍率）
+		if (d.axis === "x") { this.previewTlOffset(d, dxScreen / zoom, ev); return; }
+		const dyLayout = dyScreen / zoom;
 		const unit = this.tlDragUnit(d.row);
 		this.tlDragSteps = Math.round(dyLayout / unit.px);
 		const ty = `translateY(${String(Math.round(dyLayout))}px)`; // 动态值（与 spacer 高度/sizer 宽高同一模式）
@@ -937,6 +1362,23 @@ export class TimelineView extends ItemView {
 			this.tlDragLbl.style.top = `${String(ev.clientY - 30)}px`;
 		}
 	};
+
+	/** 左右档预览：卡片连同其**全部已渲染后代**一起 translateX（`- 横偏移：`＝**相对父事件**，故祖先一挪整支子时间线都跟着走；
+	 *  存过自己偏移的子事件只是在此基础上再叠一次＝与 `layoutTlLanes`＋`assignTlLaneXs` 的继承口径一致）。
+	 *  位移夹到「卡片左缘不越过 list 左缘」＝写回的横偏移不会把卡片画到看不见的负坐标区。
+	 *  轨道与连线不做实时预览（刷新后由 `layoutTlLanes`＋`drawTlLinks` 按新值整体重画） */
+	private previewTlOffset(d: TlDragState, dxLayout: number, ev: PointerEvent): void {
+		const box = this.linkBoxes.get(d.row.id);
+		const dx = Math.max(-(box?.x ?? 0), dxLayout); // 卡片当前左缘 box.x ＋ Δ ≥ 0
+		d.dxNew = tlDxOf(d.row) + Math.round(dx);
+		const tx = `translateX(${String(Math.round(dx))}px)`;
+		d.els.forEach((el) => { el.style.transform = tx; });
+		if (this.tlDragLbl) {
+			this.tlDragLbl.setText(`横偏移 ${String(d.dxNew)}px${d.dxNew === 0 ? "（复位到轨道默认位置）" : ""}`);
+			this.tlDragLbl.style.left = `${String(ev.clientX + 14)}px`;
+			this.tlDragLbl.style.top = `${String(ev.clientY - 30)}px`;
+		}
+	}
 
 	/** 拖动结束：摘监听、移除浮标、复位样式；有效拖拽且算出的新时间点 ≠ 原值 → 写回源文档，否则原地还原（粗精度条目拖动距离不足一个精度单位时新点＝原值，不写回） */
 	private endTlDrag = (): void => {
@@ -958,6 +1400,12 @@ export class TimelineView extends ItemView {
 		d.els.forEach((el) => el.style.removeProperty("transform")); // 拖动中的平移只是手势预览：一律先还原（removeProperty 而非赋空串，no-static-styles-assignment）——写回成功后由 refresh 按新间隔重建布局；未写回或写回失败则保持原位不留残影
 		d.badge?.setText(timelineTimeText(d.row)); // 徽章同步还原原值（写回成功时 refresh 会整体重建，此处保证失败路径显示正确）
 		for (const kid of d.kids) kid.badge?.setText(timelineTimeText(kid.row));
+		if (d.axis === "x") { // v0.4.21+ 左右档＝改卡片横向位置：新值≠原值才写回 `- 横偏移：`（新值 0＝删行＝复位到轨道默认位置）
+			this.tlDragSteps = 0;
+			if (d.dxNew === tlDxOf(d.row)) return;
+			void this.commitTlOffset(d.row, d.dxNew);
+			return;
+		}
 		const steps = this.tlDragSteps;
 		this.tlDragSteps = 0;
 		if (steps === 0) return;
@@ -1004,11 +1452,23 @@ export class TimelineView extends ItemView {
 		try { await this.app.vault.adapter.write(f.path, newText); } catch (e) { new Notice(`写入《时间线.md》失败：${e instanceof Error ? e.message : String(e)}`); return; }
 		const syncText = synced > 0 ? `（连同 ${String(synced)} 条子事件同步平移）` : "";
 		const label = `移动「${tlRowName(row) || timelineTimeText(row)}」至 ${timelineTimeText(np)}${syncText}`;
-		this.tlUndo.push({ path: f.path, before: text, after: newText, label }); // 撤销栈：存整份文本而非逆向补丁——标题时间点已变，按标题再定位不可靠；整份还原能精确恢复同名标题/字段/注释
-		if (this.tlUndo.length > TimelineView.TL_UNDO_LIMIT) this.tlUndo.shift();
-		this.syncTlUndoBtn();
+		this.pushTlUndo(f.path, text, newText, label); // 撤销栈：存整份文本而非逆向补丁——标题时间点已变，按标题再定位不可靠；整份还原能精确恢复同名标题/字段/注释
 		new Notice(`已将「${tlRowName(row) || timelineTimeText(np)}」移至 ${timelineTimeText(np)}${syncText}（${row.sourceLabel}）`);
 		void this.refresh(); // 立即重渲染；vault modify 事件还会触发防抖刷新——双保险
+	}
+
+	/** v0.4.21+ 左右拖卡片＝写 `- 横偏移：`（＝该事件**相对父事件**的布局 px）：只改这一条的偏移，
+	 *  没自己存过偏移的全部后代因「偏移沿挂载链继承」自动跟着走（见 `layoutTlLanes`／`assignTlLaneXs`）。
+	 *  写回经 `rewriteTimelineOffset`：按 `srcHeading`＋`srcOrdinal` 定位自块、旧值＝快照 `dx` 反查校验通过才替换（0＝删行＝复位）；
+	 *  定位失败/原文已变 → 提示刷新。成功压撤销栈（与移动事件同一栈、「↶ 撤销」与 Ctrl/Cmd+Z 可撤回） */
+	private async commitTlOffset(row: TlRow, dx: number): Promise<void> {
+		if (!row.srcHeading || row.srcOrdinal == null) { new Notice("写回失败：该条目缺少来源定位信息，请点「刷新」后再拖"); return; }
+		const head = row.srcHeading;
+		const ord = row.srcOrdinal;
+		const expect = row.dx ?? null;
+		const name = tlRowName(row) || timelineTimeText(row);
+		const msg = dx === 0 ? `已复位「${name}」的横向位置（回到轨道默认位置）` : `已把「${name}」横向偏移 ${String(dx)}px（其子时间线跟着走）`;
+		await this.mutateCanvas(msg, row.sourcePath, (text) => rewriteTimelineOffset(text, head, ord, expect, dx), `移动「${name}」横向位置至 ${String(dx)}px`);
 	}
 
 	/** 撤销最近一次「移动事件」（含同步平移的子事件）：弹出栈顶，把源文档**整份还原为改写前文本**。
@@ -1047,7 +1507,8 @@ export class TimelineView extends ItemView {
 		return out;
 	}
 
-	/** 条目行 → 写回输入（显式逐字段构造，不带上原文定位字段 srcHeading/srcOrdinal）；patch 覆盖被改动的字段 */
+	/** 条目行 → 写回输入（显式逐字段构造，不带上原文定位字段 srcHeading/srcOrdinal）；patch 覆盖被改动的字段。
+	 *  ⚠ v0.4.21+ 必须原样带上**画布字段** `dx`/`links`：写回走 `updateTimelineBlock`＝整块重写，漏带一次就等于把卡片位置与连线抹掉 */
 	private entryFrom(row: TlRow, patch: Partial<TimelineEntryInput>): TimelineEntryInput {
 		return {
 			level: patch.level ?? row.level,
@@ -1060,34 +1521,24 @@ export class TimelineView extends ItemView {
 			impact: patch.impact ?? row.impact,
 			related: patch.related ?? row.related,
 			done: patch.done ?? row.done,
+			dx: patch.dx ?? row.dx, // 横向偏移（`- 横偏移：`）＝面板左右拖卡片写，编辑弹窗不碰它
+			links: patch.links ?? row.links, // 手动连线（`- 连线：`）＝面板连线/标签菜单写，编辑弹窗不碰它
 		};
 	}
 
-	/** 写回统一通道：adapter 读目标《时间线.md》（不存在按空文档处理＝写入即自动创建）→ fn 生成新文本（null＝定位失败，提示刷新）→ adapter 写回 → Notice＋重渲染 */
+	/** 写回统一通道：读→改→写走共用的 `readModifyWrite`（adapter 读目标《时间线.md》，不存在按空文档处理＝写入即自动创建；
+	 *  fn 返回 null＝定位失败，提示刷新）→ Notice＋重渲染。画布字段（横偏移/连线）走 `mutateCanvas`＝同一条通道另压撤销栈 */
 	private async mutate(okMsg: string, docPath: string, fn: (text: string) => string | null): Promise<void> {
 		if (this.busy) { new Notice("正在刷新时间线，请稍候再试"); return; }
 		this.busy = true;
+		let res: { before: string; after: string } | null;
 		try {
-			let text = "";
-			try {
-				if (await this.app.vault.adapter.exists(docPath)) text = await this.app.vault.adapter.read(docPath);
-			} catch (e) {
-				new Notice(`读取《时间线.md》失败：${e instanceof Error ? e.message : String(e)}`);
-				return;
-			}
-			const newText = fn(text);
-			if (newText === null) { new Notice("写回失败：源文档自面板加载后可能已变化，请点「刷新」后重试"); return; }
-			try { await this.app.vault.adapter.write(docPath, newText); } catch (e) {
-				new Notice(`写入《时间线.md》失败：${e instanceof Error ? e.message : String(e)}`);
-				return;
-			}
-			new Notice(okMsg);
-		} catch (e) {
-			new Notice(`写回失败：${e instanceof Error ? e.message : String(e)}`);
-			return;
+			res = await this.readModifyWrite(docPath, fn, false);
 		} finally {
 			this.busy = false;
 		}
+		if (!res) return;
+		new Notice(okMsg);
 		void this.refresh();
 	}
 

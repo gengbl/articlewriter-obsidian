@@ -1,4 +1,4 @@
-import { ItemView, Menu, TFile, WorkspaceLeaf } from "obsidian";
+import { ItemView, Menu, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import { CanvasPanel } from "./panel_canvas";
 import { autoSlotUsable, frameBoxFor, freeAnchorFor, regionFor, relEdgePathD, type ScBox } from "./scene_geometry"; // v0.4.9+ 连线折线几何＋**区域口径 `regionFor`（先按全部子场景算出区域，再派生父卡片的新位置）**＋新建落点判定/避让（纯函数＋node 测试）：渲染与拖动实时重算共用（父子不再连线＝只剩关联线）
 import type { SceneDoc } from "./md_docs";
@@ -294,6 +294,39 @@ export class SceneView extends ItemView {
 		} finally {
 			this.busy = false;
 		}
+	}
+
+	/**
+	 * v0.4.21+ **按场景身份在面板里定位**（入口＝仪表盘底部「场景」列表那一行的单击：main.ts 先把面板带到前台再调这里；
+	 * 交互口径同时间线 `revealEvent`、人物关系 `revealCharacter`）＝把那张卡片挪到视口中央
+	 * （`CanvasPanel.centerOnRect`＝**只挪视野、不改倍率**＝不抢用户已经调好的缩放）＋闪烁 1.2s。
+	 * 卡片被当前筛选词滤掉＝先清筛选再刷新找回；面板里没有这个场景＝Notice 提示并返回 false。
+	 * 身份＝面板快照里的 `row.id`（来源路径#scene_id）＝同名场景分处不同层也不会定位错；`name` 只用于提示文案。
+	 */
+	async revealScene(id: string, name: string): Promise<boolean> {
+		if (!this.built) return false;
+		let it = this.cardsById.get(id);
+		if (!it) {
+			this.filterText = ""; // 筛选会整条滤掉卡片＝先复位再找回（renderTop 重建头部时输入框跟着清空）
+			await this.refresh();
+			it = this.cardsById.get(id);
+		}
+		if (!it) {
+			new Notice(`场景里没有「${name}」（可能已改名或删除）`, 5000);
+			return false;
+		}
+		this.needsFit = false; // 首次自动「适应全图」让位于本次定位＝否则下一帧的 fit 会把刚居中的视野又整体拉走
+		const geo = this.posLive.get(id) ?? { x: it.x, y: it.y, w: it.w, h: it.h }; // posLive＝本次渲染的最终几何（含区域头被 `regionFor` 挪过的位置），与拖动/区域框同一事实源
+		const pad = 24; // 给包含框与关联线留出余量＝居中后卡片不会被视口边缘切掉
+		this.canvas.centerOnRect({ x: geo.x - pad, y: geo.y - pad, w: geo.w + pad * 2, h: geo.h + pad * 2 });
+		this.flashSceneEl(it.card);
+		return true;
+	}
+
+	/** 给定位到的卡片加 `is-aw-reveal` 闪烁 1.2s 后摘除（口径同时间线 `is-tl-target`／人物关系 `is-aw-reveal`；重渲染会重建 DOM＝旧元素上的类随之消失，无需额外清理） */
+	private flashSceneEl(el: HTMLElement): void {
+		el.addClass("is-aw-reveal");
+		window.setTimeout(() => el.removeClass("is-aw-reveal"), 1200);
 	}
 
 	private render(snap: SceneSnapshot): void {

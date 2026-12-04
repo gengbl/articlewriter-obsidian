@@ -1,4 +1,4 @@
-import { ItemView, Menu, TFile, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
+import { ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
 import { docLocationLabel, relationshipStatusKind } from "./md_docs";
 import type { RelationshipEntry } from "./md_docs";
 import { adjacencyMap, edgeCurvePath, forceLayout, graphContentBox, labelFontSize } from "./graph_layout";
@@ -122,12 +122,12 @@ const TYPE_CLASS_LABELS: Array<[string, string]> = [
 /** 图视图缩放范围＝**直接用画布共用常量**（`panel_canvas.ts` 的 `PANEL_ZOOM_MIN`/`PANEL_ZOOM_MAX`＋其滚轮算法，与时间线/场景面板一字不差）
  *  ——v0.4.11+ 用户要求＝「滚动一次重新计算一次（不累加 deltaY）」＋「参考场景面板的放缩」，故废弃旧的固定档位表 `GRAPH_ZOOMS` 与面板内自写的滚轮/平移数学 */
 
-/** 图视图画布尺寸口径（v0.4.11+ 改写）：图按**当前画布可视区**取尺寸（＝viewBox 与真实像素 1:1＝画布设施的滚动/缩放换算与图内坐标同一坐标系，
- *  不再靠 CSS 把固定 760×560 硬塞进面板）；下面两个常量＝**设计上限/默认量级**，另给下限防止面板被压到不可用 */
-const GRAPH_BASE_W = 760; // 默认画布宽（面板更宽时也按可视宽取，见 graphBoxSize）
-const GRAPH_BASE_H = 560; // 默认画布高
-const GRAPH_MIN_W = 320; // 画布下限（窄侧栏也不至于把图挤成一团）
-const GRAPH_MIN_H = 260; // 画布下限（短面板时宁可让画布区出滚动条）
+/** 图视图尺寸口径（v0.4.20+ 用户要求＝「图形不要随着窗口变化而变化，保持正常的大小」）：
+ *  图的**内容基准尺寸＝固定 760×560**，与画布视口宽高无关＝同一份数据在任何窗口/分屏尺寸下画出同一张图
+ *  （旧口径按可视区取尺寸＝拖一次窗口整张图重排一次、点的大小与名字字号都跟着变）。
+ *  大网仍由 `graphContentBox` 按人数在这个基准上撑大；视口装不下的部分走画布滚动/平移（`CanvasPanel`） */
+const GRAPH_BASE_W = 760; // 内容基准宽（＝旧版默认画布量级，viewBox 与真实像素 1:1）
+const GRAPH_BASE_H = 560; // 内容基准高
 
 /** 力导向布局参数：pad＝四周留白（节点名要落在画布内），hubUp＝枢纽（连线最多的人物≈主角）从画布中心往上提的比例 */
 const GRAPH_FORCE_PAD = 58;
@@ -142,10 +142,6 @@ const clampNum = (v: number, lo: number, hi: number): number => (v < lo ? lo : v
 const CHARINFO_H_DEFAULT = 150;
 const CHARINFO_H_MIN = 56;
 const CHARINFO_GRAPH_MIN = 120;
-
-/** v0.4.11+（「适应全图后一直闪」修正）＝视口宽度变化超过这个量才重排力导向布局：
- *  滚动条出现/消失只带来十几 px 的宽度抖动，低于该阈值就交给 `apply()` 重算尺寸即可（见 `lastGraphBoxW`） */
-const GRAPH_RELAYOUT_MIN_DX = 20;
 
 /** 触屏点按＝「有意查看」（v0.4.18+）：非鼠标 pointerdown 之后这个窗口内到达的 mouseenter（Blink 合成的那一下）＝tip **不等停留直接弹**，
  *  否则手机点一下人物要空等 `HOVER_DWELL_MS`＝触屏上 tip 像失灵（桌面悬停才走停留口径） */
@@ -291,11 +287,8 @@ export class RelationshipView extends ItemView {
 	private touchTipAt = 0;
 	private busy = false;
 	private lastSnap: RelSnapshot | null = null;
-	/** v0.4.11+（「适应全图后一直闪」修正）＝上次建图时画布视口的 clientWidth：观察器回调里宽度变化小于
-	 *  `GRAPH_RELAYOUT_MIN_DX` 不重渲染＝滚动条出现/消失带来的十几 px 抖动不再触发「重渲染→再抖动」的反馈环 */
-	private lastGraphBoxW = 0;
-	/** v0.4.18+ 本次建图的**内容框**尺寸（＝svg 的 width/height/viewBox 尺寸）。人数多时它比画布视口大
-	 *  （`graphContentBox` 按比例撑大＝不挤成一团），「适应全图」与自动 fit 都按它算 */
+	/** v0.4.18+ 本次建图的**内容框**尺寸（＝svg 的 width/height/viewBox 尺寸＝固定基准 × `graphContentBox` 撑大倍率）。
+	 *  人数多时它比视口大（不挤成一团），「适应全图」与初始取景都按它算 */
 	private graphContentBoxSize: { W: number; H: number } | null = null;
 	/** v0.4.11+ 「线型说明」图例行是否展开（用户要求＝可折叠；会话内保持不落盘，默认收起）＝收起态只留线型一句话，点开补出加粗规则与操作口径；
 	 *  切换走整帧重渲染＝图高按新固定行高度重取（力导向确定性＝节点位置不跳，只是画布拉高/压矮） */
@@ -314,6 +307,8 @@ export class RelationshipView extends ItemView {
 	private graphZoomHost: HTMLElement | null = null;
 	/** 图视图渲染物（高亮邻接用；每次重渲染重建） */
 	private graphNodeEls = new Map<string, SVGGElement>();
+	/** v0.4.21+ 本次建图的节点坐标（＝力导向输出、与 svg viewBox/画布内容坐标同一系）＝`revealCharacter` 居中定位用；随重渲染重建 */
+	private graphNodePos = new Map<string, { x: number; y: number; r: number }>();
 	private graphEdgeEls: Array<{ el: SVGElement; a: string; b: string }> = [];
 	private graphAdj = new Map<string, Set<string>>();
 	/** 图视图「人物状态」区当前选中角色（会话内保持，不落盘；单击节点设置，× 清除） */
@@ -414,14 +409,10 @@ export class RelationshipView extends ItemView {
 			zoomLabelTitle: "当前缩放倍率（Ctrl|Shift＋滚轮＝以鼠标位置为中心缩放；普通滚轮＝滚动画面）；点一下恢复 100% 并回到原位",
 			min: PANEL_ZOOM_MIN,
 			max: PANEL_ZOOM_MAX,
-			// v0.4.11+ 画布可视区尺寸变了＝重画一次（图尺寸跟着视口走，与场景面板按宽度重排同理）；纯高度变化由 apply() 重算 sizer 已足够。
-			//  阈值门卫（「适应全图后一直闪」修正）＝变化不足一个滚动条宽度不重排：否则「100% 贴边→滚动条抖动→widthChanged→重渲染→再抖动」会闪个不停
-			onResize: () => {
-				if (this.mode !== "graph" || !this.lastSnap) return;
-				const w = this.graphCanvas?.bodyEl.clientWidth ?? 0;
-				if (Math.abs(w - this.lastGraphBoxW) < GRAPH_RELAYOUT_MIN_DX) return;
-				this.renderGraph(this.lastSnap);
-			},
+			// v0.4.20+（用户要求＝「图形不要随着窗口变化而变化」，处理口径照场景面板）＝**不挂 onResize**：
+			//  窗口/分屏/侧栏拖动改变尺寸时，`CanvasPanel` 只做 `apply()`＝重算 sizer 与可滚/可拖限位；
+			//  图的内容尺寸与视口无关（见 graphBoxSize）＝绝不重排、绝不改倍率、绝不自动居中（场景面板同一口径）。
+			//  旧的「宽度真变了就 renderGraph」＝拖一次窗口整张图重跑力导向、圆点与字号都跟着变＝正是本次要消除的行为。
 			onPanStart: () => { this.graphPanning = true; },
 			onPanEnd: (moved) => {
 				this.graphPanning = false;
@@ -469,6 +460,64 @@ export class RelationshipView extends ItemView {
 		} finally {
 			this.busy = false;
 		}
+	}
+
+	/**
+	 * v0.4.21+ **按人物名在面板里定位**（＝仪表盘「人物关系」列表那一行的单击：main.ts 先把面板带到前台再调这里；与 `TimelineView.revealEvent` 同一交互口径）：
+	 * - **图表模式**＝把该节点对到视口中心（`CanvasPanel.centerOnRect`＝只挪视野、不改倍率）＋选中（下方「人物状态」区跟着换人）＋闪烁；
+	 * - **卡片列表模式**＝滚到提到这个人物的第一张关系卡片＋闪烁。
+	 * 目标被当前筛选或折叠的分组挡住＝先复位（清筛选＋全部展开）再找回；面板里根本没有这个人＝Notice 提示并返回 false。
+	 * ⚠️ 只在《人物.md》登记、从没进过任何一条关系的人**定位不到**（面板里既没节点也没卡片）＝仪表盘的列表已经把他们挡在外面。
+	 */
+	async revealCharacter(name: string): Promise<boolean> {
+		const target = name.trim();
+		if (!target || !this.built) return false;
+		let hit = this.findCharEl(target);
+		if (!hit) {
+			this.filterText = ""; // 筛选会整条滤掉关系、也就滤掉了卡片与节点＝先复位再找回（口径同 revealEvent）
+			this.collapsed.clear(); // 列表模式折叠的分组整组隐藏
+			await this.refresh();
+			hit = this.findCharEl(target);
+		}
+		if (!hit) {
+			new Notice(`人物关系里没有「${target}」（可能已改名或删除）`, 5000);
+			return false;
+		}
+		if (this.mode === "graph") {
+			const p = this.graphNodePos.get(hit.name);
+			if (p && this.graphCanvas) {
+				const pad = 44; // 给名字文字留出余量＝居中后标签不会被视口边缘切掉
+				this.graphCanvas.centerOnRect({ x: p.x - p.r - pad, y: p.y - p.r - pad, w: (p.r + pad) * 2, h: (p.r + pad) * 2 });
+			}
+			this.selectedChar = hit.name; // 与单击节点同一套局部刷新＝只加选中描边＋重画状态区，绝不重跑力导向
+			this.charDrawerOpenKeys.clear();
+			this.applySelClass();
+			this.refreshCharInfo();
+		} else {
+			hit.el.scrollIntoView({ block: "center", behavior: "smooth" }); // `scrollIntoView` 挂在 Element 上＝HTML 卡片与 SVG 节点都走得通
+		}
+		this.flashCharEl(hit.el);
+		return true;
+	}
+
+	/** 人物名 → 面板里可定位的 DOM：图表模式＝节点 `<g>`（键＝人物名）；卡片模式＝第一张提到该人物的关系卡片。比对忽略大小写＝与筛选框一致 */
+	private findCharEl(name: string): { el: HTMLElement | SVGGElement; name: string } | null {
+		const key = name.trim().toLowerCase();
+		if (this.mode === "graph") {
+			for (const [n, el] of this.graphNodeEls) if (n.toLowerCase() === key) return { el, name: n };
+			return null;
+		}
+		for (const el of Array.from(this.treeEl.querySelectorAll<HTMLElement>(".aw-rel-name"))) {
+			const text = (el.textContent ?? "").trim();
+			if (text.toLowerCase() === key) return { el: el.closest<HTMLElement>(".aw-rel-card") ?? el, name: text };
+		}
+		return null;
+	}
+
+	/** 给定位到的元素加 `is-aw-reveal` 闪烁 1.2s 后摘除（时间线那边是 `is-tl-target`＝同一口径；重渲染会重建 DOM＝旧元素上的类随之消失） */
+	private flashCharEl(el: HTMLElement | SVGGElement): void {
+		el.addClass("is-aw-reveal");
+		window.setTimeout(() => el.removeClass("is-aw-reveal"), 1200);
 	}
 
 	private render(snap: RelSnapshot): void {
@@ -522,9 +571,10 @@ export class RelationshipView extends ItemView {
 		btns.createEl("button", { text: "刷新" }).addEventListener("click", () => void this.refresh());
 	}
 
-	/** v0.4.18+ 画布被撑大后的**初始取景**（只在视图还是初始态时用，不抢用户手动缩放/平移过的视野）：
-	 *  适应全图后仍看得清（倍率 ≥ `GRAPH_FIT_READABLE_ZOOM`）＝直接看整张图；
-	 *  再大就把文字缩糊＝改按 100% 把内容框中心（≈中心人物）对准视口中央＝先看清一屏，整图交给「适应全图」按钮/双击空白 */
+	/** v0.4.18+ 建图后的**初始取景**（只在视图还是初始态时用，不抢用户手动缩放/平移过的视野）：
+	 *  适应全图后仍看得清（倍率 ≥ `GRAPH_FIT_READABLE_ZOOM`）＝直接看整张图（内容比视口小时＝倍率 100%＋把图摆正到视口中央）；
+	 *  再大就把文字缩糊＝改按 100% 把内容框中心（≈中心人物）对准视口中央＝先看清一屏，整图交给「适应全图」按钮/双击空白
+	 *  v0.4.20+＝不再要求 `box.expanded`：内容尺寸是固定基准（与窗口无关），视口比它小时同样需要摆正 */
 	private frameGraphInitially(W: number, H: number): void {
 		const c = this.graphCanvas;
 		if (!c) return;
@@ -541,13 +591,16 @@ export class RelationshipView extends ItemView {
 		const c = this.graphCanvas;
 		if (!c) return;
 		const box = this.graphContentBoxSize;
-		// v0.4.18+＝图被撑大时「适应全图」＝真的把整张图缩进视口（旧口径回 100%＋回原点＝只回到撑大画布的左上角）；
-		//  没撑大（内容框 ≤ 视口）＝逐字沿用旧行为：100%、平移与滚动归零
-		if (box && (box.W > c.bodyEl.clientWidth || box.H > c.bodyEl.clientHeight)) {
-			c.fitToRect({ x: 0, y: 0, w: box.W, h: box.H }, GRAPH_FIT_PAD);
+		const rect = { x: 0, y: 0, w: box?.W ?? 0, h: box?.H ?? 0 };
+		// v0.4.18+＝内容框比视口大＝「适应全图」真的把整张图缩进视口（旧口径回 100%＋回原点＝只回到撑大画布的左上角）
+		if (box && (rect.w > c.bodyEl.clientWidth || rect.h > c.bodyEl.clientHeight)) {
+			c.fitToRect(rect, GRAPH_FIT_PAD);
 			return;
 		}
-		c.resetView();
+		// v0.4.20+（内容尺寸固定＝图常常比视口小）＝100% ＋把图中心对到视口中心；
+		//  旧口径 resetView()＝平移归零＝小图整体贴到视口左上角，看起来像「图跑偏了」
+		if (box && box.W > 0 && box.H > 0) c.centerOnRect(rect, 1);
+		else c.resetView();
 	}
 
 	/** 主体区按当前展示方式分派：卡片列表（renderTree）或节点连线图（renderGraph） */
@@ -661,16 +714,11 @@ export class RelationshipView extends ItemView {
 	 * 节点按邻接链**倒序**绘制，让枢纽叠在最上层；邻接表 `graphAdj` 改由共用的 `adjacencyMap` 生成。
 	 * 布局与交互全本地计算（不读盘、不加依赖），沿用 `lastSnap` 重渲染。
 	 */
-	/** v0.4.11+（第四轮）画布可视区尺寸＝图的实际尺寸（viewBox＝真实像素，1:1）：直接量独立画布视口 `.aw-rel-canvasbody`
-	 *  （它是恒定 flex 项＝面板高 − 头部/两行图例/分隔条/状态区，sizer 涨缩不影响它）。
-	 *  **前提＝测量前图例/分隔条/状态区已先建好**（flex 分配才到位）。取不到有效值时回落默认 760×560 */
+	/** v0.4.20+（用户要求＝图形不随窗口变化）图的内容尺寸＝**固定基准 760×560**，不再量画布视口
+	 *  （旧口径＝视口宽高，于是拖窗口/换分屏都会让整张图重排、圆点与名字字号跟着变）。
+	 *  viewBox＝真实像素＝画布换算与力导向坐标同一坐标系；视口比它小＝走滚动/平移，比它大＝四周留白（初始取景居中，见 frameGraphInitially） */
 	private graphBoxSize(): { W: number; H: number } {
-		const body = this.graphCanvas?.bodyEl;
-		const availW = body?.clientWidth ?? 0;
-		const availH = body?.clientHeight ?? 0;
-		const W = availW > 0 ? Math.max(GRAPH_MIN_W, availW) : GRAPH_BASE_W;
-		const H = availH > 0 ? Math.max(GRAPH_MIN_H, availH) : GRAPH_BASE_H;
-		return { W, H };
+		return { W: GRAPH_BASE_W, H: GRAPH_BASE_H };
 	}
 
 	/** v0.4.11+（用户报告＝「图表看不到图、只有人物状态区、画面拖不动」的事故修正＋第四轮视口独立化）＝**清空主体时绝不销毁常驻画布视口**。
@@ -698,6 +746,7 @@ export class RelationshipView extends ItemView {
 	private renderGraph(snap: RelSnapshot): void {
 		this.clearBodyKeepingCanvas();
 		this.graphNodeEls.clear();
+		this.graphNodePos.clear(); // v0.4.21+ 坐标表与节点表同生命周期＝`revealCharacter` 不会拿到上一张图的坐标
 		this.graphEdgeEls = [];
 		this.graphAdj.clear();
 		const ph = this.placeholderFor(snap);
@@ -738,7 +787,8 @@ export class RelationshipView extends ItemView {
 		this.renderLegendHelp(legend2);
 		legend2.addEventListener("click", () => {
 			this.legendHelpOpen = !this.legendHelpOpen;
-			if (this.lastSnap) this.renderGraph(this.lastSnap); // 整帧重排＝图面尺寸跟着固定行高度变化（CanvasPanel 保留倍率/平移/滚动限位口径）
+			this.renderLegendHelp(legend2); // v0.4.20+＝只重建这一行的文字：图的内容尺寸与行高无关＝不再整帧重排（旧口径会重跑力导向＝图跳一下）
+			this.graphCanvas?.apply(); // 行高变了＝画布视口高度变了＝重算 sizer 与可滚/可拖限位（观察器随后也会补一次）
 		});
 
 		// 「人物状态」区：固定在图下方，展示单击选中角色的设定信息（来自《人物.md》，未选中时给引导文案）。
@@ -754,15 +804,14 @@ export class RelationshipView extends ItemView {
 
 		const NS = "http://www.w3.org/2000/svg";
 		const mk = (tag: string): SVGElement => this.treeEl.doc.createElementNS(NS, tag); // 用承载元素的 doc＝popout 窗里 SVG 与宿主同一文档（全局 document 造的元素插进去会渲染异常）
-		const view = this.graphBoxSize(); // v0.4.11+＝画布可视区尺寸（viewBox＝真实像素＝画布换算与力导向坐标同一坐标系）
+		const view = this.graphBoxSize(); // v0.4.20+＝固定内容基准 760×560（与窗口无关；viewBox＝真实像素＝画布换算与力导向坐标同一坐标系）
 		// v0.4.18+（用户要求＝「关系网很大时把绘制范围也扩大，不要挤到一团」）＝**内容框**按人数/点大小撑大：
-		//  视口装得下＝逐字沿用视口尺寸（旧行为不变）；装不下＝两轴同比例放大（最多 `CONTENT_EXPAND_CAP` 倍），
+		//  基准装得下＝逐字用基准尺寸；装不下＝两轴同比例放大（最多 `CONTENT_EXPAND_CAP` 倍），
 		//  多出来的一截走画布滚动/平移，并由下面的「初始态自动适应全图」先给看全貌。力导向与 svg 都吃这一对尺寸＝点不再被压扁。
 		const box = graphContentBox(nodes.map((n) => ({ name: n.name, degree: n.degree })), view.W, view.H, { pad: GRAPH_FORCE_PAD });
 		const W = box.W;
 		const H = box.H;
 		this.graphContentBoxSize = { W, H };
-		this.lastGraphBoxW = this.graphCanvas?.bodyEl.clientWidth ?? 0; // 记住本次建图的视口宽＝观察器阈值门卫的基准
 		const cx = W / 2;
 		const cy = H / 2;
 		const svg = mk("svg");
@@ -900,6 +949,7 @@ export class RelationshipView extends ItemView {
 			});
 			svg.appendChild(g);
 			this.graphNodeEls.set(n.name, g as SVGGElement);
+			this.graphNodePos.set(n.name, { x: p.x, y: p.y, r: p.r }); // v0.4.21+ 给「仪表盘点人物＝跳到面板里定位」留的坐标（画布内容坐标＝viewBox 同一系）
 		}
 		// v0.4.11+ **缩放/平移全部交给 `CanvasPanel`（用户三轮反馈后整体重写）**：svg 以真实像素尺寸（=viewBox 尺寸）放进 zoom 层，
 		//  sizer 撑出「内容×倍率」的可滚动范围，缩放走 transform-origin 左上角＋JS 补偿滚动/虚拟平移＝`panel_canvas` 那套**有单测覆盖**的换算。
@@ -910,9 +960,10 @@ export class RelationshipView extends ItemView {
 			this.graphCanvas.setContentWidth(W); // 面板比画布窄时也要撑出横向滚动/拖动范围（apply 取 max(视口宽, 内容宽)＝侧栏较窄时图右缘不会滚不到）
 			this.graphCanvas.zoomEl.appendChild(svg);
 			this.graphCanvas.apply(); // 重渲染后按当前倍率重算 sizer 尺寸（画布视口与三层元素常驻＝倍率与平移在筛选/刷新后保持，跟场景/时间线面板一致）
-			// v0.4.18+＝内容框比视口大（图被撑大）且视图还是初始态（用户没手动缩放/平移过）＝先「适应全图」，
-			//  否则一进来只看到撑大后画布的左上角；用户手动动过就保持他的视野（筛选/刷新不抢）
-			if (box.expanded && this.graphCanvas.viewPristine()) this.frameGraphInitially(W, H);
+			// v0.4.20+＝内容尺寸与窗口无关（固定基准×撑大倍率）⇒ 只要视图还是初始态就先取景一次：
+			//  图比视口小＝100%＋摆正到视口中央（旧口径此时什么都不做＝小图贴在视口左上角、四周大片空白）；
+			//  图比视口大＝看得清就「适应全图」，否则 100% 对准内容中心。用户手动缩放/平移过就不抢他的视野（筛选/刷新同理）
+			if (this.graphCanvas.viewPristine()) this.frameGraphInitially(W, H);
 		}
 
 		// 双击**图面空白处**＝适应全图（`CanvasPanel.resetView()`＝倍率 100%＋平移归零＋滚动回原点）。
