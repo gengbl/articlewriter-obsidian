@@ -455,6 +455,34 @@ export function buildDashboardDailyProgress(todayChars: number, targetWords: num
 }
 
 /**
+ * v0.4.22+「当前状态」四枚数字卡的进度条口径（用户要求＝卡片用进度条表示进度）：
+ * - **总字数不画条**（它只报总量＝没有分母，画条只能靠抄别人的口径）；
+ * - 全书进度＝总字数 ÷ 全书目标（章数 × 每章目标）；章节数＝**达标章数 ÷ 总章数**；今日码字＝今日码字 ÷ 日更额度。
+ * 三个分母都走同一个 `buildDashboardProgress`＝填充封顶 100%、超额照实（读数不封顶）。
+ * **没有分母就不画条**（没设每章目标／没有章节／没设日更额度 → `null`）＝不画一根骗人的空槽，卡上的小字已经在说明原因。
+ */
+export interface DashboardCardMeters {
+	/** 「全书进度」卡 */
+	progress: DashboardProgress | null;
+	/** 「章节数」卡（分母＝总章数、分子＝达标章数） */
+	count: DashboardProgress | null;
+	/** 「今日码字」卡（分母＝日更额度） */
+	today: DashboardProgress | null;
+}
+
+export function buildDashboardCardMeters(m: DashboardModel, h: DashboardChapterHealth): DashboardCardMeters {
+	const bar = (value: number, target: number): DashboardProgress | null => {
+		const p = buildDashboardProgress(value, target);
+		return p.hasBar ? p : null;
+	};
+	return {
+		progress: bar(m.totalWords, m.bookTargetWords),
+		count: h.metCount == null ? null : bar(h.metCount, m.chapterCount),
+		today: bar(m.today?.chars ?? 0, m.dailyTargetWords),
+	};
+}
+
+/**
  * v0.4.21+「今日待办」＝把已算好的聚合数拼成至多 3 条人话（先看有没有开张，再还欠账）。
  * 纯拼装＝零额外读盘；章名带 key＝视图可点开该章正文；文档缺项带 `gapKey`＝视图可点开对应面板（原来这条点了没反应）。
  */

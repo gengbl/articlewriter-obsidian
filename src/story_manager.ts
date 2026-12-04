@@ -1508,18 +1508,18 @@ private emptyState(storyName: string): StoryState {
 	/**
 	 * v0.3.3+ 合并时间轴与大事件：把某书**三层**时间线文档（书级 → 未归卷章节 → 各卷及其章节，readTimelineDocs 顺序）合并为一段提示词用的时间轴文本。
 	 * 条目按 formatTimelineBlock 规范重新序列化（标题行＝时间点＋事件名，字段行 人物/完成/详情/影响/关联/连线），非时间线标题块与非时间点标题块自然丢弃。
-	 * v0.4.21+ 画布字段口径：`- 连线：目标（说明）`＝有语义的**事件间关系**→照常进块（并在块尾加一行口径说明）；`- 横偏移：`＝纯排版的卡片位置→`formatTimelineBlock(e,{layout:false})` 一律不进块。
+	 * v0.4.21+ 画布字段口径：关联（`- 关联：目标（说明）`）＝有语义的**事件间关系**→照常进块（任一关联带说明时在块首加一行口径说明）；`- 横偏移：`＝纯排版的卡片位置→`formatTimelineBlock(e,{layout:false})` 一律不进块。
 	 * 各文档内部保持原层级与先后次序（父子事件相邻、不被全局排序打散）；无有效条目（文档缺失或全是旧式内容）返回空串——调用方据此判定「本书暂无时间线」。
 	 * v0.4.7+ 多时间线：除默认《时间线.md》外还含同容器《时间线-***.md》；出现第二条泳道时按泳道分组并加【时间线：<泳道名>】标题行，便于模型区分不同线索。
 	 */
 	async mergedTimelineText(storyName: string): Promise<string> {
 		const docs = await this.readTimelineDocs(storyName);
 		const lanes = new Map<string, string[]>(); // 泳道名 → 该泳道各文档的条目块（保持文档顺序）
-		let hasLinks = false; // v0.4.21+ 有任一事件带 `- 连线：`＝块尾加一行口径说明，模型才知道这些线是作者手工标的事件间关系
+		let hasRelNotes = false; // v0.4.21+ 有任一关联带说明（`- 关联：甲（关系说明）`）＝块首加一行口径说明，模型才知道括号里的说明是作者手工标的关系语义
 		for (const d of docs) {
 			const entries = doc.parseTimelines(d.text);
-			if (entries.some((e) => e.links?.length)) hasLinks = true;
-			const blocks = entries.map((e) => doc.formatTimelineBlock(e, { layout: false })); // v0.4.21+ 提示词只带语义字段＝`- 连线：`保留、纯排版的 `- 横偏移：` 不进【时间线】块
+			if (entries.some((e) => e.related?.length && Object.keys(e.relatedNotes ?? {}).length)) hasRelNotes = true;
+			const blocks = entries.map((e) => doc.formatTimelineBlock(e, { layout: false })); // v0.4.21+ 提示词只带语义字段＝关联（含说明）保留、纯排版的 `- 横偏移：` 不进【时间线】块
 			if (!blocks.length) continue;
 			const lane = d.lane && d.lane !== "默认" ? d.lane : "默认";
 			const arr = lanes.get(lane) ?? [];
@@ -1527,8 +1527,8 @@ private emptyState(storyName: string): StoryState {
 			lanes.set(lane, arr);
 		}
 		if (!lanes.size) return "";
-		const legend = hasLinks
-			? "注：条目下的 `- 连线：目标事件（关系说明）` 是作者在时间线面板手工连出的**事件间关系**（伏笔呼应／因果／同一场战斗……），写作时不得把已标注的关系写缺或写反。\n\n"
+		const legend = hasRelNotes
+			? "注：条目下的 `- 关联：目标事件（关系说明）` 是作者在时间线面板上手工标出的**事件间关系**（面板据此在两事件间连线；括号内＝伏笔呼应／因果／同一场战斗这类语义），写作时不得把已标注的关系写缺或写反。\n\n"
 			: "";
 		if (lanes.size === 1) return (legend + (lanes.get("默认") ?? []).join("\n")).trim();
 		const out: string[] = [];

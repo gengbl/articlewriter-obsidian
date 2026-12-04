@@ -1,5 +1,6 @@
 /**
- * 时间线面板「手动连线」（`- 连线：`）的纯口径（无 DOM／Obsidian 依赖；消费方＝`timeline_view.ts`，单测＝`timeline_links.test.ts`）。
+ * 时间线面板「关联连线」的纯口径（无 DOM／Obsidian 依赖；消费方＝`timeline_view.ts`，单测＝`timeline_links.test.ts`）。
+ *  事实源＝《时间线.md》的 `- 关联：目标事件（说明）`（v0.4.21+ 用户口径＝「给关联事件绘制连接线，不是另起一个连线属性」＝关联即连线）。
  *
  * 三件事：
  * ① **折叠归并**：父事件折叠后，它隐藏起来的子事件指向外部事件的连线**改由父事件绘出**；
@@ -70,7 +71,7 @@ export function tlVisibleRepresentative(roots: readonly TlLinkNode[], id: string
 	return path[path.length - 1].id;
 }
 
-/** 无序端点对的合并键（A→B 与 B→A 是同一条线）＝投影去重用；面板侧「投影边 → 它归并了哪几条原始连线」的查表也用它（同一个口径） */
+/** 无序端点对的合并键（A→B 与 B→A 是同一条线）＝投影去重用；面板侧「投影边 → 它归并了哪几条原始连线（哪个条目的第几条）」的查表也用它（同一个口径） */
 export function tlLinkKey(a: string, b: string): string {
 	return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
 }
@@ -141,6 +142,40 @@ export function tlAnchorOf(box: TlBox, side: TlAnchor["side"]): TlAnchor {
 /** 条目的横向偏移（《时间线.md》`- 横偏移：`＝**相对父事件**的布局 px）：未写/非法值一律按 0＝只继承父事件位置 */
 export function tlDxOf(r: { dx?: number }): number {
 	return r.dx != null && Number.isFinite(r.dx) ? r.dx : 0;
+}
+
+/** 折线 `d`（`scene_geometry.relEdgePathD` 的输出＝纯 `M`/`L` 直角折线）→ 顶点序列（解析口径同 `polylineMidpoint`） */
+export function tlPolylinePoints(d: string): Array<{ x: number; y: number }> {
+	const nums = d.split(/[ML,\s]+/).filter((s) => s.length > 0).map(Number);
+	const pts: Array<{ x: number; y: number }> = [];
+	for (let i = 0; i + 1 < nums.length; i += 2) {
+		if (!Number.isFinite(nums[i]) || !Number.isFinite(nums[i + 1])) continue;
+		pts.push({ x: nums[i], y: nums[i + 1] });
+	}
+	return pts;
+}
+
+/** 点到折线的最短距离（逐段「点到线段」取最小；不足两点＝Infinity）＝面板「双击关联线上任意一处」的命中判定 */
+export function tlPolylineDistance(pts: readonly { x: number; y: number }[], p: { x: number; y: number }): number {
+	let best = Number.POSITIVE_INFINITY;
+	for (let i = 1; i < pts.length; i++) {
+		const a = pts[i - 1];
+		const b = pts[i];
+		const vx = b.x - a.x;
+		const vy = b.y - a.y;
+		const len2 = vx * vx + vy * vy;
+		const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / len2)) : 0;
+		const d = Math.hypot(p.x - (a.x + vx * t), p.y - (a.y + vy * t));
+		if (d < best) best = d;
+	}
+	return best;
+}
+
+/** 连线上的「再一次按下」算不算同一次双击的第二下（时间差 ≤`maxMs` 且屏幕位移 ≤`maxPx`）＝
+ *  面板据此把「单击线上＝弹菜单」让位给「双击线上＝直接改说明」＝不出现菜单与输入框同屏、也不叠两层菜单 */
+export function tlIsRepeatClick(last: { ms: number; x: number; y: number } | null, now: { ms: number; x: number; y: number }, maxMs: number, maxPx: number): boolean {
+	if (!last) return false;
+	return now.ms - last.ms <= maxMs && Math.hypot(now.x - last.x, now.y - last.y) <= maxPx;
 }
 
 /** 连线落点吸附：在全部卡片（`excludeId`＝起手那张卡片，不吸附到自己）的四边中点里找离 `pt` 最近、

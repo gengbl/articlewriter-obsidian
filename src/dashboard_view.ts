@@ -1,5 +1,5 @@
 import { ItemView, Notice, setIcon, setTooltip, WorkspaceLeaf } from "obsidian";
-import { buildDashboardAtlasHealth, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, resolveDailyPassWords, type DashboardAtlasHealth, type DashboardChapterHealth, type DashboardChapterRef, type DashboardChartUnit, type DashboardForeshadowRow, type DashboardGap, type DashboardModel, type DashboardRhythm } from "./dashboard";
+import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, resolveDailyPassWords, type DashboardAtlasHealth, type DashboardChapterHealth, type DashboardChapterRef, type DashboardChartUnit, type DashboardForeshadowRow, type DashboardGap, type DashboardModel, type DashboardProgress, type DashboardRhythm } from "./dashboard";
 import { sceneTerrainColor, timelinePointEpochMs, timelineTimeText, type ForeshadowItem } from "./md_docs";
 import { buildRelationGraph } from "./relationship_view"; // v0.4.19+ 底部缩略图复用关系面板的聚合口径（同一份节点/边合并规则）
 import type { RelRow, RelSnapshot } from "./relationship_view";
@@ -374,21 +374,44 @@ export class DashboardView extends ItemView {
 		this.renderStructureBar(body, m);
 		this.renderChapterBar(body, m); // v0.4.21+ 体量条下面＝本章进度横条（「写作进度」环块已删）
 
-		// 数字卡＝四枚大数字（总字数 / 章节数 / 今日码字 / 全书进度），窄屏自动换行
+		// 数字卡＝四枚大数字（v0.4.22+ 顺序＝全书进度 / 章节数 / 今日码字 / 总字数），窄屏自动换行
 		const rhythm = buildDashboardRhythm(this.typing, Date.now()); // v0.4.21+ 写作节奏＋完成度预测（都只吃《码字记录.md》的按天聚合＝零额外读盘）
+		// v0.4.22+ 用户要求＝卡片用进度条表示进度：全书进度／章节数／今日码字三根条，口径全在纯函数 `buildDashboardCardMeters`
+		// （总字数＝没有分母＝不画条，它同时是这三根条「完成段」的取色基准；没有分母（无目标/无额度/没设每章目标）＝该格不画条）
+		const meters = buildDashboardCardMeters(m, health);
 		const tiles = body.createDiv({ cls: "aw-db-tiles" });
-		this.tile(tiles, "总字数", m.totalWords.toLocaleString(), m.totalChars != null ? `含标点 ${m.totalChars.toLocaleString()} 字` : "", "chars");
-		// v0.4.21+「全书进度」挪到第二格＝用户要求；数字不封顶（与「本章进度」横条同一口径＝不撒谎）；副标题挂目标字数＋「按近期日均还要多少天」（F）
-		this.tile(tiles, "全书进度", `${String(Math.round(m.bookProgress * 100))}%`, this.progressSub(m, rhythm), "progress");
+		// v0.4.22+ 用户要求＝「总字数」挪到四枚卡的最后面，其余三枚依次前挪＝顺序＝全书进度 → 章节数 → 今日码字 → 总字数
+		// （「全书进度」的百分比不封顶（与「本章进度」横条同一口径＝不撒谎）；副标题挂目标字数＋「按近期日均还要多少天」（F））
+		const pct = `${String(Math.round(m.bookProgress * 100))}%`;
+		const pSub = this.progressSub(m, rhythm);
+		this.tile(tiles, "全书进度", pct, pSub, "progress",
+			this.tileTip("全书进度", pct, pSub, meters.progress
+				? "进度条＝总字数 ÷ 全书目标（章数 × 每章目标），超过 100% 填满"
+				: "没有每章目标＝算不出全书目标，这张卡不画进度条"),
+			meters.progress);
 		// v0.4.21+ 副行改报「达标 / 未达标章数」＝直接回答「这些章里有几章够字数」；没设每章目标才退回卷数／未归卷口径
 		const countSub = health.metCount != null && health.unmetCount != null
 			? `达标 ${String(health.metCount)} 章 · 未达标 ${String(health.unmetCount)} 章`
 			: m.useVolumes
 				? `${String(m.volumes.length)} 卷${m.unassignedChapters ? ` · ${String(m.unassignedChapters)} 章未归卷` : ""}`
 				: "无卷模式";
-		this.tile(tiles, "章节数", `${String(m.chapterCount)} 章`, countSub, "count", health.metCount != null ? this.countTip(m, health) : undefined);
-		this.tile(tiles, "今日码字", m.today ? m.today.chars.toLocaleString() : "0", m.today ? `码字 ${durText(m.today.activeMs)}${m.today.live ? "（进行中）" : ""}` : "今天还没有记录", "today");
+		this.tile(tiles, "章节数", `${String(m.chapterCount)} 章`, countSub, "count",
+			[health.metCount != null ? this.countTip(m, health) : "", meters.count ? "进度条＝达标章数 ÷ 总章数（达标＝字数 ≥ 每章目标）" : "没有每章目标＝谈不上达标，这张卡不画进度条"].filter(Boolean).join("\n"),
+			meters.count);
+		const todaySub = m.today ? `码字 ${durText(m.today.activeMs)}${m.today.live ? "（进行中）" : ""}` : "今天还没有记录";
+		this.tile(tiles, "今日码字", m.today ? m.today.chars.toLocaleString() : "0", todaySub, "today",
+			this.tileTip("今日码字", m.today ? m.today.chars.toLocaleString() : "0", todaySub, meters.today
+				? `进度条＝今日码字 ÷ 日更额度 ${m.dailyTargetWords.toLocaleString()} 字（点「码字统计」块的「今日额度」行可改）`
+				: "没设日更额度＝没有分母，这张卡不画进度条（点「码字统计」块的「今日额度」行设置）"),
+			meters.today);
+		// v0.4.22+「总字数」＝最后一枚（用户要求）；没有分母＝不画条，但它是前面三根条「完成段」的取色基准
+		this.tile(tiles, "总字数", m.totalWords.toLocaleString(), m.totalChars != null ? `含标点 ${m.totalChars.toLocaleString()} 字` : "", "chars");
 		// v0.4.21+ 全局美化＝删掉独立的「当前位置」一行：章名与「字数/目标」在上面的「本章进度」行里已经写过一遍（同一屏出现两遍＝噪音），卷名并进本章进度那行
+	}
+
+	/** 卡片 tip＝标签＋读数＋副行＋（有进度条时）进度条口径一行（四枚卡共用同一措辞结构） */
+	private tileTip(k: string, v: string, sub: string, bar?: string): string {
+		return [`${k} ${v}`, sub, bar].filter(Boolean).join("\n");
 	}
 
 	/** 「全书进度」卡的小字＝目标字数 ＋（有近期日均时）按日均还要多少天到目标 */
@@ -530,13 +553,20 @@ export class DashboardView extends ItemView {
 		row.addEventListener("click", () => this.src.openPanel?.(panel));
 	}
 
-	/** 数字卡：小标签（前置色点）＋大数字＋可选小字说明（四枚共用同一结构＝flex 平分/换行，`tone` 只换色点与数字强调色） */
-	private tile(parent: HTMLElement, k: string, v: string, sub: string, tone: "chars" | "count" | "today" | "progress", tip?: string): void {
+	/** 数字卡：小标签（前置色点）＋大数字＋**可选进度条**＋可选小字说明（四枚共用同一结构＝flex 平分/换行，`tone` 只换色点与数字强调色） */
+	private tile(parent: HTMLElement, k: string, v: string, sub: string, tone: "chars" | "count" | "today" | "progress", tip?: string, meter?: DashboardProgress | null): void {
 		const t = parent.createDiv({ cls: `aw-db-tile is-tone-${tone}` });
 		const lab = t.createDiv({ cls: "aw-db-tile-k" });
 		lab.createSpan({ cls: "aw-db-tile-dot" });
 		lab.appendText(k);
 		t.createDiv({ text: v, cls: "aw-db-tile-v" });
+		// v0.4.22+ 卡上的进度条（用户要求＝四枚卡片用进度条表示进度）＝复用共用件 `.aw-db-meter`，`.is-tile` 只换配色：
+		// 完成段＝`--aw-db-bar-fill`（＝「总字数」那枚 tone＝用户要求「完成颜色和总字数一致」）；
+		// 未完成段＝`--aw-db-bar-rest`（＝「本章进度」那根条用的浅色＝用户要求「未完成部分与完成部分有对比」）
+		if (meter) {
+			const fill = t.createDiv({ cls: "aw-db-meter is-tile" }).createDiv({ cls: "aw-db-meter-fill" });
+			fill.style.width = `${(meter.fill * 100).toFixed(2)}%`;
+		}
 		if (sub) t.createDiv({ text: sub, cls: "aw-db-tile-sub" });
 		// 副行最多两行（超出＝省略号）＝卡高一致；完整文案挂 tip
 		if (tip) setTooltip(t, tip);

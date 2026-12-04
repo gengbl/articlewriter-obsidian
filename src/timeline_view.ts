@@ -1,7 +1,7 @@
 import { ItemView, Menu, Notice, setTooltip, TFile, WorkspaceLeaf, type MarkdownView } from "obsidian";
-import { deleteTimelineBlock, insertTimelineBlock, parseTimelineHeading, parseTimelineTime, rewriteTimelineEntryTimes, rewriteTimelineLinks, rewriteTimelineOffset, docRelPath, docLocationLabel, shiftTimelinePointBy, timelinePointEpochMs, timelineTimeText, updateTimelineBlock, TIMELINE_DAY_MS, type TimelineEntry, type TimelineEntryInput, type TimelinePoint, type TimelineTimeMove, type TimelineUnit, type TlLink } from "./md_docs";
+import { deleteTimelineBlock, insertTimelineBlock, parseTimelineHeading, parseTimelineTime, rewriteTimelineEntryTimes, rewriteTimelineRelated, rewriteTimelineOffset, tlRelatedItems, docRelPath, docLocationLabel, shiftTimelinePointBy, timelinePointEpochMs, timelineTimeText, updateTimelineBlock, TIMELINE_DAY_MS, type TimelineEntry, type TimelineEntryInput, type TimelinePoint, type TimelineTimeMove, type TimelineUnit, type TlLink } from "./md_docs";
 import { ConfirmModal, EventEditModal, TextInputModal, type EventEditResult } from "./modals"; // v0.3.3+ 合并大事件：面板承担原事件树面板的新增/编辑/删除/完成切换；v0.4.21+ 连线说明输入用共用 TextInputModal
-import { nearestTlAnchor, projectTlLinks, tlAnchorOf, tlDxOf, tlIsAncestorPair, tlLinkKey, type TlAnchor, type TlBox, type TlLinkEdge, type TlLinkNode, type TlRawLink } from "./timeline_links"; // v0.4.21+ 连线折叠归并＋四边中点锚点＋横偏移口径（纯函数＋单测）
+import { nearestTlAnchor, projectTlLinks, tlAnchorOf, tlDxOf, tlIsAncestorPair, tlIsRepeatClick, tlLinkKey, tlPolylineDistance, tlPolylinePoints, type TlAnchor, type TlBox, type TlLinkEdge, type TlLinkNode, type TlRawLink } from "./timeline_links"; // v0.4.21+ 连线折叠归并＋四边中点锚点＋横偏移口径＋折线命中判定（纯函数＋单测）
 import { polylineMidpoint, relEdgePathD } from "./scene_geometry"; // v0.4.21+ 连线走线与中点定位与场景面板共用同一份纯函数（就近选边折线）
 import { buildOutlineTree, countSubtree, flattenOutlineOrdered, subtreeHas, type OutlineNode } from "./outline_tree"; // v0.3.1+：轮廓树算法与事件树面板共用（v0.4.9+ 树挂视图另用 subtreeHas 剪枝；v0.4.11+ flattenOutlineOrdered＝全局时间序压平）
 import { CanvasPanel } from "./panel_canvas"; // v0.3.1+：缩放/平移画布设施与事件树面板共用
@@ -136,11 +136,24 @@ const TL_HOLD_MS = 400;
 const TL_HOLD_MOVE_PX = 10; // 长按判定期间手指允许的最大位移（超过＝用户在滚动页面＝取消「抓住」）
 
 /** 底部汇总行末尾的拖动手势提示（同一文案也写进《使用说明》＝口径唯一） */
-const TL_DRAG_HINT = "改时间点：按住 Ctrl/⌘ 再上下拖卡片 · 左右拖＝改卡片横向位置 · 手机长按时间徽章抓住再拖 · 从卡片四边中点拖到另一张卡片＝连线";
+const TL_DRAG_HINT = "改时间点：按住 Ctrl/⌘ 再上下拖卡片 · 左右拖＝改卡片横向位置 · 手机长按时间徽章抓住再拖 · 从卡片四边中点拖到另一张卡片＝加关联（画连接线）· 单击关联线＝改关联/双击＝直接改说明";
 
 /** v0.4.21+ 手动连线：松手时把橡皮筋**吸附**到目标卡片某个引出点（四边中点）的最大距离（布局 px）＝
  *  超出此距离＝松手处没有可连的卡片＝放弃这条线。取 48px≈卡片高的 1/2、够贴到相邻卡片边缘 */
 const TL_LINK_SNAP_PX = 48;
+
+/** v0.4.21+ 「单击/双击关联线＝改关联」的命中容差（布局 px）＝离折线（任何一段）不超过这么近就算点在这条线上。
+ *  可见线只有 1.5px，纯按描边判定根本点不中；再宽就会抢走「双击空白＝别的手势」，故取 9px≈一指的半宽 */
+const TL_LINK_HIT_PX = 9;
+
+/** v0.4.21+ 连线上的单击／双击如何分家：两次左键按下相隔 ≤`TL_EDGE_REPEAT_MS` 且位置相差 ≤`TL_EDGE_REPEAT_PX`（屏幕 px）
+ *  ＝判定为同一次双击的第二下＝把刚弹出的菜单收掉、不再弹新的，交给「双击＝直接改说明」 */
+const TL_EDGE_REPEAT_MS = 350;
+const TL_EDGE_REPEAT_PX = 8;
+
+/** 从**线上**点出来的菜单要往右下挪开指针这么多屏幕 px＝菜单不压在光标下：
+ *  否则双击的第二下落在菜单项上（＝误选第一项），也轮不到 list 收到第二次 click/dblclick */
+const TL_EDGE_MENU_OFF_PX = 14;
 
 /**
  * 时间线面板（自定义 ItemView，可停靠任意区域、重载保留位置）：
@@ -181,13 +194,18 @@ export class TimelineView extends ItemView {
 	// 事件编辑支撑（v0.3.3+ 合并大事件）：条目 id → 条目行元素（关联 chip 跳转后高亮闪烁定位）；「事件名（小写 trim）→ 行 id」关联索引（renderBody 每趟重建，仅带事件名的条目入索引）
 	private nodeEls = new Map<string, HTMLElement>();
 	private relatedIndex = new Map<string, string>();
-	// v0.4.21+ 画布化（手动连线 `- 连线：` ＋横向偏移 `- 横偏移：`）：
-	private rowById = new Map<string, TlRow>(); // 行 id → 行（连线标签菜单要按 id 找回条目与它 `links` 里的下标才能写回）
-	private linkIndex = new Map<string, string>(); // 事件名（小写 trim）→ 行 id＝`- 连线：` 的目标解析口径（同 relatedIndex，但覆盖折叠中的条目）
+	// v0.4.21+ 画布化（关联连线＝`- 关联：名（说明）` ＋横向偏移 `- 横偏移：`）：
+	private rowById = new Map<string, TlRow>(); // 行 id → 行（连线标签菜单要按 id 找回条目与它关联列表里的下标才能写回）
+	private linkIndex = new Map<string, string>(); // 事件名（小写 trim）→ 行 id＝关联目标解析口径（同 relatedIndex，但覆盖折叠中的条目）
 	private linkBoxes = new Map<string, TlBox>(); // 行 id → 卡片矩形（list 内布局坐标）＝layoutTlLanes 实测写入＝连线端点／四边引出点／落点吸附共用的几何
 	private linkSvg: SVGSVGElement | null = null; // 本次渲染的连线层（绝对定位、沉在卡片下层；重渲染随 zoomEl 一起拆）
 	private linkChipLayer: HTMLElement | null = null; // 连线标签层（DOM chip＝承载 setTooltip 与点击菜单，故不能沉到下层）
 	private linkSources = new Map<string, Array<{ rowId: string; linkIdx: number }>>(); // 投影边（`tlLinkKey`）→ 它归并了哪几条原始连线（折叠归并后一条可见线可能代表多条）
+	private linkHitEdges: { edge: TlLinkEdge; pts: Array<{ x: number; y: number }> }[] = []; // 本次绘制的连线（端点已展平成折线顶点）＝「单击/双击线上任意一处＝改关联」的几何命中判定表
+	private tlEdgeMenu: Menu | null = null; // 单击连线/标签弹出的那个菜单（同一时刻只允许一个＝弹新的之前必先收旧的）
+	private tlEdgeMenuEl: Element | null = null; // 那个菜单挂到文档 body 上的根元素（`.menu`）＝`hide()` 没拆干净时硬摘用（实测会叠出好几层）
+	private tlEdgeMenuOff: (() => void) | null = null; // 「点菜单外面即收起」监听的摘除函数（必须成对摘除＝不留野监听）
+	private tlEdgeClick: { ms: number; x: number; y: number } | null = null; // 上一次「单击在连线上」的时间与屏幕坐标＝判定第二下（＝双击的第二击）用
 	private linkTrees: TlLinkNode[] = []; // 本次渲染的轮廓树（`{id,children}` 口径）＝折叠归并、祖孙不连线判定与新建连线挡重共用同一份结构
 	private tlLinkDrag: { row: TlRow; box: TlBox; side: TlAnchor["side"]; temp: SVGPathElement; targetId: string | null } | null = null; // 正在拖的橡皮筋（起手卡片＋起手那个引出点）
 	// 时间比例间距的本次渲染趟状态（renderBody 每趟开头重置，随同步 DFS 渲染逐条推进）：是否启用＋上一条已渲染条目的毫秒时刻
@@ -267,6 +285,7 @@ export class TimelineView extends ItemView {
 		window.removeEventListener("blur", this.onModBlur);
 		this.clearTlHold(); // 关闭前收尾：长按定时器与「已抓住」卡片/提示浮标一并清掉（浮标挂 rootEl，DOM 即将整体拆除）
 		this.clearTlLinkDrag(); // v0.4.21+ 正在拖的连线橡皮筋同摘（document 级监听不随面板拆除自动消失＝摘干净才不会下一次打开时误判「正在连线」）
+		this.hideTlEdgeMenu(); // 连线菜单的「点外面即收起」监听同样挂在文档上＝面板关闭必须摘掉，否则菜单收不掉、监听也漏到下一次打开
 		this.canvas?.dispose(); // v0.4.3+：断开尺寸观察器（避免观察器持有已移除的 DOM）
 	}
 
@@ -454,7 +473,7 @@ export class TimelineView extends ItemView {
 		const visible = this.laneFilter ? snap.rows.filter((r) => r.lane === this.laneFilter) : snap.rows;
 		// 关联 chip 的跳转索引：带事件名（或无名条目按详情首行推导的显示名，tlRowName）的条目入索引（v0.4.7+ 无名条目也可被关联命中）
 		this.relatedIndex.clear();
-		// v0.4.21+ 手动连线的目标索引：同样按**事件名**（`- 连线：` 与 `- 关联：` 同一口径），但要把折叠隐藏的子事件也收进来（＝连线归并到父事件绘制时目标仍解析得到）；
+		// v0.4.21+ 关联连线（＝连线）的目标索引：同样按**事件名**（`- 关联：` 的口径），但要把折叠隐藏的子事件也收进来（＝连线归并到父事件绘制时目标仍解析得到）；
 		// 只收当前泳道筛选下的条目＝跨泳道的连线在当前视图不画（行本身都不在树上，见 drawTlLinks）
 		this.linkIndex.clear();
 		this.rowById.clear();
@@ -720,7 +739,7 @@ export class TimelineView extends ItemView {
 		else this.collapsedIds.add(id);
 	}
 
-	// ---------- v0.4.21+ 手动连线（《时间线.md》`- 连线：目标事件（说明）`）：折叠归并绘制＋四边中点引出点＋橡皮筋连线 ----------
+	// ---------- v0.4.21+ 关联连线（《时间线.md》`- 关联：目标事件（说明）`）：折叠归并绘制＋四边中点引出点＋橡皮筋新建关联 ----------
 
 	/** TlNode 轮廓树 → 连线投影要的最小结构（`{id, children}`＝`timeline_links` 纯函数的入参口径；每次渲染现建，条目量级很小） */
 	private tlLinkTrees(roots: TlNode[]): TlLinkNode[] {
@@ -728,21 +747,25 @@ export class TimelineView extends ItemView {
 		return roots.map(walk);
 	}
 
-	/** 画本次视图的全部连线（**必须排在 `layoutTlLanes` 之后**＝端点取刚实测的卡片矩形 `linkBoxes`）：
-	 *  ① 原始连线＝轮廓树里**全部**条目（含折叠隐藏的子事件）的 `- 连线：`，目标按**事件名**查 `linkIndex`（查不到＝同名事件不在当前视图＝这条不画）；
+	/** 画本次视图的全部**关联连接线**（v0.4.21+ 用户口径＝「给关联事件绘制连接线，不是另起一个连线属性」＝`- 关联：` 就是连线的事实源；**必须排在 `layoutTlLanes` 之后**＝端点取刚实测的卡片矩形 `linkBoxes`）：
+	 *  ① 原始连线＝轮廓树里**全部**条目（含折叠隐藏的子事件）的关联项（`tlRelatedItems`＝`related`＋`relatedNotes`），目标按**事件名**查 `linkIndex`
+	 *     （查不到＝那是个面板里不存在的事件名/不在当前泳道＝chip 照旧置灰、这条线不画）；
 	 *  ② `projectTlLinks` 做折叠归并：子事件指向外部的线**改由最靠上的可见祖先绘出**、结构上的祖孙之间不画（层级已有子时间线轨道）、
 	 *     归并后塌成同一个点（＝父子/同一折叠子树内部）不画、同一对可见端点的多条线合成一条（说明并列）；
 	 *  ③ 走线复用场景面板同一份 `relEdgePathD`（几何就近选边的直角折线，**边侧不落盘**）、标签走 `polylineMidpoint` 挂折线中点；
-	 *  ④ 线本身 `pointer-events:none` 且 `z-index:-1` 沉在卡片下层（同 `.aw-tl-rail`＝不抢拖卡片/平移视野）；只有 DOM 标签 chip 可点＝弹「改说明／删除连线」菜单（`setTooltip` 只吃 HTMLElement＝标签必须是 DOM 而非 svg text）。 */
+	 *  ④ 线本身 `pointer-events:none` 且 `z-index:-1` 沉在卡片下层（同 `.aw-tl-rail`＝不抢拖卡片/平移视野）；DOM 标签 chip 可点＝弹「改关联说明／删除关联」菜单；
+	 *     同时记下每条线的折线顶点（`linkHitEdges`）＝**单击线上任意一处**弹该边的菜单、**双击**直接弹「关联说明」输入框（几何命中，见 `tlEdgeAt`）；
+	 *     标签必须是 DOM 而非 svg text＝`setTooltip` 只吃 HTMLElement。 */
 	private drawTlLinks(list: HTMLElement, roots: TlNode[], contentW: number): void {
 		this.linkSvg = null;
 		this.linkChipLayer = null;
 		this.linkTrees = this.tlLinkTrees(roots); // 无条件建＝`createLink` 的「祖孙不给连线」判定与投影共用同一份结构（哪怕本次一条连线都没有）
 		this.linkSources.clear();
+		this.linkHitEdges = [];
 		const raw: TlRawLink[] = [];
 		const collect = (n: TlNode): void => {
-			const links = n.item.links;
-			if (links?.length) {
+			const links = tlRelatedItems(n.item.related, n.item.relatedNotes); // v0.4.21+ 用户口径＝**关联即连线**：`- 关联：` 里能解析到事件名的项就地绘制连接线，不另设字段
+			if (links.length) {
 				for (let i = 0; i < links.length; i++) {
 					const to = this.linkIndex.get(links[i].to.trim().toLowerCase());
 					if (!to || to === n.item.id) continue; // 目标名解析不到（事件被删/不在当前泳道）或自连＝不画
@@ -770,6 +793,9 @@ export class TimelineView extends ItemView {
 		chips.style.width = `${String(w)}px`;
 		chips.style.height = `${String(h)}px`;
 		this.linkChipLayer = chips;
+		list.addEventListener("click", (ev: MouseEvent) => this.onTlEdgeClick(ev)); // 「单击关联线上任意一处＝弹该边的菜单」
+		list.addEventListener("dblclick", (ev: MouseEvent) => this.onTlEdgeDblClick(ev)); // 「双击关联线上任意一处＝直接改说明」；两者都按几何判定（见 `tlEdgeAt`＝线本身照旧完全不吃指针）
+		this.hideTlEdgeMenu(); // 本次重绘＝上一个菜单（若还开着）随旧 DOM 一起作废
 		if (!raw.length) return;
 		const edges = projectTlLinks(this.linkTrees, raw, this.collapsedIds);
 		for (const e of edges) {
@@ -779,6 +805,8 @@ export class TimelineView extends ItemView {
 			const d = relEdgePathD(a, b);
 			if (!d) continue;
 			svg.createSvg("path", { cls: "aw-tl-link-edge", attr: { d } });
+			// 记下这条线的顶点＝面板侧「**单击/双击线上任意一处**＝改关联」的命中判定用（见 `tlEdgeAt`）
+			this.linkHitEdges.push({ edge: e, pts: tlPolylinePoints(d) });
 			const note = e.notes.join("、");
 			const chip = chips.createDiv({ cls: `aw-tl-link-chip${note ? "" : " is-tl-link-blank"}`, text: note || "·" });
 			const mid = polylineMidpoint(d); // 折线按总段长取半＝与场景面板同一口径
@@ -787,107 +815,233 @@ export class TimelineView extends ItemView {
 				chip.style.top = `${String(Math.round(mid.y))}px`;
 			}
 			setTooltip(chip, this.linkTip(e));
-			chip.addEventListener("click", (ev: MouseEvent) => { ev.stopPropagation(); this.openLinkMenu(ev, e); });
+			chip.addEventListener("click", (ev: MouseEvent) => { ev.stopPropagation(); this.onLinkClick(ev, e, 0); }); // 标签＝菜单尖对准指针；线上的点击见 `onTlEdgeClick`（要让开指针）
 			chip.addEventListener("dblclick", (ev: MouseEvent) => ev.stopPropagation()); // 标签上的双击不弹编辑弹窗
 		}
 	}
 
-	/** 连线标签的悬停说明：两端事件名＋归并的说明文字＋（折叠归并时）它代表几条原始连线 */
+	/** 条目的关联项列表（`related`＋按名保存的 `relatedNotes` → `{to,note}[]`）＝连线与写回的统一口径 */
+	private relItemsOf(row: TlRow): TlLink[] {
+		return tlRelatedItems(row.related, row.relatedNotes);
+	}
+
+	/** 连线标签的悬停说明：两端事件名＋关联说明＋（折叠归并时）它代表几条关联 */
 	private linkTip(e: TlLinkEdge): string {
 		const name = (id: string): string => {
 			const r = this.rowById.get(id);
 			return r ? tlRowName(r) || timelineTimeText(r) : "?";
 		};
-		const merged = e.count > 1 ? `｜折叠归并了 ${String(e.count)} 条连线` : "";
+		const merged = e.count > 1 ? `｜折叠归并了 ${String(e.count)} 条关联` : "";
 		const notes = e.notes.length ? `（说明：${e.notes.join("、")}）` : "（无说明）";
-		return `连线：${name(e.fromId)} ↔ ${name(e.toId)}${notes}${merged}｜点击可改说明或删除`;
+		return `关联：${name(e.fromId)} ↔ ${name(e.toId)}${notes}${merged}｜单击这条线＝弹菜单，双击＝直接改说明`;
 	}
 
-	/** 连线标签点击菜单＝连线唯一的编辑入口（卡片上的 `- 连线：` 行不在卡面显示）。
-	 *  折叠归并后一条可见线可能代表多条原始连线（不同条目各写一条）＝逐条列出「改说明／删除」，写回精确到「哪个条目的第几条」 */
-	private openLinkMenu(ev: MouseEvent, edge: TlLinkEdge): void {
+	/** 连线标签点击菜单＝关联连线的编辑入口（卡片上的关联 chip 只管跳转，说明在这里改）。
+	 *  折叠归并后一条可见线可能代表多条关联（不同条目各写一条）＝逐条列出「改说明／删除」，写回精确到「哪个条目的第几条」。
+	 *  `off`＝菜单相对指针的偏移（**从线上点出来的菜单必须让开指针**＝否则它正压在光标下，双击的第二下会点在菜单项上，
+	 *  而不是收起菜单交给「双击＝直接改说明」；标签那颗沿用原口径＝菜单尖对准指针＝传 0） */
+	private openLinkMenu(ev: MouseEvent, edge: TlLinkEdge, off: number): void {
 		const srcs = this.linkSources.get(tlLinkKey(edge.fromId, edge.toId)) ?? [];
 		const items = srcs
 			.map((s) => ({ row: this.rowById.get(s.rowId), idx: s.linkIdx }))
 			.filter((x): x is { row: TlRow; idx: number } => {
 				const r = x.row;
-				return !!r && !!r.links && !!r.links[x.idx];
+				return !!r && x.idx < this.relItemsOf(r).length;
 			});
-		if (!items.length) { new Notice("这条连线已不可写回（原文可能已变化），请点「刷新」后再操作"); return; }
+		if (!items.length) { new Notice("这条关联已不可写回（原文可能已变化），请点「刷新」后再操作"); return; }
+		this.hideTlEdgeMenu(); // **任何时候最多只有一层菜单**＝先把上一个彻底收掉（含它那条「点外面即收起」监听）
 		const menu = new Menu();
+		// 强制走 Obsidian 的 DOM 菜单（不用系统原生菜单）：原生菜单由系统弹，`Menu.hide()` 够不着它＝
+		// 「再点一次＝先收旧的」这套生命周期全部失效＝连点连线标签会叠出好几层菜单（用户实测报的坑）
+		menu.setUseNativeMenu(false);
 		for (const it of items) {
-			const link = it.row.links?.[it.idx];
+			const link = this.relItemsOf(it.row)[it.idx];
 			if (!link) continue;
 			const note = link.note?.trim() ?? "";
 			const owner = items.length > 1 ? `（来自「${tlRowName(it.row) || timelineTimeText(it.row)}」）` : "";
 			const tag = `${note ? `「${note}」` : "（无说明）"}${owner}`;
-			menu.addItem((mi) => mi.setTitle(`改说明 ${tag}`).setIcon("pencil").onClick(() => void this.editLinkNote(it.row, it.idx)));
-			menu.addItem((mi) => mi.setTitle(`删除连线 ${tag}`).setIcon("trash").onClick(() => void this.deleteLink(it.row, it.idx)));
+			menu.addItem((mi) => mi.setTitle(`改关联说明 ${tag}`).setIcon("pencil").onClick(() => void this.editLinkNote(it.row, it.idx)));
+			menu.addItem((mi) => mi.setTitle(`删除关联 ${tag}`).setIcon("trash").onClick(() => void this.deleteLink(it.row, it.idx)));
 		}
-		menu.showAtPosition({ x: ev.x, y: ev.y });
+		menu.onHide(() => {
+			// Obsidian 任何路径收起（点菜单项／Esc／点外面）＝我们的引用与监听一起归零＝不会对已拆的菜单再 hide，也不留野监听
+			if (this.tlEdgeMenu !== menu) return; // 已被更新的菜单接手＝不动状态（否则会摘掉新菜单那条监听）
+			this.tlEdgeMenu = null;
+			this.tlEdgeMenuEl = null;
+			this.disarmEdgeMenuDismiss();
+		});
+		const doc = this.bodyEl.doc; // 面板所在文档（面板在独立窗口里时＝那个窗口的 document）
+		const before = Array.from(doc.body.querySelectorAll(".menu"));
+		menu.showAtPosition({ x: ev.x + off, y: ev.y + off }, doc); // 明确投给面板所在文档＝不会投到别的窗口去
+		this.tlEdgeMenu = menu;
+		// 记下本次挂上去的那颗 `.menu`（前后差集＝不认错别的菜单）＝`hide()` 拆不干净时硬摘用
+		this.tlEdgeMenuEl = Array.from(doc.body.querySelectorAll(".menu")).find((el) => !before.includes(el)) ?? null;
+		this.armEdgeMenuDismiss();
 	}
 
-	/** 改一条连线的说明（留空＝删掉说明、只留线）：复用共用 `TextInputModal`（空串也照样提交＝留空合法） */
+	/** 「点菜单外面即收起」＝我们在**面板所在文档**上自己补一道（capture 阶段 `pointerdown`＝比 click 早，
+	 *  所以「再点一次连线/标签」一定是先收旧的再弹新的＝结构上不可能叠层）。
+	 *  为什么不只靠 Obsidian 自带的收起：它把监听注册在 `activeWindow` 上（面板在独立窗口/焦点在别的窗时收不到本窗的按下）
+	 *  且原生菜单路径下压根不注册＝实测「鼠标移动/点别处都不收、再点一次又冒出一个」 */
+	private armEdgeMenuDismiss(): void {
+		this.disarmEdgeMenuDismiss();
+		const doc = this.bodyEl.doc;
+		const onDown = (ev: UIEvent): void => { // UIEvent＝Obsidian 给事件补的 `targetNode`（跨窗口安全＝`instanceOf` 判定）
+			const t = ev.targetNode;
+			const el = t ? (t.instanceOf(HTMLElement) ? t : t.parentElement) : null;
+			if (el && el.closest(".menu")) return; // 点在菜单内部＝让菜单项自己的 click 走完（这里收了就点不到项了）
+			this.hideTlEdgeMenu();
+		};
+		doc.addEventListener("pointerdown", onDown, true);
+		this.tlEdgeMenuOff = () => doc.removeEventListener("pointerdown", onDown, true);
+	}
+
+	/** 摘掉那条「点外面即收起」监听（幂等） */
+	private disarmEdgeMenuDismiss(): void {
+		if (!this.tlEdgeMenuOff) return;
+		this.tlEdgeMenuOff();
+		this.tlEdgeMenuOff = null;
+	}
+
+	/** 收起连线/标签弹出的菜单＝三层兜底：摘监听 → `Menu.hide()` → 还挂在页面上就硬摘 DOM
+	 *  （用户报的「叠出好几个菜单」＝菜单收不掉，宁可硬摘也不能留残影） */
+	private hideTlEdgeMenu(): void {
+		this.disarmEdgeMenuDismiss(); // 先摘监听＝自己收自己不会递归
+		const menu = this.tlEdgeMenu;
+		const el = this.tlEdgeMenuEl;
+		this.tlEdgeMenu = null;
+		this.tlEdgeMenuEl = null;
+		if (!menu) return;
+		menu.hide();
+		if (el && el.isConnected) el.detach(); // `hide()` 没拆干净（实测的叠层残影）＝硬摘
+	}
+
+	/** 双击**线本身**（折线任意一段，几何命中＝见 `onTlEdgeDblClick`）＝直接弹「关联说明」输入框
+	 *  （v0.4.21+ 用户要求＝「在关联线上双击关联线的任何一处都能弹出修改关联说明框」＝不必再瞄准折线中点那颗小标签）。
+	 *  折叠归并后一条可见线可能代表多条关联（不同条目各写一条）＝这时没法只改一条，退化成弹标签菜单逐条列出 */
+	private editRelFromEdge(ev: MouseEvent, edge: TlLinkEdge): void {
+		const srcs = this.linkSources.get(tlLinkKey(edge.fromId, edge.toId)) ?? [];
+		const one = srcs.length === 1 ? this.rowById.get(srcs[0].rowId) : undefined;
+		if (!one || srcs[0].linkIdx >= this.relItemsOf(one).length) { this.openLinkMenu(ev, edge, TL_EDGE_MENU_OFF_PX); return; }
+		void this.editLinkNote(one, srcs[0].linkIdx);
+	}
+
+	/** 命中 `TL_LINK_HIT_PX` 容差内最近的那条连线（**几何**判定＝`linkHitEdges`＋`tlPolylineDistance`）。
+	 *  为什么不给线加可点的描边：可见线那层 `pointer-events:none`＋`z-index:-1`（既有口径＝线绝不吃指针＝拖卡片/平移视野/原生滚动一律不受影响），
+	 *  实测这种层里的 path 连 `elementFromPoint` 都轮不到（负 z-index 输给容器背景）。
+	 *  卡片（＝编辑事件）、连线标签、引出点上的点击/双击各有自己的手势＝这里一概不抢 */
+	private tlEdgeAt(ev: MouseEvent): TlLinkEdge | null {
+		if (this.tlDrag || this.tlLinkDrag || !this.linkHitEdges.length) return null;
+		const t = ev.target as HTMLElement | null;
+		if (t && typeof t.closest === "function" && t.closest(".aw-tl-item, .aw-tl-link-chip, .aw-tl-anchor")) return null;
+		const p = this.linkPoint(ev.clientX, ev.clientY);
+		let best: TlLinkEdge | null = null;
+		let bestD = TL_LINK_HIT_PX;
+		for (const h of this.linkHitEdges) {
+			const dist = tlPolylineDistance(h.pts, p);
+			if (dist <= bestD) {
+				bestD = dist;
+				best = h.edge;
+			}
+		}
+		return best;
+	}
+
+	/** **单击关联线上任意一处**＝弹「改关联说明／删除关联」菜单（v0.4.21+ 用户要求＝不必再瞄准折线中点那颗小标签）。
+	 *  与点标签走同一条口径（`onLinkClick`），差别只是菜单要让开指针（`TL_EDGE_MENU_OFF_PX`）＝不让菜单尖压在光标下 */
+	private onTlEdgeClick(ev: MouseEvent): void {
+		if (ev.button !== 0) return; // 左键专用＝中键/右键一概不动
+		const edge = this.tlEdgeAt(ev);
+		if (!edge) return;
+		this.onLinkClick(ev, edge, TL_EDGE_MENU_OFF_PX);
+	}
+
+	/** 一条关联线（线上任意一处）或它的中点标签被**单击**＝弹该边的菜单。
+	 *  紧跟着的第二次快速点击（同一处附近）＝判定为「这是双击的第二下」＝把刚弹出的菜单收掉且不再弹新的，
+	 *  让位给 `onTlEdgeDblClick`（直接改说明）＝不会出现「菜单＋输入框」同屏或两层菜单叠着 */
+	private onLinkClick(ev: MouseEvent, edge: TlLinkEdge, off: number): void {
+		const last = this.tlEdgeClick;
+		const now = { ms: Date.now(), x: ev.clientX, y: ev.clientY };
+		const rapid = tlIsRepeatClick(last, now, TL_EDGE_REPEAT_MS, TL_EDGE_REPEAT_PX);
+		this.tlEdgeClick = now;
+		if (rapid) { this.hideTlEdgeMenu(); return; }
+		ev.preventDefault(); // 只吞默认行为（选中/拖拽起点），不 stopPropagation＝画布平移那套按下逻辑照旧
+		this.openLinkMenu(ev, edge, off);
+	}
+
+	/** 双击**关联线上任意一处**＝直接弹「关联说明」输入框（v0.4.21+ 用户要求＝「在关联线上双击关联线的任何一处都能弹出修改关联说明框」）。
+	 *  紧随单击弹出的那个菜单＝这次不算菜单的第二次操作，先 `hide()` 掉它（第二次按下通常已让它自己收起＝`hide()` 兜底幂等） */
+	private onTlEdgeDblClick(ev: MouseEvent): void {
+		const edge = this.tlEdgeAt(ev);
+		if (!edge) return;
+		ev.preventDefault();
+		this.tlEdgeClick = null; // 这一对点击已经用掉＝下一次按下重新计数
+		this.hideTlEdgeMenu();
+		this.editRelFromEdge(ev, edge);
+	}
+
+	/** 改一条关联的说明（留空＝删掉说明、只留连线）：复用共用 `TextInputModal`（空串也照样提交＝留空合法） */
 	private async editLinkNote(row: TlRow, idx: number): Promise<void> {
-		const link = row.links?.[idx];
+		const link = this.relItemsOf(row)[idx];
 		if (!link) return;
 		const from = tlRowName(row) || timelineTimeText(row);
 		const cur = link.note ?? "";
 		new TextInputModal(
 			this.app,
-			`连线说明：${from} → ${link.to}`,
-			"这条连线代表什么关系（可留空＝只连线）",
+			`关联说明：${from} → ${link.to}`,
+			"这两个事件是什么关系（可留空＝只连线）",
 			(value) => {
 				if (value === cur.trim()) { new Notice("说明没有变化"); return; }
-				const next = (row.links ?? []).map((l, i) => (i === idx ? (value ? { to: l.to, note: value } : { to: l.to }) : { ...l }));
-				void this.writeLinks(row, next, value ? "已更新连线说明" : "已清空连线说明");
+				const next = this.relItemsOf(row).map((l, i) => (i === idx ? (value ? { to: l.to, note: value } : { to: l.to }) : { ...l }));
+				void this.writeRelated(row, next, value ? "已更新关联说明" : "已清空关联说明");
 			},
 			undefined,
-			"说明写在该条目的 `- 连线：目标事件（说明）` 行里，提示词【时间线】块同样看得见（括号/顿号会被规范成「·」）。",
+			"说明写在该条目的 `- 关联：目标事件（说明）` 行里，提示词【时间线】块同样看得见（括号/顿号会被规范成「·」）。",
 			cur,
 		).open();
 	}
 
-	/** 删掉一条连线（整行只剩一条时连行一起删＝由 rewriteTimelineLinks 负责） */
+	/** 删掉一条关联＝连线一起消失（最后一项时由 `rewriteTimelineRelated` 连字段行一并删掉） */
 	private async deleteLink(row: TlRow, idx: number): Promise<void> {
-		const next = (row.links ?? []).filter((_, i) => i !== idx).map((l) => ({ ...l }));
-		await this.writeLinks(row, next, "已删除连线");
+		const next = this.relItemsOf(row).filter((_, i) => i !== idx).map((l) => ({ ...l }));
+		await this.writeRelated(row, next, "已删除这条关联");
 	}
 
-	/** 新建连线（橡皮筋落到另一张卡片）：先挡掉无效组合，再弹说明输入（留空合法），确认后写回起点条目 */
+	/** 新建关联（橡皮筋落到另一张卡片）＝写进起点条目的 `- 关联：`＝面板随即给这两个事件绘出连接线。
+	 *  先挡掉无效组合，再弹说明输入（留空合法），确认后写回 */
 	private async createLink(from: TlRow, to: TlRow): Promise<void> {
 		const toName = tlRowName(to);
 		if (!toName) { new Notice("目标事件没有事件名，无法连线（先给它起个名字）"); return; }
-		if ((this.linkIndex.get(toName.toLowerCase()) ?? "") !== to.id) { new Notice(`事件名「${toName}」在当前视图里有重名，连线按名索引会指错，请先消除重名`); return; }
-		if (tlIsAncestorPair(this.linkTrees, from.id, to.id)) { new Notice("这两个事件之间已有子时间线（父子关系），不需要连线"); return; }
+		if ((this.linkIndex.get(toName.toLowerCase()) ?? "") !== to.id) { new Notice(`事件名「${toName}」在当前视图里有重名，关联按名索引会指错，请先消除重名`); return; }
+		if (tlIsAncestorPair(this.linkTrees, from.id, to.id)) { new Notice("这两个事件之间已有子时间线（父子关系），不需要再连线"); return; }
 		const fromName = tlRowName(from);
-		const dup = (from.links ?? []).some((l) => l.to.trim().toLowerCase() === toName.toLowerCase()) ||
-			(!!fromName && (to.links ?? []).some((l) => l.to.trim().toLowerCase() === fromName.toLowerCase()));
-		if (dup) { new Notice(`「${fromName || timelineTimeText(from)}」与「${toName}」之间已有连线`); return; }
-		const links = (from.links ?? []).map((l) => ({ ...l }));
-		links.push({ to: toName });
+		const dup = this.relItemsOf(from).some((l) => l.to.trim().toLowerCase() === toName.toLowerCase()) ||
+			(!!fromName && this.relItemsOf(to).some((l) => l.to.trim().toLowerCase() === fromName.toLowerCase()));
+		if (dup) { new Notice(`「${fromName || timelineTimeText(from)}」与「${toName}」已互相关联`); return; }
+		const items = this.relItemsOf(from);
+		items.push({ to: toName });
 		const label = `${tlRowName(from) || timelineTimeText(from)} → ${toName}`;
 		new TextInputModal(
 			this.app,
-			`连线说明：${label}`,
-			"这条连线代表什么关系（可留空＝只连线）",
+			`关联说明：${label}`,
+			"这两个事件是什么关系（可留空＝只连线）",
 			(value) => {
-				if (value) links[links.length - 1] = { to: toName, note: value };
-				void this.writeLinks(from, links, `已连线：${label}`);
+				if (value) items[items.length - 1] = { to: toName, note: value };
+				void this.writeRelated(from, items, `已关联：${label}`);
 			},
-			() => new Notice("已取消这条连线"),
+			() => new Notice("已取消，未写入关联"),
 			"留空＝只画一条不带说明的线；取消＝不写入。",
 		).open();
 	}
 
-	/** 连线写回（新建／改说明／删线共用）：整条 `- 连线：` 行按 `expectOld`＝面板快照值校验后整体替换，
-	 *  原文已变/重复字段行 → null＝提示刷新；成功压撤销栈（与「移动事件」同一栈，「↶ 撤销」与 Ctrl/Cmd+Z 可撤回） */
-	private async writeLinks(row: TlRow, next: TlLink[], okMsg: string): Promise<void> {
+	/** 关联写回（新建连线／改说明／删关联共用）：条目里**全部**关联写法（含旧 `- 连线：` 行）按 `expectOld`＝面板快照值校验后归一为一行 `- 关联：`，
+	 *  原文已变 → null＝提示刷新；成功压撤销栈（与「移动事件」同一栈，「↶ 撤销」与 Ctrl/Cmd+Z 可撤回） */
+	private async writeRelated(row: TlRow, next: TlLink[], okMsg: string): Promise<void> {
 		if (!row.srcHeading || row.srcOrdinal == null) { new Notice("写回失败：该条目缺少来源定位信息，请点「刷新」后重试"); return; }
 		const head = row.srcHeading;
 		const ord = row.srcOrdinal;
-		const expect = row.links && row.links.length ? row.links.map((l) => ({ ...l })) : null;
-		await this.mutateCanvas(okMsg, row.sourcePath, (text) => rewriteTimelineLinks(text, head, ord, expect, next), okMsg);
+		const expect = this.relItemsOf(row);
+		await this.mutateCanvas(okMsg, row.sourcePath, (text) => rewriteTimelineRelated(text, head, ord, expect.length ? expect : null, next), okMsg);
 	}
 
 	/** 画布字段写回通道（横偏移／连线共用）：与 `mutate` 同一套「adapter 读 → 纯函数改写 → 写回 → 重渲染」，
@@ -944,13 +1098,13 @@ export class TimelineView extends ItemView {
 		this.syncTlUndoBtn();
 	}
 
-	/** 卡片四边中点＝引出点（v0.4.21+ 用户要求＝「卡片四边各一个引出点，从引出点拖到另一事件即连线」）。
+	/** 卡片四边中点＝引出点（v0.4.21+ 用户要求＝「卡片四边各一个引出点，从引出点拖到另一事件即连线」＝这次拖动写的是**关联**＝`- 关联：目标事件（说明）`）。
 	 *  这里只建**抓取起点**（四个小圆点、hover 显现，见 `styles.css` `.aw-tl-anchor`）；连线的**端点边侧不落盘**＝
 	 *  绘制时由 `relEdgePathD` 按几何就近选边（同场景面板口径）＝手动摆位之后走线仍自动贴合 */
 	private attachTlAnchors(item: HTMLElement, row: TlRow): void {
 		for (const side of ["left", "right", "top", "bottom"] as const) {
 			const dot = item.createDiv({ cls: `aw-tl-anchor aw-tl-anchor-${side}` });
-			setTooltip(dot, "按住拖到另一张卡片＝给这两个事件画一条连线");
+			setTooltip(dot, "按住拖到另一张卡片＝给这两个事件加关联（画连接线）");
 			dot.addEventListener("pointerdown", (ev: PointerEvent) => {
 				if (ev.button !== 0) return; // 右键＝仍交回条目节点菜单
 				ev.stopPropagation(); // 这次起手专用于连线＝不进「改时间点」拖动、也不被画布平移抢走
@@ -1151,11 +1305,13 @@ export class TimelineView extends ItemView {
 			// 关联 chip：事件名命中索引 → 点击跳到该条目所在文档并闪烁高亮；未命中（无名/未找到）→ 置灰不可点
 			const rels = wrap.createDiv({ cls: "aw-tl-rels" });
 			rels.createSpan({ text: "关联", cls: "aw-dim aw-tl-rels-lbl" });
+			// v0.4.21+：关联还是面板**连接线**的事实源（带说明的项在连线中点的标签上显示），chip 本身只管跳转＝说明进 Tip
 			for (const name of row.related) {
 				const target = this.relatedIndex.get(name.trim().toLowerCase());
 				const chip = rels.createSpan({ text: name, cls: target ? "aw-tl-rel" : "aw-tl-rel is-tl-dead" });
+				const note = (row.relatedNotes?.[name.trim()] ?? "").trim();
 				if (target) chip.addEventListener("click", (ev) => { ev.stopPropagation(); void this.jumpToRelated(name, target); });
-				else setTooltip(chip, "未在当前时间线中找到同名事件");
+				setTooltip(chip, [note ? `关系：${note}` : "", target ? "点击跳到该事件所在文档" : "未在当前时间线中找到同名事件"].filter(Boolean).join("｜"));
 			}
 		}
 		const acts = item.createDiv({ cls: "aw-tl-acts" }); // 动作组（v0.4.7+ 独占一行、排在事件内容最下边；悬停条目显现）：＋子事件 / ✎ 编辑 / ✓○ 完成切换 / 🗑 删除
@@ -1508,7 +1664,7 @@ export class TimelineView extends ItemView {
 	}
 
 	/** 条目行 → 写回输入（显式逐字段构造，不带上原文定位字段 srcHeading/srcOrdinal）；patch 覆盖被改动的字段。
-	 *  ⚠ v0.4.21+ 必须原样带上**画布字段** `dx`/`links`：写回走 `updateTimelineBlock`＝整块重写，漏带一次就等于把卡片位置与连线抹掉 */
+	 *  ⚠ v0.4.21+ 必须原样带上 `dx`/`relatedNotes`：写回走 `updateTimelineBlock`＝整块重写，漏带一次就等于把卡片位置与关联说明抹掉 */
 	private entryFrom(row: TlRow, patch: Partial<TimelineEntryInput>): TimelineEntryInput {
 		return {
 			level: patch.level ?? row.level,
@@ -1520,9 +1676,9 @@ export class TimelineView extends ItemView {
 			desc: patch.desc ?? row.desc,
 			impact: patch.impact ?? row.impact,
 			related: patch.related ?? row.related,
+			relatedNotes: patch.relatedNotes ?? row.relatedNotes, // 关联说明（写盘＝`名（说明）`）＝面板连线标签菜单写；编辑弹窗只交名字列表＝说明按名原样带过去
 			done: patch.done ?? row.done,
 			dx: patch.dx ?? row.dx, // 横向偏移（`- 横偏移：`）＝面板左右拖卡片写，编辑弹窗不碰它
-			links: patch.links ?? row.links, // 手动连线（`- 连线：`）＝面板连线/标签菜单写，编辑弹窗不碰它
 		};
 	}
 
@@ -1597,7 +1753,8 @@ export class TimelineView extends ItemView {
 		const modal = new EventEditModal(this.app, "编辑事件", initial, chars, related, { label: this.locationOf(row.scope, row.sourcePath) }, (res) => { // v0.4.9+ 级别行只读＝该事件所在位置（层级词 · 书内路径）；跨文档挪块＝去对应《时间线.md》里挪
 			const p = parseTimelineTime(res.timeText);
 			if (!p) { new Notice(`时间点无效：「${res.timeText}」`); return; }
-			const entry: TimelineEntryInput = { level: row.level, time: p.time, month: p.month, day: p.day, title: res.title, chars: res.chars, desc: res.desc, impact: res.impact, related: res.related, done: res.done };
+			// ⚠ 必须原样带上 dx/relatedNotes（整块重写＝漏带就抹掉卡片摆位与关联说明）；时间点三字段按弹窗所解析的值给（`??` 会把「用户删掉了月/日」错误地退回旧值）
+			const entry: TimelineEntryInput = { level: row.level, time: p.time, month: p.month, day: p.day, title: res.title, chars: res.chars, desc: res.desc, impact: res.impact, related: res.related, relatedNotes: row.relatedNotes, done: res.done, dx: row.dx };
 			void this.mutate(`已更新事件「${tlRowName(res) || timelineTimeText(p)}」`, row.sourcePath, (text) => updateTimelineBlock(text, head, ord, entry));
 		});
 		modal.open();

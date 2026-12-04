@@ -1824,10 +1824,11 @@
 	left: 0; /* translateX(-50%) 后圆心恰在卡片左缘＝轨道 X */
 }
 
-/* ===== v0.4.21+ 手动连线（《时间线.md》`- 连线：目标事件（说明）`）＋卡片引出点 =====
+/* ===== v0.4.21+ 关联连线（事实源＝《时间线.md》`- 关联：目标事件（说明）`＝关联即连线，不另设字段）＋卡片引出点 =====
    连线层＝list 内绝对定位的 `<svg>`：`z-index:-1` 与子时间线轨道同层沉在卡片之下（用户既有口径＝卡片在时间线上面）、
-   `pointer-events:none`＝线本身绝不吃指针＝拖卡片／平移视野／滚动条全不受影响；走线＝`relEdgePathD` 的直角折线（与场景面板同一份纯函数）。
-   标签层另起一层盖在卡片之上：层自身不吃指针，只有那颗 chip 可点＝连线唯一的编辑入口（改说明／删除连线）。
+   `pointer-events:none`＝可见线本身绝不吃指针＝拖卡片／平移视野／滚动条全不受影响；走线＝`relEdgePathD` 的直角折线（与场景面板同一份纯函数）。
+   标签层另起一层盖在卡片之上：层自身不吃指针，只有那颗 chip 可点＝连线语义的编辑入口（改关联说明／删除关联）；
+   「**单击/双击线上任意一处**＝改关联」也**不靠描边命中**（这层的线连 `elementFromPoint` 都轮不到＝负 z-index 输给容器背景）＝面板在 list 的 click/dblclick 上按折线顶点做几何判定，见 `timeline_view.tlEdgeAt`。
    引出点＝卡片四边中点各一颗小圆点（hover 显现）＝**只是抓取起点**：连线的端点边侧不落盘，绘制时按几何就近选边。
    注意四边中点的坐标口径与代码侧 `timeline_links.tlAnchorPoints` 一致＝卡片盒（`.aw-tl-item` 的 padding box，`--tl-x` 即其左缘）。 */
 .aw-tl-link-layer {
@@ -1868,7 +1869,7 @@
 	pointer-events: none; /* 层本身对指针透明＝只有 chip 自己可点 */
 }
 
-.aw-tl-link-chip { /* 连线说明标签：挂在折线中点上＝读作「这条线代表这个」；点击＝改说明/删除 */
+.aw-tl-link-chip { /* 关联说明标签（`名（说明）` 括号内那段）：挂在折线中点上＝读作「这条线代表什么关系」；点击＝改说明/删除关联 */
 	position: absolute;
 	transform: translate(-50%, -50%);
 	pointer-events: auto;
@@ -1886,7 +1887,7 @@
 	cursor: pointer;
 }
 
-.aw-tl-link-chip.is-tl-link-blank { /* 没写说明的连线＝一颗可点的小圆点（否则这条线在画面上没有任何编辑入口） */
+.aw-tl-link-chip.is-tl-link-blank { /* 没写说明的关联连线＝一颗可点的小圆点（否则这条线在画面上没有任何编辑入口） */
 	width: 9px;
 	height: 9px;
 	padding: 0;
@@ -1895,7 +1896,7 @@
 	color: transparent;
 }
 
-.aw-tl-anchor { /* 卡片四边中点＝引出点：按住它拖到另一张卡片＝给这两个事件连线 */
+.aw-tl-anchor { /* 卡片四边中点＝引出点：按住它拖到另一张卡片＝给这两个事件加关联（随即画出连线） */
 	position: absolute;
 	width: 9px;
 	height: 9px;
@@ -4089,6 +4090,10 @@ body.is-mobile .aw-tl-item > .aw-tl-anchor { /* 触屏没有 hover＝引出点�
 	--aw-db-tone-progress: var(--color-blue, #4d8fd6);
 	--aw-db-tone-warn: var(--color-orange, #e8843c); /* 「体检」里的提醒色（未达目标／缺文档） */
 	--aw-db-tone-bad: var(--color-red, #e93147); /* 更严重一档＝写薄了／没正文 */
+	/* v0.4.22+ 数字卡上的进度条（用户要求）：完成段＝「总字数」那枚 tone（两根要求＝完成色与总字数一致）；
+	   未完成段＝「本章进度」那根条用的浅色（两截要有对比＝不能再拿中性灰当槽） */
+	--aw-db-bar-fill: var(--aw-db-tone-chars);
+	--aw-db-bar-rest: var(--aw-db-heat-short);
 	--aw-db-heat-empty: var(--background-modifier-border); /* 未写＝中性灰（不参与强调色阶） */
 	--aw-db-heat-short: color-mix(in srgb, var(--interactive-accent) 38%, var(--background-primary));
 	--aw-db-heat-done: var(--interactive-accent);
@@ -4364,7 +4369,7 @@ body.theme-dark .aw-db-view {
 	font-weight: 700;
 	line-height: 1.25;
 	font-variant-numeric: tabular-nums;
-	color: var(--text-normal);
+	color: var(--aw-db-tile-tone, var(--text-normal)); /* v0.4.22+ 大数字跟各自 tone 走＝「总字数」那枚（强调色）同时是四根进度条的完成色 */
 }
 
 .aw-db-tile-sub {
@@ -4626,6 +4631,19 @@ body.theme-dark .aw-db-view {
 
 .aw-db-meter.is-over .aw-db-meter-fill {
 	background: var(--aw-db-heat-over);
+}
+
+/* 数字卡上的进度条（v0.4.22+ 用户要求＝四枚卡片用进度条表示进度）＝复用上面那套几何，只换配色与厚度：
+   完成段＝`--aw-db-bar-fill`（＝「总字数」色，四根条一个颜色＝不靠颜色区分指标，卡上的色点已经分工）；
+   未完成段＝`--aw-db-bar-rest`（「本章进度」那根条的浅色）＝与完成段同色系但浅一档＝看得清还差多少。
+   注意＝这里**不挂** `.is-empty/.is-short/.is-done/.is-over` 热度档（上面那两根条才按热度着色）＝按用户要求完成色恒定 */
+.aw-db-meter.is-tile {
+	height: 6px;
+	background: var(--aw-db-bar-rest);
+}
+
+.aw-db-meter.is-tile .aw-db-meter-fill {
+	background: var(--aw-db-bar-fill);
 }
 
 .aw-db-cprog-note {

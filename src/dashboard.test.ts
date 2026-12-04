@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildDashboardAtlasHealth, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardProgress, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, DEFAULT_DAILY_WORDS, resolveDailyPassWords } from "./dashboard";
+import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardProgress, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, DEFAULT_DAILY_WORDS, resolveDailyPassWords } from "./dashboard";
 import { storyDisplayName } from "./story_types";
 import type { StatusChapterEntry, StatusDetail, StatusTyping } from "./status_view";
 
@@ -448,6 +448,30 @@ void test("buildDashboardDailyProgress＝今日额度（未设额度＝hasBar fa
 	assert.equal(over.excess, 1200);
 	assert.equal(over.remaining, 0);
 	assert.ok(Math.abs(over.ratio - 1.3) < 1e-9);
+});
+
+void test("buildDashboardCardMeters＝四枚数字卡的进度条口径（全书＝总字数÷全书目标、章节数＝达标章数÷总章数、今日＝今日码字÷日更额度；无分母＝不画条）", () => {
+	const m = buildDashboardModel(detail({ dailyTargetWords: 2000 }), typing());
+	const h = buildDashboardChapterHealth(m.chapters, m.chapterTargetWords);
+	const cm = buildDashboardCardMeters(m, h);
+	// 全书进度卡＝总字数 ÷（章数 × 每章目标）
+	assert.ok(cm.progress);
+	assert.deepEqual([cm.progress.chars, cm.progress.target], [670, 5 * 4500]);
+	// 章节数卡＝达标章数 ÷ 总章数（每章目标 4500＝本例没有一章达标）
+	assert.ok(cm.count);
+	assert.deepEqual([cm.count.chars, cm.count.target], [0, 5]);
+	// 今日码字卡＝今日 42 ÷ 日更额度 2000
+	assert.ok(cm.today);
+	assert.deepEqual([cm.today.chars, cm.today.target], [42, 2000]);
+	// 超额＝条封顶填满、ratio 照实（不靠缩放撒谎）
+	const rich = buildDashboardModel(detail({ dailyTargetWords: 2000 }), typing({ daily: { "2026-12-03": { chars: 5000, activeMs: 0, pauseMs: 0, segments: 1 } } }));
+	const over = buildDashboardCardMeters(rich, h).today;
+	assert.ok(over);
+	assert.deepEqual([over.fill, over.ratio], [1, 2.5]);
+	// 没有分母＝该格不画条（没设每章目标／没设日更额度＝连带没有全书目标）
+	const bare = buildDashboardModel(detail({ chapterTargetWords: 0, dailyTargetWords: 0 }), typing());
+	const none = buildDashboardCardMeters(bare, buildDashboardChapterHealth(bare.chapters, bare.chapterTargetWords));
+	assert.deepEqual([none.progress, none.count, none.today], [null, null, null]);
 });
 
 void test("resolveDailyPassWords＝图表及格线：设了跟日更额度，没设兜底 4000", () => {

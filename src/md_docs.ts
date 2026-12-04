@@ -1673,11 +1673,20 @@ export function formatRelationships(items: RelationshipEntry[]): string {
 
 // ---------- 时间线（时间线.md，书/卷/章三层通用；v0.2.x+ 时间线面板解析器）----------
 
-/** v0.4.21+ 时间线面板手动连线（`- 连线：`）的一项：`to`＝目标事件的**事件名**（与 `- 关联：` 同一按名口径＝面板 `tlRowName`），`note`＝连线说明（写在名字后的括号里，如 `- 连线：黑市陷阱（伏笔呼应）`）。
- *  说明写盘前经 `sanitizeSceneRelNote` 净化（括号/顿号换成「·」）＝一定能原样读回；解析复用场景关联的 `parseSceneRelItem`。 */
+/** v0.4.21+ 时间线**关联项**（`- 关联：` 的一项）：`to`＝目标事件的**事件名**（按名口径＝面板 `tlRowName`），`note`＝关系说明（写在名字后的括号里，如 `- 关联：黑市陷阱（伏笔呼应）`）。
+ *  说明写盘前经 `sanitizeSceneRelNote` 净化（括号/顿号换成「·」）＝一定能原样读回；解析复用场景关联的 `parseSceneRelItem`（`id（路标）` 同一口径）。
+ *  面板据此给两个事件**绘制连接线**（v0.4.21 用户口径＝「给关联事件绘制连接线，不是另起一个连线属性」）＝关联即连线，不另设字段。 */
 export interface TlLink {
 	to: string; // 目标事件名
-	note?: string; // 连线说明（可缺省）
+	note?: string; // 关系说明（可缺省）
+}
+
+/** 关联名列表＋按名保存的说明 → 关联项列表（写回/面板共用口径：说明按**名字精确匹配**，同场景面板 `relatedLabels`） */
+export function tlRelatedItems(related: readonly string[] | undefined, notes?: Record<string, string>): TlLink[] {
+	return (related ?? []).filter((n) => n.trim()).map((n) => {
+		const note = notes?.[n.trim()];
+		return note ? { to: n.trim(), note } : { to: n.trim() };
+	});
 }
 
 /** 一条时间线事件（书/卷/章三层通用；合并大事件后字段与之对齐）：时间点＝整年＋可选月日（如 -129 / -129-06 / -129-06-15），兼容旧版纯数字写法（小数/科学计数法按「仅年份」处理）；标题行＝时间点＋可选空格分隔事件名（如 `## 120-06-15 黑市陷阱`）；level＝标题深度（#=一级、##=二级、###=三级，最深 ######）决定事件层级；面板按 (年,月,日) 升序自上而下渲染并按级别嵌套折叠 */
@@ -1690,17 +1699,17 @@ export interface TimelineEntry {
 	chars: string[]; // 涉及人物（空数组=未标注）
 	desc?: string; // 详情（唯一正文内容字段：面板内联显示＋悬停 Tip；写回出 `- 详情：`。旧 `- 描述：` 与更旧的 `- 事件：` 及其别名都并入这里，不再单独保留「事件」字段；未写则缺省）
 	impact?: string; // 影响（别名 后果/代价/事件影响；合并自大事件列表）
-	related?: string[]; // 关联（别名 相关/关联事件；顿号/逗号分隔的其它事件名，面板 chip 跳转）
+	related?: string[]; // 关联（别名 相关/关联事件/相关事件；顿号/逗号分隔的其它事件名）：面板 chip 跳转 **＋ v0.4.21+ 给能解析到事件的关联绘制连接线**（＝关联即连线，不另设字段）
+	relatedNotes?: Record<string, string>; // v0.4.21+ 关联项的关系说明（名→说明，写盘＝`名（说明）`，同场景 `relatedLabels` 口径）：面板连线中点的标签显示它
 	done?: boolean; // 完成状态（仅 true 时写出 `- 完成：是` 行；缺省＝未完成，面板 ✓/○ 快速切换）
 	dx?: number; // v0.4.21+ 横向偏移（布局 px、**相对父事件**）：`- 横偏移：120`＝该事件卡片比其父事件再往右 120px；缺省＝0（一级事件相对主轴）。时间线面板左右拖卡片写此值
-	links?: TlLink[]; // v0.4.21+ 手动连线（`- 连线：目标事件名（说明）、另一个`）：面板绘出带说明的连线，折叠时子事件的外部连线归并到父事件上绘出
 	srcHeading?: string; // 来源文档中标题行的原样全文（尾部空白已去）：面板拖动更新时间点时据此在原文中定位本条目
 	srcOrdinal?: number; // 同文本标题行在该文档内的出现序号（0 起）：同名重复标题的消歧定位
 }
 
 /** 面板/生成侧写回用的时间线条目输入（＝TimelineEntry 去掉原文定位字段；updateTimelineBlock/insertTimelineBlock/formatTimelineBlock 入参）。
- *  v0.4.21+ 含 `dx`/`links`＝**面板画布字段**：任何整块改写（编辑弹窗保存、完成切换）都必须原样带上它们，否则卡片位置与连线被抹掉 */
-export type TimelineEntryInput = Pick<TimelineEntry, "level" | "time" | "month" | "day" | "title" | "chars" | "desc" | "impact" | "related" | "done" | "dx" | "links">;
+ *  v0.4.21+ 含 `dx`/`relatedNotes`＝**面板画布字段**：任何整块改写（编辑弹窗保存、完成切换）都必须原样带上它们，否则卡片位置与关联说明被抹掉 */
+export type TimelineEntryInput = Pick<TimelineEntry, "level" | "time" | "month" | "day" | "title" | "chars" | "desc" | "impact" | "related" | "relatedNotes" | "done" | "dx">;
 
 /** 时间点结构化值（标题解析结果；序列化经 timelineTimeText 往返一致） */
 export type TimelinePoint = Pick<TimelineEntry, "time" | "month" | "day">;
@@ -1792,17 +1801,22 @@ export function parseTimelineHeading(head: string): { point: TimelinePoint; titl
 	return { point, title: m[2] };
 }
 
-/** v0.4.21+ 画布字段行识别：`- 横偏移：120`（别名 横向偏移/偏移/横向位置；＝**相对父事件**的布局 px，面板左右拖卡片写回）、
- *  `- 连线：目标事件名（说明）、另一个事件名`（别名 事件连线/连线关系；顿号/逗号分隔，括号内＝连线说明，同场景关联 `id（路标）` 口径） */
+/** v0.4.21+ 画布字段行识别：`- 横偏移：120`（别名 横向偏移/偏移/横向位置；＝**相对父事件**的布局 px，面板左右拖卡片写回） */
 const TL_DX_KEY_RE = /^(横偏移|横向偏移|偏移|横向位置)$/;
-const TL_LINK_KEY_RE = /^(连线|事件连线|连线关系)$/;
+/** 关联字段行（别名 相关/关联事件/相关事件）＝**面板连线的唯一事实源**：`- 关联：目标事件名（说明）、另一个事件名` */
+const TL_REL_KEY_RE = /^(关联|相关|关联事件|相关事件)$/;
+/** 旧写法兼容（仅 v0.4.21 一版把这类关系写成独立字段）：`- 连线：目标事件名（说明）`（别名 事件连线/连线关系）＝**解析时并入关联**、
+ *  写回时统一成 `- 关联：`（`rewriteTimelineRelated` 会把这些行一并删掉）＝用户已连出的线不会丢、也不再留双字段 */
+const TL_LINK_LEGACY_KEY_RE = /^(连线|事件连线|连线关系)$/;
+/** 关联字段行的总闸（别名 ∪ 旧写法）＝`rewriteTimelineRelated` 一次找齐块内所有关联写法行，写回时归一 */
+const TL_REL_ANY_KEY_RE = /^(关联|相关|关联事件|相关事件|连线|事件连线|连线关系)$/;
 
-/** 连线项列表 → `- 连线：` 行的值文本（`目标名（说明）` 逐项、顿号连接；说明经 sanitizeSceneRelNote 净化＝一定能原样读回） */
+/** 关联项列表 → `- 关联：` 行的值文本（`目标名（说明）` 逐项、顿号连接；说明经 sanitizeSceneRelNote 净化＝一定能原样读回） */
 export function formatTlLinks(links: TlLink[]): string {
 	return joinList(links.filter((l) => l.to.trim()).map((l) => (l.note ? `${l.to.trim()}（${sanitizeSceneRelNote(l.note)}）` : l.to.trim())));
 }
 
-/** 一条 `- 连线：` 的值文本 → 连线项列表（按顿号/逗号拆项，每项复用 `parseSceneRelItem` 拆 `名字（说明）`；同名去重＝大小写不敏感） */
+/** 一条 `- 关联：`（或旧 `- 连线：`）的值文本 → 关联项列表（按顿号/逗号拆项，每项复用 `parseSceneRelItem` 拆 `名字（说明）`；同名去重＝大小写不敏感） */
 export function parseTlLinks(value: string): TlLink[] {
 	const out: TlLink[] = [];
 	const seen = new Set<string>();
@@ -1818,7 +1832,7 @@ export function parseTlLinks(value: string): TlLink[] {
 	return out;
 }
 
-/** 两条连线是否相同（目标名大小写不敏感、说明 trim 后比对） */
+/** 两条关联是否相同（目标名大小写不敏感、说明 trim 后比对）；面板写回前用它校验 `expectOld` */
 export function tlLinksEqual(a: TlLink[], b: TlLink[]): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) {
@@ -1836,14 +1850,14 @@ function tlPushBody(cur: { target: "desc" | "impact"; descLines: string[]; impac
 /**
  * 解析《时间线.md》：按 ATX 标题（`# `–`###### `，任意深度）分块，每块一条事件，标题深度即事件级别（#=一级、##=二级、###=三级，可更深）。
  * 标题＝时间点＋可选空格分隔事件名（parseTimelineHeading 口径）——`# 120`、`## 120-06-15 黑市陷阱`、`### -129-06`〔旧纯时间点标题，无名〕；非有效时间点标题的块（文档标题 `# 时间线`、「概述」、月份越界等）整块忽略。
- * 块内字段行（复用 REL_FIELD_RE）：`- 人物：A、B`（别名 角色/登场人物/涉及人物/出场人物）、`- 详情：…`（唯一正文内容字段，面板内联显示＋悬停 Tip；别名 描述/事件/经过/简述/说明/备注/简介——旧 `- 事件：` 内容一并并入，不再单独存储）、`- 影响：…`（别名 后果/代价/事件影响）、`- 关联：…`（别名 相关/关联事件/相关事件，顿号/逗号分隔）、`- 完成：是/否`（别名 完成状态/状态/是否完成；是/已完成/完成→true、空值视作勾选、其余→false）、
- * **v0.4.21+ 画布字段**：`- 横偏移：120`（别名 横向偏移/偏移/横向位置；＝该事件卡片**相对父事件**的横向偏移布局 px，非数字/0 视作缺省）、`- 连线：目标事件名（说明）、另一个`（别名 事件连线/连线关系；每项 `名字（说明）` 同场景关联口径，同名去重）。
+ * 块内字段行（复用 REL_FIELD_RE）：`- 人物：A、B`（别名 角色/登场人物/涉及人物/出场人物）、`- 详情：…`（唯一正文内容字段，面板内联显示＋悬停 Tip；别名 描述/事件/经过/简述/说明/备注/简介——旧 `- 事件：` 内容一并并入，不再单独存储）、`- 影响：…`（别名 后果/代价/事件影响）、`- 关联：…`（别名 相关/关联事件/相关事件，顿号/逗号分隔；每项可写 `目标事件名（关系说明）`＝时间线面板给**关联的事件之间绘制连接线**并在连线中点显示说明）、`- 完成：是/否`（别名 完成状态/状态/是否完成；是/已完成/完成→true、空值视作勾选、其余→false）、
+ * **v0.4.21+ 画布字段**：`- 横偏移：120`（别名 横向偏移/偏移/横向位置；＝该事件卡片**相对父事件**的横向偏移布局 px，非数字/0 视作缺省）；另**兼容读**旧 `- 连线：目标事件名（说明）`（别名 事件连线/连线关系＝只发过一版的独立字段）＝解析时并入 `related`/`relatedNotes`、写回统一成 `- 关联：`。
  * 正文归属：`- 详情：`（旧 `- 描述：`／`- 事件：` 兼容）/`- 影响：` 行后接的文本、```text 围栏内容、无字段前缀的自由文本行，均并入**最近出现**的详情/影响字段（块内尚未出现两者时归详情）；其它字段行与其它列表行不并入。
  */
 export function parseTimelines(text: string): TimelineEntry[] {
 	const body = stripComments(text || "");
 	const out: TimelineEntry[] = [];
-	let cur: (TimelinePoint & { level: number; title?: string; chars: string[]; descLines: string[]; impactLines: string[]; related: string[]; done: boolean; dx: number | null; links: TlLink[]; target: "desc" | "impact"; rawHead: string; ordinal: number }) | null = null;
+	let cur: (TimelinePoint & { level: number; title?: string; chars: string[]; descLines: string[]; impactLines: string[]; related: string[]; relNotes: Record<string, string>; done: boolean; dx: number | null; target: "desc" | "impact"; rawHead: string; ordinal: number }) | null = null;
 	let inFence = false;
 	const headSeen = new Map<string, number>(); // 各标题行文本的出现计数（写回时同名重复标题消歧）
 	const flush = (): void => {
@@ -1855,9 +1869,17 @@ export function parseTimelines(text: string): TimelineEntry[] {
 		const im = cur.impactLines.join("\n").trim();
 		if (im) e.impact = im;
 		if (cur.related.length) e.related = [...cur.related];
+		const notes: Record<string, string> = {}; // v0.4.21+ 关联说明只保留「确实有说明、且该项仍在关联列表里」的条目（空表＝字段缺省＝往返一致）
+		let anyNote = false;
+		for (const n of e.related ?? []) {
+			const v = (cur.relNotes[n] ?? "").trim();
+			if (!v) continue;
+			notes[n] = v;
+			anyNote = true;
+		}
+		if (anyNote) e.relatedNotes = notes;
 		if (cur.done) e.done = true; // 未完成条目字段缺省（仅 true 写出 `- 完成：是` 行，保证往返一致）
 		if (cur.dx != null && cur.dx !== 0) e.dx = cur.dx; // v0.4.21+ 画布字段：0＝缺省不落字段（未写与写 0 等价＝保证往返一致）
-		if (cur.links.length) e.links = cur.links.map((l) => ({ ...l })); // v0.4.21+ 手动连线
 		if (cur.month != null) e.month = cur.month; // 未写月/日的条目保持字段缺省（不显式落 undefined）
 		if (cur.day != null) e.day = cur.day;
 		e.srcHeading = cur.rawHead; // 写回定位信息：标题行原样全文＋文档内出现序号（面板拖动更新时间点/编辑写回时用）
@@ -1882,7 +1904,7 @@ export function parseTimelines(text: string): TimelineEntry[] {
 			if (hp === null) continue; // 非有效时间点标题块整块忽略（含文档 H1 标题；cur 已被 flush 置空，其下内容自然丢弃）
 			const ordinal = headSeen.get(line) ?? 0; // 本标题行文本出现序号（写回定位用，同名重复标题消歧）
 			headSeen.set(line, ordinal + 1);
-			cur = { ...hp.point, level: hm[1].length, title: hp.title, chars: [], descLines: [], impactLines: [], related: [], done: false, dx: null, links: [], target: "desc", rawHead: line, ordinal };
+			cur = { ...hp.point, level: hm[1].length, title: hp.title, chars: [], descLines: [], impactLines: [], related: [], relNotes: {}, done: false, dx: null, target: "desc", rawHead: line, ordinal };
 			continue;
 		}
 		if (!cur) continue; // 尚未进入任何有效时间点块的内容（如块外散文）忽略
@@ -1904,8 +1926,17 @@ export function parseTimelines(text: string): TimelineEntry[] {
 				cur.target = "impact"; // 后续自由文本/围栏归影响
 				continue;
 			}
-			if (/^(关联|相关|关联事件|相关事件)$/.test(key)) {
-				for (const r of splitList(val)) if (r && !cur.related.includes(r)) cur.related.push(r);
+			if (TL_REL_KEY_RE.test(key) || TL_LINK_LEGACY_KEY_RE.test(key)) {
+				// 关联＝面板**连线**的唯一事实源（`名（说明）` 同场景 `id（路标）` 口径）；旧 `- 连线：` 行一并并入（多行累加、同名去重＝大小写不敏感）
+				for (const l of parseTlLinks(val)) {
+					const at = cur.related.findIndex((x) => x.toLowerCase() === l.to.toLowerCase());
+					if (at < 0) {
+						cur.related.push(l.to);
+						if (l.note) cur.relNotes[l.to] = l.note;
+					} else if (l.note && !cur.relNotes[cur.related[at]]) {
+						cur.relNotes[cur.related[at]] = l.note; // 同名重复项＝沿用先出现的名字写法，缺说明时补上
+					}
+				}
 				continue;
 			}
 			if (/^(完成|完成状态|状态|是否完成)$/.test(key)) {
@@ -1915,12 +1946,6 @@ export function parseTimelines(text: string): TimelineEntry[] {
 			if (TL_DX_KEY_RE.test(key)) { // v0.4.21+ 画布字段：横向偏移（相对父事件、布局 px）；非数字＝忽略，0＝缺省（不写入结果，保证往返一致）
 				const n = Number(val);
 				if (val && Number.isFinite(n)) cur.dx = n;
-				continue;
-			}
-			if (TL_LINK_KEY_RE.test(key)) { // v0.4.21+ 画布字段：手动连线（多行 `- 连线：` 累加、同名去重在 parseTlLinks 内）
-				for (const l of parseTlLinks(val)) {
-					if (!cur.links.some((x) => x.to.toLowerCase() === l.to.toLowerCase())) cur.links.push(l);
-				}
 				continue;
 			}
 			continue; // 其它字段（如「发生章节」）不并入正文
@@ -2003,9 +2028,10 @@ export function rewriteTimelineEntryTime(
 	return rewriteTimelineEntryTimes(text, [{ srcHeading, srcOrdinal, expectOld, newPoint }]);
 }
 
-/** 时间线条目序列化为文档块（与 parseTimelines 往返一致）：标题行＝`#`×级别＋空格＋规范时间点＋可选空格＋事件名；字段顺序＝人物/完成/详情/影响/关联/连线/横偏移——人物、关联单行，完成仅 done=true 写出 `- 完成：是`，详情/影响非空时以 `- 字段：`＋```text 围栏写出（多行安全；v0.4.11+ 不再写 `- 事件：`，旧文档的事件内容已在解析时并入详情）。块尾带空行。
- *  `opts.layout`＝是否写出**画布布局字段** `- 横偏移：`（缺省 true＝面板写回路径必须带，否则整块改写会抹掉卡片位置）；
- *  提示词侧（`mergedTimelineText`）传 `{ layout: false }`＝**只保留有语义的 `- 连线：`、丢掉纯排版的横偏移**（v0.4.21+ 用户口径＝连线语义要进【时间线】块） */
+/** 时间线条目序列化为文档块（与 parseTimelines 往返一致）：标题行＝`#`×级别＋空格＋规范时间点＋可选空格＋事件名；字段顺序＝人物/完成/详情/影响/关联/横偏移——人物、关联单行，完成仅 done=true 写出 `- 完成：是`，详情/影响非空时以 `- 字段：`＋```text 围栏写出（多行安全；v0.4.11+ 不再写 `- 事件：`，旧文档的事件内容已在解析时并入详情）。块尾带空行。
+ *  `- 关联：` 按 `related` 顺序写出，带说明的项写成 `名（说明）`（`relatedNotes` 按名取用＝面板连线中点的标签内容）
+ *  `opts.layout`＝是否写出**纯排版**的 `- 横偏移：`（缺省 true＝面板写回路径必须带，否则整块改写会抹掉卡片位置）；
+ *  提示词侧（`mergedTimelineText`）传 `{ layout: false }`＝丢掉横偏移这种排版噪声，**关联及其说明照旧进块**（v0.4.21+ 用户口径＝关系语义要进【时间线】块） */
 export function formatTimelineBlock(e: TimelineEntryInput, opts?: { layout?: boolean }): string {
 	const withLayout = opts?.layout !== false;
 	const head = `${"#".repeat(Math.max(1, Math.min(6, e.level)))} ${timelineTimeText(e)}`;
@@ -2019,10 +2045,9 @@ export function formatTimelineBlock(e: TimelineEntryInput, opts?: { layout?: boo
 	};
 	pushFenced("详情", e.desc); // v0.4.11+ 唯一正文内容字段：旧 `- 事件：`／`- 描述：` 解析时已并入 desc，写回只出 `- 详情：`
 	pushFenced("影响", e.impact);
-	if (e.related?.length) lines.push(`- 关联：${joinList(e.related)}`);
-	if (e.links?.length) { // v0.4.21+ 手动连线（面板画布字段）：`- 连线：目标事件名（说明）、另一个`＝提示词【时间线】块里也看得见这条关系
-		const s = formatTlLinks(e.links);
-		if (s) lines.push(`- 连线：${s}`);
+	if (e.related?.length) { // 关联＝面板连线的唯一事实源；带说明的项写 `名（说明）`（同场景面板 `id（路标）` 口径）
+		const rel = formatTlLinks(tlRelatedItems(e.related, e.relatedNotes));
+		if (rel) lines.push(`- 关联：${rel}`);
 	}
 	if (withLayout && e.dx != null && Number.isFinite(e.dx) && Math.round(e.dx) !== 0) lines.push(`- 横偏移：${String(Math.round(e.dx))}`); // v0.4.21+ 横向偏移＝相对父事件的布局 px（写回取整；0＝缺省不出行）
 	lines.push("");
@@ -2173,16 +2198,16 @@ export function updateTimelineBlock(text: string, srcHeading: string, srcOrdinal
 	return normalizeTimelineGaps([...base.lines.slice(0, base.start), ...block, "", ...base.lines.slice(end)].join("\n"));
 }
 
-/** v0.4.21+ 画布字段写回（`- 横偏移：`／`- 连线：`）的公共前处理：按 `srcHeading`＋`srcOrdinal` 定位条目**自块**（不含子块），
- *  在块内找 `keyRe` 命中的字段行（围栏区整体跳过）。返回行数组、块范围、该 key 的行号（idx＝-1＝块内无该行）与插入点（块尾最后一个非空行之后）。
- *  同一 key 出现两行＝文档异常 → null（防误写）；定位失败 → null（＝快照过期，调用方应提示刷新重试而非继续） */
-function tlEntryFieldLine(text: string, srcHeading: string, srcOrdinal: number, keyRe: RegExp): { lines: string[]; start: number; end: number; idx: number; insertAt: number } | null {
+/** v0.4.21+ 画布字段写回（`- 横偏移：`／`- 关联：`）的公共前处理：按 `srcHeading`＋`srcOrdinal` 定位条目**自块**（不含子块），
+ *  在块内找 `keyRe` 命中的字段行（围栏区整体跳过）。返回行数组、块范围、**全部**命中行号（升序，可能为空）与插入点（块尾最后一个非空行之后）。
+ *  定位失败 → null（＝快照过期，调用方应提示刷新重试而非继续）；命中多行是否算异常由调用方判定（关联＝多行合法、写回时归一） */
+function tlEntryFieldLines(text: string, srcHeading: string, srcOrdinal: number, keyRe: RegExp): { lines: string[]; start: number; end: number; idxs: number[]; insertAt: number } | null {
 	const base = timelineEditBase(text, srcHeading, srcOrdinal);
 	if (!base) return null;
 	const lv = tlNodeLevel(base.lines[base.start].replace(/\s+$/, ""));
 	if (lv === null) return null;
 	const end = timelineNodeEnd(base.lines, base.start, lv, false);
-	let idx = -1;
+	const idxs: number[] = [];
 	let inFence = false;
 	for (let i = base.start + 1; i < end; i++) {
 		const line = base.lines[i].replace(/\s+$/, "");
@@ -2190,12 +2215,11 @@ function tlEntryFieldLine(text: string, srcHeading: string, srcOrdinal: number, 
 		if (inFence) continue;
 		const m = REL_FIELD_RE.exec(line);
 		if (!m || !keyRe.test(m[1].trim())) continue;
-		if (idx >= 0) return null; // 重复字段行＝文档异常，放弃防误写（同 rewriteScenePosition 的「重复位置行」口径）
-		idx = i;
+		idxs.push(i);
 	}
 	let insertAt = end;
 	while (insertAt > base.start + 1 && !base.lines[insertAt - 1].trim()) insertAt--; // 回退到块尾空行之前
-	return { lines: base.lines, start: base.start, end, idx, insertAt };
+	return { lines: base.lines, start: base.start, end, idxs, insertAt };
 }
 
 /** v0.4.21+ 改写时间线条目的 `- 横偏移：` 行（时间线面板左右拖卡片的写回路径）：expectOld＝面板快照里的旧偏移（null＝原文尚无该字段行）。
@@ -2203,18 +2227,19 @@ function tlEntryFieldLine(text: string, srcHeading: string, srcOrdinal: number, 
  *  定位失败/旧值不符/重复行 → null（＝快照过期，调用方应提示刷新重试）；新旧都是 0＝原样返回不改动 */
 export function rewriteTimelineOffset(text: string, srcHeading: string, srcOrdinal: number, expectOld: number | null, dx: number): string | null {
 	if (!Number.isFinite(dx)) return null;
-	const loc = tlEntryFieldLine(text, srcHeading, srcOrdinal, TL_DX_KEY_RE);
-	if (!loc) return null;
+	const loc = tlEntryFieldLines(text, srcHeading, srcOrdinal, TL_DX_KEY_RE);
+	if (!loc || loc.idxs.length > 1) return null; // 重复偏移行＝文档异常，放弃防误写（同 rewriteScenePosition 的「重复位置行」口径）
+	const idx = loc.idxs.length ? loc.idxs[0] : -1;
 	const v = Math.round(dx);
-	if (loc.idx >= 0) {
-		const m = REL_FIELD_RE.exec(loc.lines[loc.idx].replace(/\s+$/, ""));
+	if (idx >= 0) {
+		const m = REL_FIELD_RE.exec(loc.lines[idx].replace(/\s+$/, ""));
 		const cur = m ? Number(m[2].trim()) : Number.NaN;
 		if (!Number.isFinite(cur)) return null; // 旧偏移行解析不出＝文档已变化/写法异常
 		const same = expectOld != null && cur === expectOld;
 		const empty = expectOld == null && cur === 0; // 快照按缺省 0 记录、原文写着 0＝一致
 		if (!same && !empty) return null;
-		if (v === 0) loc.lines.splice(loc.idx, 1);
-		else loc.lines[loc.idx] = `- 横偏移：${String(v)}`;
+		if (v === 0) loc.lines.splice(idx, 1);
+		else loc.lines[idx] = `- 横偏移：${String(v)}`;
 	} else {
 		if (expectOld != null && expectOld !== 0) return null; // 快照有偏移值但原文无该行＝文档已变化
 		if (v === 0) return text; // 无变化（0＝缺省、不出行）
@@ -2223,28 +2248,29 @@ export function rewriteTimelineOffset(text: string, srcHeading: string, srcOrdin
 	return normalizeTimelineGaps(loc.lines.join("\n"));
 }
 
-/** v0.4.21+ 改写时间线条目的 `- 连线：` 行（面板连线／改说明／删线的写回路径）：expectOld＝面板快照解析出的连线列表（null＝原文尚无该字段行）。
- *  块内旧值与 expectOld 逐条一致才整行替换为 next 的规范写法（说明经 `sanitizeSceneRelNote` 净化＝一定能读回）；
- *  next 为空＝删掉该行；无该行且 expectOld 为空/null 时插到块尾。定位失败/旧值不符/重复行 → null（＝快照过期，提示刷新重试） */
-export function rewriteTimelineLinks(text: string, srcHeading: string, srcOrdinal: number, expectOld: TlLink[] | null, next: TlLink[]): string | null {
-	const loc = tlEntryFieldLine(text, srcHeading, srcOrdinal, TL_LINK_KEY_RE);
+/** v0.4.21+ 改写时间线条目的**关联**（面板给关联事件绘连线＝拖卡片连线／改说明／删关联的写回路径）：expectOld＝面板快照解析出的关联项（null＝原文尚无关联行）。
+ *  块内**全部**关联写法（别名 相关/关联事件/相关事件 ＋ 旧 `- 连线：` 行）按 parseTimelines 同一口径合并解析后与 expectOld 逐条一致才写回，
+ *  并**归一**成块尾一行 `- 关联：名（说明）、名`（说明经 `sanitizeSceneRelNote` 净化＝一定能读回；旧 `- 连线：` 就此就地迁移、不留双字段）；
+ *  next 为空＝把这些行一并删掉。定位失败/旧值不符 → null（＝快照过期，提示刷新重试） */
+export function rewriteTimelineRelated(text: string, srcHeading: string, srcOrdinal: number, expectOld: TlLink[] | null, next: TlLink[]): string | null {
+	const loc = tlEntryFieldLines(text, srcHeading, srcOrdinal, TL_REL_ANY_KEY_RE);
 	if (!loc) return null;
-	const items = next.filter((l) => l.to.trim());
-	const body = formatTlLinks(items);
-	if (loc.idx >= 0) {
-		const m = REL_FIELD_RE.exec(loc.lines[loc.idx].replace(/\s+$/, ""));
+	const cur: TlLink[] = [];
+	for (const i of loc.idxs) {
+		const m = REL_FIELD_RE.exec(loc.lines[i].replace(/\s+$/, ""));
 		if (!m) return null;
-		const cur = parseTlLinks(m[2]);
-		const same = expectOld != null && tlLinksEqual(cur, expectOld);
-		const empty = expectOld == null && cur.length === 0; // 快照按「无连线」记录、原文写着一行解析不出内容＝一致
-		if (!same && !empty) return null;
-		if (!items.length || !body) loc.lines.splice(loc.idx, 1);
-		else loc.lines[loc.idx] = `- 连线：${body}`;
-	} else {
-		if (expectOld && expectOld.length) return null; // 快照有连线但原文无该行＝文档已变化
-		if (!items.length || !body) return text; // 无变化
-		loc.lines.splice(loc.insertAt, 0, `- 连线：${body}`);
+		for (const l of parseTlLinks(m[2])) {
+			const at = cur.findIndex((x) => x.to.toLowerCase() === l.to.toLowerCase());
+			if (at < 0) cur.push(l);
+			else if (l.note && !cur[at].note) cur[at] = { ...cur[at], note: l.note }; // 同名重复项＝沿用先出现的名字写法，缺说明时补上
+		}
 	}
+	if (!(expectOld != null ? tlLinksEqual(cur, expectOld) : cur.length === 0)) return null; // 快照与原文不符＝文档已变化，放弃防误写
+	const body = formatTlLinks(next.filter((l) => l.to.trim()));
+	if (!loc.idxs.length && !body) return text; // 本来没有关联、这次也是空＝无变化
+	for (let k = loc.idxs.length - 1; k >= 0; k--) loc.lines.splice(loc.idxs[k], 1); // 先摘掉全部旧写法行（插入点在这些行之后＝按删除数回退）
+	const at = loc.insertAt - loc.idxs.length;
+	if (body) loc.lines.splice(at, 0, `- 关联：${body}`);
 	return normalizeTimelineGaps(loc.lines.join("\n"));
 }
 
