@@ -45,9 +45,15 @@ export interface DashboardModel {
 	unassignedWords: number;
 	/** 每章目标字数（《故事状态.md》word_range 中值），用于本章进度与体量条热度 */
 	chapterTargetWords: number;
+	/** v0.4.23+ 每章字数下限（word_range 下限，用户拍板＝达标判定用下限）＝「章节数」卡的达标线（达标＝本章字数 ≥ 下限）；缺失回落中值 */
+	chapterMinWords: number;
 	/** v0.4.21+ 日更额度（《故事状态.md》daily_words）；0＝未配置＝不画「今日额度」行 */
 	dailyTargetWords: number;
-	/** 全书目标字数＝章节数 × 每章目标；章节数为 0 时也是 0 */
+	/** v0.4.23+ 全书目标分母来源标记：true＝《故事状态.md》book_words（计划值，章节增减不影响目标）；false＝「章数 × 每章目标」推算（旧口径）——数字卡 tip 据此措辞 */
+	bookTargetExplicit: boolean;
+	/** v0.4.23+ 写作周期终点（《故事状态.md》plan_end，YYYY-MM-DD）；**起点＝`createdAt` 创建日（不另存字段）**；终点缺失/非法或创建日不可解析＝周期块走未设置引导（判定在 `buildDashboardPlan`） */
+	planEnd?: string;
+	/** 全书目标字数＝**book_words 计划值优先**（v0.4.23+，设了就直接用），未设＝章节数 × 每章目标（两者都不成立时也是 0） */
 	bookTargetWords: number;
 	/** 进度比例（不封顶；渲染时按各自口径 clamp＝数字卡显示真值、横条填充封顶） */
 	bookProgress: number;
@@ -94,7 +100,10 @@ export function buildDashboardModel(detail: StatusDetail, typing: StatusTyping |
 	}
 	const today = typing ? typing.daily[typing.todayKey] ?? null : null;
 	const chapterTargetWords = Math.max(0, Math.round(detail.chapterTargetWords));
-	const bookTargetWords = chapterTargetWords * chapters.length;
+	// v0.4.23+ 全书目标分母＝计划值优先（用户要求＝设了 book_words 就用它算各个进度）：设了＝直接用它（章节增减不影响目标）；未设回落旧口径「章数 × 每章目标」
+	const planBookWords = detail.bookWords != null && detail.bookWords > 0 ? detail.bookWords : 0;
+	const bookTargetExplicit = planBookWords > 0;
+	const bookTargetWords = bookTargetExplicit ? planBookWords : chapterTargetWords * chapters.length;
 	return {
 		storyName: detail.storyName,
 		title: detail.title,
@@ -113,7 +122,10 @@ export function buildDashboardModel(detail: StatusDetail, typing: StatusTyping |
 		unassignedChapters: unassigned.length,
 		unassignedWords: unassigned.reduce((s, c) => s + c.words, 0),
 		chapterTargetWords,
+		chapterMinWords: Math.max(0, Math.round(detail.chapterMinWords ?? 0)) || chapterTargetWords, // v0.4.23+ 达标线＝word_range 下限（缺失/0 回落中值）
 		dailyTargetWords: Math.max(0, Math.round(detail.dailyTargetWords ?? 0)),
+		bookTargetExplicit, // v0.4.23+ 分母来源＝book_words 计划值（tip 措辞用）
+		planEnd: detail.planEnd, // v0.4.23+ 写作周期终点（起点＝createdAt 创建日；有效性在 buildDashboardPlan 判）
 		bookTargetWords,
 		bookProgress: bookTargetWords > 0 ? detail.totalWords / bookTargetWords : 0,
 		chapterProgress: currentChapter && chapterTargetWords > 0 ? currentChapter.words / chapterTargetWords : 0,
@@ -455,19 +467,98 @@ export function buildDashboardDailyProgress(todayChars: number, targetWords: num
 }
 
 /**
- * v0.4.22+「当前状态」四枚数字卡的进度条口径（用户要求＝卡片用进度条表示进度）：
- * - **总字数不画条**（它只报总量＝没有分母，画条只能靠抄别人的口径）；
- * - 全书进度＝总字数 ÷ 全书目标（章数 × 每章目标）；章节数＝**达标章数 ÷ 总章数**；今日码字＝今日码字 ÷ 日更额度。
- * 三个分母都走同一个 `buildDashboardProgress`＝填充封顶 100%、超额照实（读数不封顶）。
- * **没有分母就不画条**（没设每章目标／没有章节／没设日更额度 → `null`）＝不画一根骗人的空槽，卡上的小字已经在说明原因。
+ * v0.4.23+「写作周期」（用户要求＝故事状态记录开书到结束的计划，仪表盘在「今日待办」上方单独长条展示时间进度）：
+ * **起点＝本书创建日（`createdAt` 的日期部分，用户拍板＝不另设开始字段）、终点＝《故事状态.md》`plan_end`**。
+ * 时间进度＝已耗时 ÷ 计划总时长（线性平均）；**全书进度 < 时间进度＝落后**，视图据此把「剩余时间」段标成紧急色（红色 bad 档）。
+ * 日期口径＝本地日历日（YYYY-MM-DD；`plan_end` 已由 `state_doc.normalizePlanDate` 验过、创建日时间戳只取前 10 位，这里再兜一层防脏值）；
+ * 天数差按 UTC 零点毫秒差取整＝不受 DST 影响。终点缺失/非法、创建日缺失/非法、或终点早于创建日＝`null`（视图走未设置引导）。
+ */
+export interface DashboardPlan {
+	/** 周期起点＝创建日的日期部分（YYYY-MM-DD） */
+	start: string;
+	end: string;
+	/** 计划总天数＝终点 − 起点（同日＝0） */
+	totalDays: number;
+	/** 已耗天数＝今天 − 起点（clamp 0..totalDays） */
+	elapsedDays: number;
+	/** 剩余天数＝totalDays − elapsedDays（已过期＝0） */
+	remainingDays: number;
+	/** 逾期天数＝今天超过终点的天数（未逾期＝0） */
+	overdueDays: number;
+	/** 时间进度＝elapsedDays ÷ totalDays（clamp 0..1；totalDays=0 时今天已到终点＝1） */
+	timeRatio: number;
+	/** 落后＝全书进度 < 时间进度（视图据此给剩余时间段上紧急色） */
+	behind: boolean;
+	/** v0.4.23+ 落后幅度＝timeRatio − bookProgress（可为负＝领先）；视图据此把红色渐变深浅随落后程度连续变化（越贴近落后线越浅、越深越纯红） */
+	lag: number;
+}
+
+/** YYYY-MM-DD → UTC 零点毫秒（非法日期/不存在的日历日＝null）；只用正则＋Date.UTC 回环校验，不依赖运行时区 */
+function planDayMs(key: string): number | null {
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+	if (!m) return null;
+	const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+	const d = new Date(ms);
+	const canon = `${String(d.getUTCFullYear()).padStart(4, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+	return canon === key ? ms : null;
+}
+
+export function buildDashboardPlan(createdAt: string | undefined, planEnd: string | undefined, bookProgress: number, nowMs: number): DashboardPlan | null {
+	if (!planEnd) return null;
+	const end = planDayMs(planEnd);
+	if (end == null) return null;
+	// 起点＝创建日的日期部分（created_at 是本地时间戳 `YYYY-MM-DDTHH:MM:SS…`，取前 10 位即当地日历日）
+	const startKey = createdAt ? createdAt.slice(0, 10) : "";
+	const s = planDayMs(startKey);
+	if (s == null || end < s) return null;
+	// 「今天」＝本地日历日（nowMs 的年月日）→ 同一 UTC 轴上比较
+	const nd = new Date(nowMs);
+	const today = planDayMs(`${nd.getFullYear()}-${String(nd.getMonth() + 1).padStart(2, "0")}-${String(nd.getDate()).padStart(2, "0")}`);
+	if (today == null) return null;
+	const DAY = 86_400_000;
+	const totalDays = Math.round((end - s) / DAY);
+	const rawElapsed = Math.round((today - s) / DAY);
+	const elapsedDays = Math.min(Math.max(rawElapsed, 0), totalDays);
+	const timeRatio = totalDays > 0 ? elapsedDays / totalDays : rawElapsed >= 0 ? 1 : 0;
+	return {
+		start: startKey,
+		end: planEnd,
+		totalDays,
+		elapsedDays,
+		remainingDays: totalDays - elapsedDays,
+		overdueDays: rawElapsed > totalDays ? rawElapsed - totalDays : 0,
+		timeRatio,
+		behind: bookProgress < timeRatio,
+		lag: timeRatio - bookProgress, // v0.4.23+ 落后幅度（负＝领先）＝红色渐变深浅的连续量
+	};
+}
+
+/**
+ * v0.4.22+「当前状态」四枚数字卡的进度条口径（用户要求＝卡片用进度条表示进度）；**v0.4.23+ 四枚卡改圆环进度**（用户要求），口径不变、只换图形：
+ * - **总字数卡（v0.4.23+ 新增分母）**＝不含标点字数 ÷ **含标点字数**（`totalWords`÷`totalChars`）＝纯文字占比（含标点 ≥ 不含标点恒成立＝比值 ≤1 不会溢出）；两者差额＝标点/符号数。`totalChars` 缺失（旧状态文档未同步）＝`null`（只画槽环）。
+ * - 全书进度＝总字数 ÷ 全书目标（章数 × 每章目标）；章节数＝**达标章数 ÷ 估算总章数**（v0.4.23+＝全书目标 ÷ word_range 中值，未设计划字数时＝现有章数）；今日码字＝今日码字 ÷ **日更及格线**（v0.4.23+＝设了 daily_words 取它、没设兜底 4000）。
+ * 四个分母都走同一个 `buildDashboardProgress`＝填充封顶 100%、超额照实（读数不封顶）。
+ * **分母不成立返回 `null`**（没设每章目标／没有章节／含标点字数未同步）＝只画槽环不画填充环，卡上的小字已经在说明原因。
  */
 export interface DashboardCardMeters {
 	/** 「全书进度」卡 */
 	progress: DashboardProgress | null;
-	/** 「章节数」卡（分母＝总章数、分子＝达标章数） */
+	/** 「章节数」卡（v0.4.23+ 分母＝估算总章数、分子＝达标章数；未设计划字数时估算总章数＝现有章数＝旧达标率口径不变） */
 	count: DashboardProgress | null;
-	/** 「今日码字」卡（分母＝日更额度） */
+	/** 「今日码字」卡（v0.4.23+ 分母＝日更及格线＝设了 daily_words 取它、没设兜底默认 4000＝环永远有分母） */
 	today: DashboardProgress | null;
+	/** 「总字数」卡（v0.4.23+，分母＝含标点字数、分子＝不含标点字数＝纯文字占比；含标点字数未同步＝null） */
+	total: DashboardProgress | null;
+}
+
+/**
+ * v0.4.23+ 估算总章数＝全书目标字数 ÷ 每章目标（《故事状态.md》word_range 中值）——用户要求＝按计划字数估算总章数、
+ * 给「章节数」卡的环当分母（达标章数 ÷ 估算总章数）。**未设计划字数时全书目标＝「章数 × 每章目标」推算，
+ * 除回来恰＝现有章数＝旧达标率口径原样**；至少 1 章；任一目标为 0＝0（卡不画环）。
+ */
+export function plannedChapterTotal(bookTargetWords: number, chapterTargetWords: number): number {
+	if (bookTargetWords <= 0 || chapterTargetWords <= 0) return 0;
+	return Math.max(1, Math.round(bookTargetWords / chapterTargetWords));
 }
 
 export function buildDashboardCardMeters(m: DashboardModel, h: DashboardChapterHealth): DashboardCardMeters {
@@ -477,8 +568,10 @@ export function buildDashboardCardMeters(m: DashboardModel, h: DashboardChapterH
 	};
 	return {
 		progress: bar(m.totalWords, m.bookTargetWords),
-		count: h.metCount == null ? null : bar(h.metCount, m.chapterCount),
-		today: bar(m.today?.chars ?? 0, m.dailyTargetWords),
+		count: h.metCount == null ? null : bar(h.metCount, plannedChapterTotal(m.bookTargetWords, m.chapterTargetWords)),
+		// v0.4.23+ 用户要求＝今日码字也按「当前码字 ÷ 及格线」显示：分母＝日更及格线（与柱状图橙色虚线同源＝设了 daily_words 取它、没设兜底 4000）＝环永远有分母
+		today: bar(m.today?.chars ?? 0, resolveDailyPassWords(m.dailyTargetWords)),
+		total: m.totalChars != null ? bar(m.totalWords, m.totalChars) : null,
 	};
 }
 
@@ -570,23 +663,29 @@ export interface DashboardChapterHealth {
 	thinCount: number;
 	/** 最薄的至多 3 章（按字数升序）＝点名列表，带 key＝视图可直接打开该章正文 */
 	thinChapters: DashboardChapterRef[];
-	/** 有字但未达每章目标的章数 */
+	/** 有字但未达达标线的章数 */
 	belowTargetCount: number;
-	/** 达标章数（words ≥ 每章目标；目标≤0＝不比，恒 null） */
+	/** 达标章数（v0.4.23+ words ≥ 达标线＝**word_range 下限**（用户拍板＝用下限算达标，不再用中值）；线≤0＝不比，恒 null） */
 	metCount: number | null;
-	/** 未达标章数（words < 每章目标，含没有正文的章；与 metCount 互补＝两者相加＝总章数） */
+	/** 未达标章数（words < 达标线，含没有正文的章；与 metCount 互补＝两者相加＝总章数） */
 	unmetCount: number | null;
 }
 
 const toRef = (c: DashboardChapterRow): DashboardChapterRef => ({ key: c.key, num: c.num, title: c.title, words: c.words });
 
-export function buildDashboardChapterHealth(chapters: DashboardChapterRow[], targetWords: number): DashboardChapterHealth {
+/**
+ * v0.4.23+ 达标判定线＝**每章字数下限（word_range 下限）**（用户拍板＝用下限计算，替代原「word_range 中值」）。
+ * 第 3 参 `metWords`＝达标线（调用方传 `DashboardModel.chapterMinWords`；缺省回落 `targetWords` 中值＝兼容旧调用）；
+ * 「不足目标一半」（thin）与「全书目标」仍走中值口径，只有达标/未达标这一刀切在下限上。
+ */
+export function buildDashboardChapterHealth(chapters: DashboardChapterRow[], targetWords: number, metWords?: number): DashboardChapterHealth {
 	const sorted = [...chapters].sort((a, b) => a.words - b.words || a.num - b.num);
 	const empty = chapters.filter((c) => c.words <= 0).length;
 	const thin = targetWords > 0 ? chapters.filter((c) => c.words > 0 && c.words < targetWords / 2).sort((a, b) => a.words - b.words || a.num - b.num) : [];
-	const below = targetWords > 0 ? chapters.filter((c) => c.words > 0 && c.words < targetWords).length : 0;
-	// 达标/未达标＝按每章目标一刀切（未达标含 0 字章），两者相加＝总章数＝给「章节数」卡当副行
-	const met = targetWords > 0 ? chapters.filter((c) => c.words >= targetWords).length : null;
+	const metLine = metWords ?? targetWords; // 达标线（v0.4.23+＝下限；未传回落中值）
+	const below = metLine > 0 ? chapters.filter((c) => c.words > 0 && c.words < metLine).length : 0;
+	// 达标/未达标＝按达标线（下限）一刀切（未达标含 0 字章），两者相加＝总章数＝给「章节数」卡当副行
+	const met = metLine > 0 ? chapters.filter((c) => c.words >= metLine).length : null;
 	return {
 		shortest: sorted[0] ? toRef(sorted[0]) : null,
 		longest: sorted.length ? toRef(sorted[sorted.length - 1]) : null,

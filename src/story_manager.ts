@@ -1,4 +1,4 @@
-import { App, MarkdownView, Platform, TFile, TFolder, Vault } from "obsidian";
+import { App, MarkdownView, Platform, TAbstractFile, TFile, TFolder, Vault } from "obsidian";
 import * as doc from "./md_docs";
 import { hasAnyGap, planInsert, planRenumber } from "./chapter_moves"; // v0.4.6+ C10：章节重排纯规划层（chapter_moves.test.ts 锁顺序约定）
 import {
@@ -9,10 +9,13 @@ import {
 	formatStateDoc,
 	parseChKey,
 	parseStateDoc,
+	WORDS_VER,
 } from "./state_doc";
 export type { ChapterMeta, StoryState } from "./state_doc";
 import type { ChapterMeta, StoryState } from "./state_doc";
+import { isLayerDocName, type DocFingerprint } from "./dashboard_cache"; // v0.4.23+ 仪表盘持久化缓存：文档家族谓词＋指纹类型
 import {
+	CHAPTER_DIR_RE,
 	CHAPTER_BODY_TEMPLATE,
 	CHAPTER_CHARACTERS_TEMPLATE,
 	CHAPTER_INFO_TEMPLATE,
@@ -42,7 +45,7 @@ import {
 import type { CastLayerDoc, CastLayerRef } from "./cast_analyzer";
 import type { PrevChapterRef } from "./prompts";
 
-export const CHAPTER_DIR_RE = /^第(\d{1,6})章-(.+)$/;
+export { CHAPTER_DIR_RE } from "./story_types"; // v0.4.23+ 正则迁到纯模块 story_types（isChapterBodyFileName 同一事实源），此处再导出保持既有 import 不变
 
 /** 引言实体目录名（位于 `书稿/` 下；保留名——卷名不得占用，避免与引言文件夹物理冲突） */
 export const PROLOGUE_DIR_NAME = "引言";
@@ -174,6 +177,16 @@ interface StateDocRead {
 
 function nowIso(): string {
 	return new Date().toISOString();
+}
+
+/** v0.4.23+ readStateDoc 缓存命中时的深拷贝：state＝frontmatter 纯 JSON 安全结构＝JSON 往返深拷；extra 浅拷一层防互染 */
+function cloneStateDocRead(doc: StateDocRead): StateDocRead {
+	return {
+		state: doc.state ? (JSON.parse(JSON.stringify(doc.state)) as StoryState) : doc.state,
+		body: doc.body,
+		extra: doc.extra ? { ...doc.extra } : doc.extra,
+		fromLegacy: doc.fromLegacy,
+	};
 }
 
 export interface StoryManagerOptions {
@@ -511,17 +524,35 @@ export class StoryManager {
 		return names.sort((a, b) => a.localeCompare(b, "zh"));
 	}
 
+	/** v0.4.23+ readStateDoc 记忆化：数百章＝frontmatter 上千行，一次全量刷新跨多个快照函数对同一状态文档重复 YAML 解析是慢书的主要固定开销。
+	 *  缓存键＝(mtime,size)，命中后 deepCopy state 再返回（调用方普遍读后改字段再 saveState，共享实例会互相污染）；saveState 写完显式失效。 */
+	private stateDocCache = new Map<string, { mtime: number; size: number; doc: StateDocRead }>();
+	/** v0.4.23+ D 项：silent 状态文档写入路径→时刻。字数写回链（flushWordSync/resyncStoryWords）自带定向刷新，
+	 *  vault 监听器看到同一文件再调 schedulePanelRefresh 就是重复全量——watchFile 据此跳过（窗口见 wasRecentSilentStateWrite）。 */
+	private silentStateWriteAt = new Map<string, number>();
+
+	/** 状态文档是否在最近 windowMs 内被本插件 silent 写过（字数写回链专用跳过判据；watchFile 用） */
+	wasRecentSilentStateWrite(path: string, windowMs: number): boolean {
+		const at = this.silentStateWriteAt.get(path);
+		return at !== undefined && Date.now() - at <= windowMs;
+	}
+
 	private async readStateDoc(storyName: string): Promise<StateDocRead> {
 		const md = this.stateDocPath(storyName);
 		const f = this.vault.getAbstractFileByPath(md);
 		if (f instanceof TFile) {
+			const hit = this.stateDocCache.get(md);
+			if (hit && hit.mtime === f.stat.mtime && hit.size === f.stat.size) return cloneStateDocRead(hit.doc);
 			try {
 				const parsed = parseStateDoc(await this.vault.read(f));
-				return { state: parsed.state, body: parsed.body, extra: parsed.extra, fromLegacy: false };
+				const doc: StateDocRead = { state: parsed.state, body: parsed.body, extra: parsed.extra, fromLegacy: false };
+				this.stateDocCache.set(md, { mtime: f.stat.mtime, size: f.stat.size, doc });
+				return cloneStateDocRead(doc);
 			} catch {
 				return { state: null, fromLegacy: false };
 			}
 		}
+		this.stateDocCache.delete(md); // 状态文档已不存在（删除/挪走）：清掉旧缓存条目
 		const legacy = this.legacyJsonPath(storyName);
 		const lf = this.vault.getAbstractFileByPath(legacy);
 		if (lf instanceof TFile) {
@@ -538,17 +569,20 @@ export class StoryManager {
 		return (await this.readStateDoc(storyName)).state;
 	}
 
-	async saveState(storyName: string, state: StoryState): Promise<void> {
+	/** opts.silent＝true＝写完不触发 onStateChanged 广播（v0.4.23+ 字数防抖写盘专用：调用方随后走仪表盘局部刷新，避免敲字期间全量 UI 风暴） */
+	async saveState(storyName: string, state: StoryState, opts?: { silent?: boolean }): Promise<void> {
 		state.updated_at = nowIso();
 		const prev = await this.readStateDoc(storyName);
 		await this.writeDoc(
 			this.stateDocPath(storyName),
 			formatStateDoc(state, { body: prev.body ?? STATE_DOC_BODY, extra: prev.extra })
 		);
+		this.stateDocCache.delete(this.stateDocPath(storyName)); // v0.4.23+ 写完显式失效（防同 mtime+size 别名命中旧缓存）
+		if (opts?.silent) this.silentStateWriteAt.set(this.stateDocPath(storyName), Date.now()); // v0.4.23+ D 项：字数写回链专用（watchFile 跳过重复全量刷新）
 		if (prev.fromLegacy || this.vault.getAbstractFileByPath(this.legacyJsonPath(storyName))) {
 			await this.migrateLegacyJson(storyName).catch(() => {});
 		}
-		this.onStateChanged?.(); // 状态文档已变更（当前章/卷/字数等），通知插件层刷新相关 UI
+		if (!opts?.silent) this.onStateChanged?.(); // 状态文档已变更（当前章/卷/字数等），通知插件层刷新相关 UI
 	}
 
 	/** 旧版 story_state.json → _backup/（保留可恢复，此后以故事状态.md为唯一事实来源） */
@@ -925,11 +959,14 @@ export class StoryManager {
 			const cont = this.vault.getAbstractFileByPath(containerPath);
 			if (!(cont instanceof TFolder)) continue;
 			const volId = containerPath === base ? undefined : byDirName.get(cont.name);
+			// v0.4.23+ 性能：过滤元数据索引陈旧条目从「逐章 adapter.exists」（数百章＝数百次磁盘 stat，一次仪表盘刷新 listChapters 被调 7 次）
+			// 改为每容器一次 adapter.list 批量取真实存在的子目录集合＝stat 次数从 O(章数×调用次数) 降到 O(容器数)
+			const aliveDirs = new Set((await this.vault.adapter.list(cont.path)).folders);
 			for (const child of cont.children) {
 				if (!(child instanceof TFolder)) continue;
 				const m = CHAPTER_DIR_RE.exec(child.name);
 				if (!m) continue;
-				if (!(await this.vault.adapter.exists(child.path))) continue; // 过滤元数据索引陈旧条目（目录已被改名/删除而索引未更新）；v0.1.4+：磁盘上存在的章节目录一律视为存活章节（标题取自目录名），无《章节.md》的空正文章照常列出、可被写作命令补写正文，不再隔离进 _backup
+				if (!aliveDirs.has(child.path)) continue; // 索引里有、磁盘上没有＝已改名/删除的陈旧目录，跳过（原逐章 exists 的等价批量版）
 				result.push({ key: chKey(volId ?? null, parseInt(m[1], 10)), num: parseInt(m[1], 10), title: m[2], dir: child, ...(volId ? { vol: volId } : {}), parentPath: containerPath });
 			}
 		}
@@ -1054,7 +1091,7 @@ export class StoryManager {
 		await this.ensurePrologue(storyName).catch(() => {}); // 引言播种（best-effort：失败不影响建章主流程）
 		const state = (await this.loadState(storyName)) ?? this.emptyState(storyName);
 		state.current_chapter = chKey(volId || null, num);
-		state.chapters[chKey(volId || null, num)] = volId ? { title: safe, words: 0, volume: volId } : { title: safe, words: 0 };
+		state.chapters[chKey(volId || null, num)] = volId ? { title: safe, words: 0, chars: 0, volume: volId } : { title: safe, words: 0, chars: 0 };
 		await this.saveState(storyName, state);
 		if (volId) await this.writeChapterInfoField(storyName, chKey(volId, num), "卷", volId); // 《章节信息》与位置保持同源
 		return this.resolveChapterDocPath(`${dirPath}/章节.md`);
@@ -1204,7 +1241,7 @@ private emptyState(storyName: string): StoryState {
 		try {
 			title = (await this.listChapters(storyName)).find((c) => c.key === key)?.title ?? "";
 		} catch { /* 扫描失败留空标题，scan-rebuild 会补全 */ }
-		state.chapters[key] = parsed.vol ? { title, words: 0, volume: parsed.vol } : { title, words: 0 };
+		state.chapters[key] = parsed.vol ? { title, words: 0, chars: 0, volume: parsed.vol } : { title, words: 0, chars: 0 };
 	}
 
 	async switchChapter(storyName: string, key: string | null): Promise<string | null> {
@@ -1258,6 +1295,56 @@ private emptyState(storyName: string): StoryState {
 	async totalWords(storyName: string): Promise<number> {
 		const rows = await this.countWords(storyName);
 		return rows.reduce((s, r) => s + r.words, 0);
+	}
+
+	/** v0.4.23+ 按「章节目录路径」定位章复合键（字数实时写盘链专用：敲字监听与 modify 钩子只拿得到文件路径）。找不到＝null */
+	async chapterKeyForDir(storyName: string, dirPath: string): Promise<string | null> {
+		for (const ch of await this.listChapters(storyName)) {
+			if (ch.dir.path === dirPath) return ch.key;
+		}
+		return null;
+	}
+
+	/** v0.4.23+ 单章字数实时写回《故事状态.md》：刷 chapters[key].words/chars＋内存求和 total_words＋silent 保存。
+	 *  状态文档不存在＝返回 false（不凭空建档）；chapters 缺条目先 ensureChapterEntry 回填；数值未变＝零写盘。 */
+	async syncChapterWords(storyName: string, chapterKey: string, words: number, chars: number): Promise<boolean> {
+		const state = await this.loadState(storyName);
+		if (!state) return false;
+		await this.ensureChapterEntry(storyName, state, chapterKey);
+		const meta = state.chapters[chapterKey];
+		if (!meta) return false;
+		if (meta.words === words && meta.chars === chars) return true;
+		meta.words = words;
+		meta.chars = chars;
+		await this.recomputeTotalWords(storyName, state);
+		await this.saveState(storyName, state, { silent: true });
+		return true;
+	}
+
+	/** v0.4.23+ 全书字数扫描（唯一保留的全量读盘入口）：逐章正文写 chapters.*.words/chars＋写 words_at 事实源标记＋silent 保存。
+	 *  触发＝存量书首次快照（无 words_at）后台补扫、仪表盘「刷新」按钮人工兜底。返回实际变更章数。 */
+	async resyncAllWords(storyName: string): Promise<number> {
+		const rows = await this.countWords(storyName);
+		const state = await this.loadState(storyName);
+		if (!state) return 0;
+		let touched = 0;
+		for (const r of rows) {
+			const meta = state.chapters[r.key];
+			if (!meta) {
+				state.chapters[r.key] = { title: r.title, words: r.words, chars: r.chars, volume: parseChKey(r.key).vol ?? undefined };
+				touched++;
+				continue;
+			}
+			if (meta.words !== r.words || meta.chars !== r.chars || meta.title !== r.title) touched++;
+			meta.words = r.words;
+			meta.chars = r.chars;
+			meta.title = r.title;
+		}
+		state.words_at = nowIso();
+		state.words_ver = WORDS_VER; // v0.4.23+：口径版本随快照同写（旧口径快照＝缺此键/旧值＝漂移自检触发重扫）
+		await this.recomputeTotalWords(storyName, state);
+		await this.saveState(storyName, state, { silent: true });
+		return touched;
 	}
 
 	// ---------- 指定路径文档读写（使用说明等 vault md 通用；v0.3.5+ 旧三层 WRITING_GUIDE.md 已废弃） ----------
@@ -1380,15 +1467,20 @@ private emptyState(storyName: string): StoryState {
 			// 「编辑人物」弹窗的级别行与「合并人物信息」的落盘都靠 chapter＋vol 这一对定位）
 			for (const c of Object.values(chars)) out.push(vol ? { ...c, vol, scope, label, sourcePath: path } : { ...c, scope, label, sourcePath: path });
 		};
-		collect(await this.readDoc(`${base}/人物.md`), 0, "book", "书籍级", `${base}/人物.md`);
+		// v0.4.23+ 并发读：先枚举＋解析全部三层候选路径（同步元数据），再有界并发批量读
+		//（旧 for 循环逐个 await＝数百章书几百次**串行**磁盘往返，仪表盘冷启动首显的大头）。
+		// ensureLayout 先行收口＝旧格式书迁移完成后再解析路径（旧写法靠 readDoc 每路径各自触发，首次即迁移、其后缓存命中）。
+		await this.ensureLayout(storyName);
+		const jobs: Array<{ chapNum: number; scope: "book" | "volume" | "chapter"; label: string; path: string; vol?: string }> = [];
+		jobs.push({ chapNum: 0, scope: "book", label: "书籍级", path: `${base}/人物.md` });
 		for (const [, vol] of Object.entries(await this.loadVolumes(storyName))) {
-			const path = this.resolveVolumeDocPath(this.volumeDirPath(storyName, vol), vol.name, "人物.md");
-			collect(await this.readDoc(path), 0, "volume", `卷 · ${vol.name}`, path, vol.id);
+			jobs.push({ chapNum: 0, scope: "volume", label: `卷 · ${vol.name}`, path: this.resolveVolumeDocPath(this.volumeDirPath(storyName, vol), vol.name, "人物.md"), vol: vol.id });
 		}
 		for (const ch of await this.listChapters(storyName)) {
-			const path = this.resolveChapterDocPath(`${ch.dir.path}/人物.md`);
-			collect(await this.readDoc(path), ch.num, "chapter", `章 · 第${ch.num}章 ${ch.title}`.trim(), path, ch.vol);
+			jobs.push({ chapNum: ch.num, scope: "chapter", label: `章 · 第${ch.num}章 ${ch.title}`.trim(), path: this.resolveChapterDocPath(`${ch.dir.path}/人物.md`), vol: ch.vol });
 		}
+		const texts = await this.readManyFiles(jobs.map((j) => this.vault.getAbstractFileByPath(j.path)));
+		jobs.forEach((j, i) => collect(texts[i], j.chapNum, j.scope, j.label, j.path, j.vol));
 		return out;
 	}
 
@@ -1411,8 +1503,10 @@ private emptyState(storyName: string): StoryState {
 			}
 		}
 		found.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === "默认" ? -1 : b.lane === "默认" ? 1 : a.lane.localeCompare(b.lane, "zh")));
+		// v0.4.23+ 并发读：同一容器目录内的时间线文档（默认＋各泳道）批量读，不再逐个 await
+		const tlTexts = await this.readManyFiles(found.map((x) => this.vault.getAbstractFileByPath(x.path)));
 		const out: Array<{ path: string; text: string; lane: string }> = [];
-		for (const f of found) out.push({ path: f.path, text: await this.readFileSafe(f.path), lane: f.lane });
+		found.forEach((x, i) => out.push({ path: x.path, text: tlTexts[i], lane: x.lane }));
 		if (!out.some((o) => o.lane === "默认")) { // 该容器还没有默认《时间线.md》：给候选路径 + 空文本（旧 probe 语义，写回时自动创建）
 			const cand = opts.candidatePaths[0] ?? "";
 			if (cand) out.unshift({ path: cand, text: "", lane: "默认" });
@@ -1420,7 +1514,11 @@ private emptyState(storyName: string): StoryState {
 		return out;
 	}
 
-	/** 直读 vault 文件原文（失败按空处理）——枚举得到的路径已是真实物理路径，无需 readDoc 的命名收口/布局迁移 */
+	/** 直读 vault 文件原文（失败按空处理）——枚举得到的路径已是真实物理路径，无需 readDoc 的命名收口/布局迁移。
+	 *  v0.4.23+ 性能评估结论：**不走 cachedRead**——时间线面板写回（adapter.write）后 `void this.refresh()` 立即重读快照，
+	 *  而 adapter.write 不经 vault API、内容缓存要等文件监听器异步刷新才更新（窗口约百毫秒），缓存读会闪旧文；
+	 *  且时间线文档是「存在才读」（缺失文件＝内存树查找零 IO），真读盘量＝实际文档数（通常几十份），非章数瓶颈。
+	 *  仪表盘刷新周期内的重复扫描靠 main.ts 的「一次刷新只读一遍」参数传递去重，不改这里的读语义。 */
 	private async readFileSafe(path: string): Promise<string> {
 		const f = this.vault.getAbstractFileByPath(path);
 		if (!(f instanceof TFile)) return "";
@@ -1429,6 +1527,63 @@ private emptyState(storyName: string): StoryState {
 		} catch {
 			return "";
 		}
+	}
+
+	/** v0.4.23+ 有界并发批量读（worker 池＋共享游标，单线程无竞态）：三层文档聚合（loadCharacterEntries/loadSceneLayerDocs/listTimelineDocsIn）
+	 *  旧写法是 for 循环逐个 await＝数百份小文件几百次**串行**磁盘往返（仪表盘冷启动首显的大头）；读的都是互不依赖的文件，批量并发把往返压成几批。
+	 *  非 TFile 条目返回 ""（与 readFileSafe 同语义）；单文件读失败只空该条、不拖批。并发度 24＝Obsidian adapter 经验值（再高收益边际、徒增句柄）。 */
+	private async readManyFiles(files: Array<TAbstractFile | null>, concurrency = 24): Promise<string[]> {
+		const out: string[] = files.map(() => "");
+		const present: Array<{ i: number; f: TFile }> = [];
+		files.forEach((f, i) => {
+			if (f instanceof TFile) present.push({ i, f });
+		});
+		let cursor = 0;
+		const worker = async (): Promise<void> => {
+			while (cursor < present.length) {
+				const slot = present[cursor++];
+				try {
+					out[slot.i] = await this.vault.read(slot.f);
+				} catch {
+					out[slot.i] = "";
+				}
+			}
+		};
+		await Promise.all(Array.from({ length: Math.min(concurrency, present.length) }, () => worker()));
+		return out;
+	}
+
+	/** v0.4.23+ 仪表盘持久化缓存的**源文档集合＋指纹**（校验用，见 dashboard_cache.validateDashboardCache）：
+	 *  枚举口径＝三层加载器真实读取的全部位置——案头资料＋卷实体目录及其 `文档/` 子目录（含旧布局卷根时间线）＋各章节目录里的
+	 *  文档家族 md（isLayerDocName：人物/场景/时间线/人物关系/角色关系/伏笔，含前缀与泳道命名），
+	 *  **另加两份非家族但影响快照内容的书根文档**：《故事状态.md》（rel 快照的当前章/卷层定位＝current_chapter/current_volume）
+	 *  与《卷.md》（卷序/增删改变三层聚合的行分组）。
+	 *  指纹＝(mtime,size)（TFile.stat 内存元数据）；枚举本身近零读盘（仅 listChapters 内部的每容器一次 list＋卷.md 一次，同单次 listChapters 成本）。
+	 *  ⚠️ 家族口径**宁多勿漏**：误收非源文档＝多一次重算（无害），漏收＝拿旧缓存当新数据（有害）。 */
+	async listLayerDocFingerprints(storyName: string): Promise<{ paths: string[]; fps: Record<string, DocFingerprint> }> {
+		await this.ensureLayout(storyName);
+		const paths: string[] = [];
+		const pushDir = (dirPath: string): void => {
+			const d = this.vault.getAbstractFileByPath(dirPath);
+			if (!(d instanceof TFolder)) return;
+			for (const c of d.children) if (c instanceof TFile && c.path.endsWith(".md") && isLayerDocName(c.name)) paths.push(c.path);
+		};
+		pushDir(this.deskDocsPath(storyName));
+		for (const vol of Object.values(await this.loadVolumes(storyName))) {
+			pushDir(this.volumeDirPath(storyName, vol)); // 旧布局：卷根的时间线/卷级文档
+			pushDir(this.volumeDocsDirPath(storyName, vol)); // 新布局：卷「文档/」子目录
+		}
+		for (const ch of await this.listChapters(storyName)) pushDir(ch.dir.path);
+		// 非家族但影响快照的两份书根文档（当前章定位＋卷序）：存在才收（新书可能还没有卷.md）
+		for (const p of [this.stateDocPath(storyName), `${this.storyPath(storyName)}/卷.md`]) {
+			if (this.vault.getAbstractFileByPath(p) instanceof TFile) paths.push(p);
+		}
+		const fps: Record<string, DocFingerprint> = {};
+		for (const p of paths) {
+			const f = this.vault.getAbstractFileByPath(p);
+			if (f instanceof TFile) fps[p] = { mtime: f.stat.mtime, size: f.stat.size };
+		}
+		return { paths, fps };
 	}
 
 	/** v0.3.3+ 书级《时间线》路径（「案头资料/时间线.md」；旧《大事件列表.md》退场后的统一口径，时间线面板与提示词装配共用） */
@@ -1734,12 +1889,12 @@ private emptyState(storyName: string): StoryState {
 		return state;
 	}
 
-	private async recomputeTotalWords(storyName: string, state: StoryState): Promise<void> {
+	/** v0.4.23+ 改内存求和＝Σ state.chapters[*].words（不再逐章读盘）。前提＝chapters 镜像由插件维护且各条 words 新鲜：
+	 *  建章/删章/挪卷同步增删条目、正文写入（setChapterBody）与敲字同步（main 防抖写盘链 syncChapterWords）刷新 words、
+	 *  /scan 与「更新故事状态可用参数」等修复命令按磁盘刷新全部条目。磁盘真值兜底修复＝rescan-story / update-state-doc。 */
+	private async recomputeTotalWords(_storyName: string, state: StoryState): Promise<void> {
 		let sum = 0;
-		for (const ch of await this.listChapters(storyName)) {
-			const f = this.vault.getAbstractFileByPath(this.resolveChapterDocPath(`${ch.dir.path}/章节.md`));
-			sum += countPureWords(f instanceof TFile ? stripAiWordMarks(await this.vault.read(f)) : ""); // 剥离错别字下划线等标记，避免 span 标签虚增字数
-		}
+		for (const meta of Object.values(state.chapters)) sum += meta.words;
 		state.total_words = sum;
 	}
 
@@ -1880,7 +2035,7 @@ private emptyState(storyName: string): StoryState {
 		await this.syncChapterDocFileNames(targetPath, ch.dir.name, targetPath.slice(targetPath.lastIndexOf("/") + 1), ch.title);
 		const newKey = chKey(destVolId, num);
 		const state = (await this.loadState(storyName)) ?? this.emptyState(storyName);
-		const meta = state.chapters[srcKey] ? { ...state.chapters[srcKey], volume: destVolId || undefined } : { title: ch.title, words: 0 };
+		const meta = state.chapters[srcKey] ? { ...state.chapters[srcKey], volume: destVolId || undefined } : { title: ch.title, words: 0, chars: 0 };
 		state.chapters[newKey] = meta;
 		delete state.chapters[srcKey];
 		if (state.current_chapter === srcKey) state.current_chapter = newKey;
@@ -2415,22 +2570,24 @@ private emptyState(storyName: string): StoryState {
 
 	/** 读全部三层《场景.md》，口径同 loadCharacterLayerDocs */
 	async loadSceneLayerDocs(storyName: string): Promise<CastLayerDoc<doc.SceneDoc>[]> {
-		const out: CastLayerDoc<doc.SceneDoc>[] = [];
 		const base = this.deskDocsPath(storyName); // 书级全局《场景》在「案头资料/」
-		out.push({ ref: { scope: "book" }, entries: doc.parseScenes(await this.readDoc(`${base}/场景.md`), 0) });
+		// v0.4.23+ 并发读（同 loadCharacterEntries 口径）：先枚举＋解析候选路径，再有界并发批量读；out 层序不变（书→各卷→各章）
+		await this.ensureLayout(storyName);
+		const jobs: Array<{ path: string; chapNum: number; volId?: string; chapterKey?: string }> = [];
+		jobs.push({ path: `${base}/场景.md`, chapNum: 0 });
 		for (const [volId, vol] of Object.entries(await this.loadVolumes(storyName))) {
-			const entries = doc.parseScenes(
-				await this.readDoc(this.resolveVolumeDocPath(this.volumeDirPath(storyName, vol), vol.name, "场景.md")),
-				0
-			);
-			for (const s of Object.values(entries)) s.vol = volId;
-			out.push({ ref: { scope: "volume", volId }, entries });
+			jobs.push({ path: this.resolveVolumeDocPath(this.volumeDirPath(storyName, vol), vol.name, "场景.md"), chapNum: 0, volId });
 		}
 		for (const ch of await this.listChapters(storyName)) {
-			const entries = doc.parseScenes(await this.readDoc(`${ch.dir.path}/场景.md`), ch.num);
-			if (ch.vol) for (const s of Object.values(entries)) s.vol = ch.vol;
-			out.push({ ref: { scope: "chapter", chapterKey: ch.key }, entries });
+			jobs.push({ path: this.resolveChapterDocPath(`${ch.dir.path}/场景.md`), chapNum: ch.num, chapterKey: ch.key, volId: ch.vol });
 		}
+		const texts = await this.readManyFiles(jobs.map((j) => this.vault.getAbstractFileByPath(j.path)));
+		const out: CastLayerDoc<doc.SceneDoc>[] = [];
+		jobs.forEach((j, i) => {
+			const entries = doc.parseScenes(texts[i], j.chapNum);
+			if (j.volId) for (const s of Object.values(entries)) s.vol = j.volId;
+			out.push({ ref: i === 0 ? { scope: "book" } : j.chapterKey ? { scope: "chapter", chapterKey: j.chapterKey } : { scope: "volume", volId: j.volId }, entries });
+		});
 		return out;
 	}
 
@@ -2934,7 +3091,7 @@ private emptyState(storyName: string): StoryState {
 		// 模板文件随章名同步为新格式（走真实 FS、非致命；不依赖索引，故放在 if 外）
 		await this.syncChapterDocFileNames(newPath, oldFolder, newFolder, newTitle);
 		const state = (await this.loadState(storyName)) ?? this.emptyState(storyName);
-		const meta = state.chapters[chapterKey] ?? { title: oldTitle, words: 0 };
+		const meta = state.chapters[chapterKey] ?? { title: oldTitle, words: 0, chars: 0 };
 		meta.title = newTitle;
 		state.chapters[chapterKey] = meta;
 		await this.saveState(storyName, state);
@@ -3490,7 +3647,8 @@ private emptyState(storyName: string): StoryState {
 			}
 			const info = doc.parseChapterInfo(await this.readDoc(`${ch.dir.path}/章节信息.md`));
 			const f = this.vault.getAbstractFileByPath(this.resolveChapterDocPath(`${ch.dir.path}/章节.md`));
-			const words = countPureWords(f instanceof TFile ? stripAiWordMarks(await this.vault.read(f)) : ""); // 剥离错别字下划线等标记，避免 span 标签虚增字数
+			const clean = f instanceof TFile ? stripAiWordMarks(await this.vault.read(f)) : ""; // 剥离错别字下划线等标记，避免 span 标签虚增字数
+			const words = countPureWords(clean);
 			// 归属以目录位置为准（按卷整理后位置即真相）；《章节信息》「卷」字段与位置冲突时就地回填
 			let volId = ch.vol ?? (info.volume || undefined);
 			if (ch.vol && info.volume && info.volume !== ch.vol) {
@@ -3500,6 +3658,7 @@ private emptyState(storyName: string): StoryState {
 			state.chapters[ch.key] = {
 				title: ch.title,
 				words,
+				chars: countCharsWithPunct(clean), // v0.4.23+：含标点字数一并刷新
 				volume: volId, // 标签/备注不再镜像进状态文档（无消费方），仍以《章节信息.md》为准
 			};
 		}
@@ -3507,6 +3666,8 @@ private emptyState(storyName: string): StoryState {
 			if (!seen.has(key)) delete state.chapters[key]; // 磁盘已删除的条目清理（复合键口径）
 		}
 		await this.recomputeTotalWords(storyName, state);
+		state.words_at = nowIso(); // v0.4.23+：全盘扫描完成＝字数快照转入插件实时维护
+		state.words_ver = WORDS_VER; // v0.4.23+：口径版本同写
 		if (state.current_volume && !vols[state.current_volume]) delete state.current_volume;
 		if (state.current_chapter != null && !seen.has(state.current_chapter)) {
 			state.current_chapter = diskChapters.length ? diskChapters[diskChapters.length - 1].key : null;
@@ -3532,8 +3693,8 @@ private emptyState(storyName: string): StoryState {
 		let refreshed = 0;
 		for (const ch of diskChapters) {
 			const f = this.vault.getAbstractFileByPath(this.resolveChapterDocPath(`${ch.dir.path}/章节.md`));
-			const words = countPureWords(f instanceof TFile ? stripAiWordMarks(await this.vault.read(f)) : ""); // 与 /scan 同口径：剥离错别字等标记防虚增
-			const meta: ChapterMeta = { title: ch.title, words, volume: ch.vol ?? undefined }; // 卷归属以目录位置为准
+			const clean = f instanceof TFile ? stripAiWordMarks(await this.vault.read(f)) : ""; // 与 /scan 同口径：剥离错别字等标记防虚增
+			const meta: ChapterMeta = { title: ch.title, words: countPureWords(clean), chars: countCharsWithPunct(clean), volume: ch.vol ?? undefined }; // 卷归属以目录位置为准；v0.4.23+ 含标点字数一并刷新
 			const prev = state.chapters[ch.key];
 			if (!prev) added++;
 			else if (prev.title !== meta.title || (prev.volume ?? "") !== (meta.volume ?? "") || prev.words !== meta.words) refreshed++;
@@ -3546,6 +3707,8 @@ private emptyState(storyName: string): StoryState {
 			}
 		}
 		await this.recomputeTotalWords(storyName, state);
+		state.words_at = nowIso(); // v0.4.23+：按磁盘刷新全部条目＝字数快照转入插件实时维护
+		state.words_ver = WORDS_VER; // v0.4.23+：口径版本同写
 		const vols = await this.loadVolumes(storyName).catch((): Record<string, doc.VolumeInfo> => ({}));
 		if (state.current_volume && !vols[state.current_volume]) delete state.current_volume;
 		if (state.current_chapter != null && !seen.has(state.current_chapter)) {
@@ -4025,13 +4188,17 @@ private emptyState(storyName: string): StoryState {
 		if (!ch) throw new Error(`章节不存在：${chapterKey}`);
 		const num = parseChKey(chapterKey).num; // 落盘标题用容器内本地号
 		const state = (await this.loadState(storyName)) ?? this.emptyState(storyName);
-		const meta = state.chapters[chapterKey] ?? { title: ch.title, words: 0 };
+		const meta = state.chapters[chapterKey] ?? { title: ch.title, words: 0, chars: 0 };
 		state.chapters[chapterKey] = meta;
 		const heading = (meta.title || "").trim() || ch.title;
 		// 保存前剥掉正文开头自带的章节号/章节名行（「第12章 xxx」/「## 第12章 xxx」/与本章章名同名的首行/「标题：xxx」）——落盘标题行由本函数统一生成，正文不重复
 		const body = doc.stripLeadingChapterHeading(bodyText || "", heading);
-		await this.writeDoc(`${ch.dir.path}/章节.md`, `# 第${num}章 ${heading}\n\n${body.replace(/\s+$/, "")}\n`);
-		meta.words = countPureWords(stripAiWordMarks(body)); // 剥离错别字下划线等标记，字数按纯净正文计
+		const fullText = `# 第${num}章 ${heading}\n\n${body.replace(/\s+$/, "")}\n`;
+		await this.writeDoc(`${ch.dir.path}/章节.md`, fullText);
+		// v0.4.23+ 字数口径与 countWords//scan 完全对齐＝整份正文文件（含标题行）剥标记后计数；并同步含标点字数（仪表盘实时读数不再读盘）
+		const clean = stripAiWordMarks(fullText);
+		meta.words = countPureWords(clean);
+		meta.chars = countCharsWithPunct(clean);
 		await this.recomputeTotalWords(storyName, state);
 		await this.saveState(storyName, state);
 		return meta.words;

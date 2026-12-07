@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardProgress, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, DEFAULT_DAILY_WORDS, resolveDailyPassWords } from "./dashboard";
+import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardPlan, buildDashboardProgress, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, plannedChapterTotal, DEFAULT_DAILY_WORDS, resolveDailyPassWords } from "./dashboard";
 import { storyDisplayName } from "./story_types";
 import type { StatusChapterEntry, StatusDetail, StatusTyping } from "./status_view";
 
@@ -450,28 +450,40 @@ void test("buildDashboardDailyProgress＝今日额度（未设额度＝hasBar fa
 	assert.ok(Math.abs(over.ratio - 1.3) < 1e-9);
 });
 
-void test("buildDashboardCardMeters＝四枚数字卡的进度条口径（全书＝总字数÷全书目标、章节数＝达标章数÷总章数、今日＝今日码字÷日更额度；无分母＝不画条）", () => {
+void test("buildDashboardCardMeters＝四枚数字卡的进度环口径（全书＝总字数÷全书目标、章节数＝达标章数÷估算总章数、今日＝今日码字÷日更及格线、总字数＝不含标点÷含标点；无分母＝null）", () => {
 	const m = buildDashboardModel(detail({ dailyTargetWords: 2000 }), typing());
 	const h = buildDashboardChapterHealth(m.chapters, m.chapterTargetWords);
 	const cm = buildDashboardCardMeters(m, h);
 	// 全书进度卡＝总字数 ÷（章数 × 每章目标）
 	assert.ok(cm.progress);
 	assert.deepEqual([cm.progress.chars, cm.progress.target], [670, 5 * 4500]);
-	// 章节数卡＝达标章数 ÷ 总章数（每章目标 4500＝本例没有一章达标）
+	// 章节数卡＝达标章数 ÷ 估算总章数（v0.4.23+；未设计划字数＝估算总章数恰为现有章数 5＝旧口径不变；每章目标 4500＝本例没有一章达标）
 	assert.ok(cm.count);
 	assert.deepEqual([cm.count.chars, cm.count.target], [0, 5]);
 	// 今日码字卡＝今日 42 ÷ 日更额度 2000
 	assert.ok(cm.today);
 	assert.deepEqual([cm.today.chars, cm.today.target], [42, 2000]);
+	// 总字数卡（v0.4.23+）＝不含标点 670 ÷ 含标点 700＝纯文字占比（fill ≤1、reached＝只有没有标点才成立）
+	assert.ok(cm.total);
+	assert.deepEqual([cm.total.chars, cm.total.target], [670, 700]);
+	assert.ok(cm.total.fill <= 1 && cm.total.fill > 0.95);
+	assert.equal(cm.total.reached, false);
 	// 超额＝条封顶填满、ratio 照实（不靠缩放撒谎）
 	const rich = buildDashboardModel(detail({ dailyTargetWords: 2000 }), typing({ daily: { "2026-12-03": { chars: 5000, activeMs: 0, pauseMs: 0, segments: 1 } } }));
 	const over = buildDashboardCardMeters(rich, h).today;
 	assert.ok(over);
 	assert.deepEqual([over.fill, over.ratio], [1, 2.5]);
-	// 没有分母＝该格不画条（没设每章目标／没设日更额度＝连带没有全书目标）
+	// 没有分母＝该格不画环（没设每章目标＝连带没有全书目标）；今日码字环 v0.4.23+ 起分母＝及格线（没设额度兜底 4000＝永远有分母）
 	const bare = buildDashboardModel(detail({ chapterTargetWords: 0, dailyTargetWords: 0 }), typing());
 	const none = buildDashboardCardMeters(bare, buildDashboardChapterHealth(bare.chapters, bare.chapterTargetWords));
-	assert.deepEqual([none.progress, none.count, none.today], [null, null, null]);
+	assert.equal(none.progress, null);
+	assert.equal(none.count, null);
+	assert.ok(none.today);
+	assert.deepEqual([none.today.chars, none.today.target], [42, 4000], "没设日更额度＝及格线兜底 4000");
+	// 总字数卡的分母＝含标点字数：未同步（undefined）＝null；同步过但全书还没有字（0）＝也没有分母
+	assert.equal(buildDashboardCardMeters(buildDashboardModel(detail({ totalChars: undefined }), typing()), h).total, null);
+	const empty = buildDashboardModel(detail({ totalWords: 0, totalChars: 0, chapters: [] }), typing());
+	assert.equal(buildDashboardCardMeters(empty, buildDashboardChapterHealth(empty.chapters, empty.chapterTargetWords)).total, null);
 });
 
 void test("resolveDailyPassWords＝图表及格线：设了跟日更额度，没设兜底 4000", () => {
@@ -524,4 +536,152 @@ void test("buildDashboardTodo＝先开张再还欠账（断更提醒／额度缺
 	assert.equal(items2.length, 1);
 	assert.equal(items2[0].kind, "ok");
 	assert.ok(items2[0].text.includes("今日额度已达成"));
+});
+
+// ---------- v0.4.23+ 写作周期（buildDashboardPlan：起点＝创建日 createdAt、终点＝plan_end；时间进度＝已耗时÷计划总时长；全书进度落后＝behind→剩余时间段紧急色） ----------
+
+const localNoon = (y: number, m: number, d: number): number => new Date(y, m - 1, d, 12, 0, 0).getTime();
+
+void test("buildDashboardPlan：终点缺失/非法/早于创建日、创建日缺失/非法＝null（视图走未设置引导）", () => {
+	assert.equal(buildDashboardPlan("2026-01-01T09:00:00.000", undefined, 0.5, localNoon(2026, 7, 2)), null, "终点未设置");
+	assert.equal(buildDashboardPlan(undefined, "2026-12-31", 0.5, localNoon(2026, 7, 2)), null, "旧文档无创建时间＝算不出起点");
+	assert.equal(buildDashboardPlan("2026/01/01T09:00:00", "2026-12-31", 0.5, localNoon(2026, 7, 2)), null, "创建日格式非法");
+	assert.equal(buildDashboardPlan("2026-01-01T09:00:00.000", "2026-02-30", 0.5, localNoon(2026, 7, 2)), null, "不存在的日历日＝null（防手改脏值）");
+	assert.equal(buildDashboardPlan("2026-12-31T09:00:00.000", "2026-01-01", 0.5, localNoon(2026, 7, 2)), null, "终点早于创建日＝非法区间");
+});
+
+void test("buildDashboardPlan：进行中＝天数/比例/落后判定（起点取创建日的时间戳前 10 位）", () => {
+	// 创建 2026-01-01（时间戳取日期部分）→ 终点 2026-12-31＝364 天（非闰年）；今天 2026-07-02＝已耗 182 天，恰一半
+	const p = buildDashboardPlan("2026-01-01T21:02:10.617196", "2026-12-31", 0.4, localNoon(2026, 7, 2));
+	assert.ok(p);
+	assert.equal(p.start, "2026-01-01", "起点＝createdAt 的日期部分");
+	assert.equal(p.totalDays, 364);
+	assert.equal(p.elapsedDays, 182);
+	assert.equal(p.remainingDays, 182);
+	assert.equal(p.overdueDays, 0);
+	assert.equal(p.timeRatio, 0.5);
+	assert.equal(p.behind, true, "全书 40% < 时间 50%＝落后");
+	assert.equal(buildDashboardPlan("2026-01-01T21:02:10.617196", "2026-12-31", 0.6, localNoon(2026, 7, 2))?.behind, false, "全书 60% ≥ 时间 50%＝不落后");
+	assert.equal(buildDashboardPlan("2026-01-01T21:02:10.617196", "2026-12-31", 0.5, localNoon(2026, 7, 2))?.behind, false, "持平不算落后");
+});
+
+void test("buildDashboardPlan：已逾期＝overdueDays 报超期天数、时间进度封顶 1、进度未满即落后", () => {
+	// 终点 2026-12-31 已过 10 天（今天 2027-01-10）
+	const p = buildDashboardPlan("2026-01-01T09:00:00.000", "2026-12-31", 0.8, localNoon(2027, 1, 10));
+	assert.ok(p);
+	assert.equal(p.overdueDays, 10);
+	assert.equal(p.elapsedDays, 364, "已耗封顶＝总天数");
+	assert.equal(p.remainingDays, 0);
+	assert.equal(p.timeRatio, 1);
+	assert.equal(p.behind, true, "逾期且全书 80%<100%＝落后");
+	assert.equal(buildDashboardPlan("2026-01-01T09:00:00.000", "2026-12-31", 1, localNoon(2027, 1, 10))?.behind, false, "逾期但目标已达＝不算落后（不上紧急色）");
+});
+
+void test("buildDashboardPlan：创建日＝终点当天（totalDays=0）＝当天 100%、过点即逾期", () => {
+	const on = buildDashboardPlan("2026-05-05T08:30:00.000", "2026-05-05", 0.5, localNoon(2026, 5, 5));
+	assert.ok(on);
+	assert.equal(on.totalDays, 0);
+	assert.equal(on.timeRatio, 1);
+	assert.equal(on.behind, true);
+	const after = buildDashboardPlan("2026-05-05T08:30:00.000", "2026-05-05", 0.5, localNoon(2026, 5, 7));
+	assert.ok(after);
+	assert.equal(after.overdueDays, 2);
+});
+
+// ---------- v0.4.23+ 全书计划总字数（book_words 计划值＝全书进度分母优先；未设回落「章数×每章目标」） ----------
+
+void test("buildDashboardModel：设了 book_words＝分母直接用它（章节增减不影响目标）、bookTargetExplicit=true", () => {
+	const m = buildDashboardModel(detail({ bookWords: 1000, chapterTargetWords: 4500 }), null);
+	assert.equal(m.bookTargetExplicit, true);
+	assert.equal(m.bookTargetWords, 1000, "计划值优先于「5 章 × 4500」推算");
+	assert.equal(m.bookProgress, 0.67, "全书进度＝670 ÷ 1000");
+});
+
+void test("buildDashboardModel：book_words 未设/0＝回落「章数 × 每章目标」、bookTargetExplicit=false", () => {
+	const fallback = buildDashboardModel(detail({ chapterTargetWords: 200 }), null);
+	assert.equal(fallback.bookTargetExplicit, false);
+	assert.equal(fallback.bookTargetWords, 1000, "5 章 × 200");
+	const zero = buildDashboardModel(detail({ bookWords: 0 }), null);
+	assert.equal(zero.bookTargetExplicit, false, "0＝未配置（清洗层已挡、这里再兜一层）");
+});
+
+void test("buildDashboardModel：没章节但设了 book_words＝进度照算（旧口径此时分母为 0 画不出环）", () => {
+	const m = buildDashboardModel(detail({ bookWords: 2000, chapters: [] }), null);
+	assert.equal(m.bookTargetExplicit, true);
+	assert.equal(m.bookTargetWords, 2000);
+	assert.equal(m.bookProgress, 670 / 2000);
+});
+
+// ---------- v0.4.23+ 落后幅度 lag（红色渐变深浅的连续量：timeRatio − bookProgress，可负＝领先） ----------
+
+void test("buildDashboardPlan：lag＝时间进度−全书进度（落后为正、领先为负、持平为 0）", () => {
+	const mk = (book: number) => buildDashboardPlan("2026-01-01T09:00:00.000", "2026-12-31", book, localNoon(2026, 7, 2));
+	assert.ok(mk);
+	assert.ok(Math.abs((mk(0.4)?.lag ?? 0) - 0.1) < 1e-9, "时间 50% − 全书 40%＝落后 10 个百分点");
+	assert.equal(mk(0.5)?.lag, 0, "持平＝0");
+	assert.ok(Math.abs((mk(0.6)?.lag ?? 0) + 0.1) < 1e-9, "领先＝负值");
+	const od = buildDashboardPlan("2026-01-01T09:00:00.000", "2026-12-31", 0.8, localNoon(2027, 1, 10));
+	assert.ok(Math.abs((od?.lag ?? 0) - 0.2) < 1e-9, "逾期且时间封顶 100% − 全书 80%＝落后 20 个百分点");
+});
+
+// ---------- v0.4.23+ 估算总章数（plannedChapterTotal＝全书目标 ÷ word_range 中值；「章节数」卡环分母） ----------
+
+void test("plannedChapterTotal：四舍五入、至少 1 章、任一目标为 0＝0", () => {
+	assert.equal(plannedChapterTotal(300000, 4500), 67); // 66.67 → 67
+	assert.equal(plannedChapterTotal(100, 4500), 1, "至少 1 章");
+	assert.equal(plannedChapterTotal(0, 4500), 0);
+	assert.equal(plannedChapterTotal(300000, 0), 0);
+});
+
+void test("buildDashboardCardMeters：设了 book_words＝章节数卡分母换估算总章数（达标章数 ÷ 计划字数÷每章目标）", () => {
+	const m = buildDashboardModel(detail({ bookWords: 20000, chapterTargetWords: 4000 }), typing());
+	// 20000 ÷ 4000＝估算 5 章；全书目标 22500 推算 ÷4000 恰等于章数，故必须用计划值才看得出差别
+	assert.equal(m.bookTargetWords, 20000);
+	const cm = buildDashboardCardMeters(m, buildDashboardChapterHealth(m.chapters, m.chapterTargetWords));
+	assert.ok(cm.count);
+	assert.deepEqual([cm.count.chars, cm.count.target], [0, 5], "达标 0 ÷ 估算总章数 5");
+	// 计划 100 章的量级＝分母远大于现有章数（环只填一小截）
+	const big = buildDashboardModel(detail({ bookWords: 400000, chapterTargetWords: 4000 }), typing());
+	const cm2 = buildDashboardCardMeters(big, buildDashboardChapterHealth(big.chapters, big.chapterTargetWords));
+	assert.ok(cm2.count);
+	assert.equal(cm2.count.target, 100);
+	// 没章节但设了计划字数＝照画环（旧口径此时分母 0 画不出）
+	const empty = buildDashboardModel(detail({ bookWords: 20000, chapterTargetWords: 4000, chapters: [] }), typing());
+	const cm3 = buildDashboardCardMeters(empty, buildDashboardChapterHealth(empty.chapters, empty.chapterTargetWords));
+	assert.ok(cm3.count, "空书＋计划字数＝有分母");
+	assert.equal(cm3.count.target, 5);
+});
+
+// ---------- v0.4.23+ 今日码字卡环分母＝日更及格线（设了 daily_words 取它、没设兜底默认 4000＝与柱状图虚线同源） ----------
+
+void test("buildDashboardCardMeters：今日卡分母＝及格线（额度设了取额度、没设兜底 4000）", () => {
+	const withQuota = buildDashboardModel(detail({ dailyTargetWords: 3000 }), typing());
+	const cm1 = buildDashboardCardMeters(withQuota, buildDashboardChapterHealth(withQuota.chapters, withQuota.chapterTargetWords));
+	assert.ok(cm1.today);
+	assert.deepEqual([cm1.today.chars, cm1.today.target], [42, 3000], "设了额度＝及格线取额度");
+	const noQuota = buildDashboardModel(detail({ dailyTargetWords: 0 }), typing());
+	const cm2 = buildDashboardCardMeters(noQuota, buildDashboardChapterHealth(noQuota.chapters, noQuota.chapterTargetWords));
+	assert.ok(cm2.today);
+	assert.deepEqual([cm2.today.chars, cm2.today.target], [42, 4000], "没设额度＝及格线兜底默认 4000（环永远有分母）");
+});
+
+// ---------- v0.4.23+ 达标线＝word_range 下限（用户拍板＝用下限算达标，替代中值） ----------
+
+void test("buildDashboardChapterHealth：第 3 参达标线＝下限时按它一刀切（未传回落中值＝旧行为）", () => {
+	const m = buildDashboardModel(detail({ chapterMinWords: 150 }), null);
+	// 章字数＝100/300/200/50/20：中值 4500 一刀切全不达标；下限 150 一刀切＝300、200 两章达标
+	const byMedian = buildDashboardChapterHealth(m.chapters, m.chapterTargetWords);
+	assert.equal(byMedian.metCount, 0, "未传达标线＝回落中值＝旧口径");
+	const byMin = buildDashboardChapterHealth(m.chapters, m.chapterTargetWords, m.chapterMinWords);
+	assert.equal(byMin.metCount, 2, "≥ 下限 150＝300/200 两章达标");
+	assert.equal(byMin.unmetCount, 3);
+	assert.equal(byMin.belowTargetCount, 3, "有字但 < 下限 150＝100/50/20 三章（0 字章不算「有字但不够」）");
+	// thin（不足目标一半）仍走中值口径＝不受达标线影响
+	assert.equal(byMin.thinCount, byMedian.thinCount);
+});
+
+void test("DashboardModel.chapterMinWords：透传下限、缺失/0 回落中值", () => {
+	assert.equal(buildDashboardModel(detail({ chapterMinWords: 3000 }), null).chapterMinWords, 3000);
+	assert.equal(buildDashboardModel(detail({ chapterMinWords: 0 }), null).chapterMinWords, 4500, "0＝回落中值");
+	assert.equal(buildDashboardModel(detail(), null).chapterMinWords, 4500, "缺失＝回落中值");
 });

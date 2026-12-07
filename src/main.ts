@@ -8,17 +8,18 @@ import { LlmChatView } from "./llm_chat_view";
 import { GenProgressView, formatElapsedMs, type WritingStreamSink } from "./gen_progress_view";
 import { StatusView, type StatusAction, type StatusChapterEntry, type StatusDetail, type StatusFileEntry, type StatusFolderEntry, type StatusSkillsGroup, type StatusSnapshot, type StatusStoryEntry, type StatusTyping } from "./status_view";
 import { DEFAULT_DAILY_WORDS } from "./dashboard"; // v0.4.21+ 取消日更额度时的兜底口径（柱图及格线默认值，跟仪表盘同一常量）
-import { DashboardView } from "./dashboard_view"; // v0.4.19+ 仪表盘文档区视图（数据与写字台同源：getStatusSnapshot/getStatusTyping）
-import { RelationshipView, REL_SCOPE_WORDS, type RelCharInfo, type RelEdgeEditInfo, type RelGroup, type RelRow, type RelSnapshot, type RelStoryEntry } from "./relationship_view";
-import { TimelineView, tlRowName, type TlDocRef, type TlLane, type TlRow, type TlSnapshot, type TlStoryEntry } from "./timeline_view"; // v0.3.3+ 合并大事件：面板承担事件增删改，构造第三参＝编辑弹窗人物候选；v0.4.7+ TlLane＝多时间线泳道汇总；v0.4.8+ tlRowName＝条目事件名口径（场景挂事件候选/索引共用）
-import { SceneView, sceneDisplayName, type SceneRow, type SceneSnapshot, type SceneScope, type SceneStoryEntry } from "./scene_view"; // v0.4.7+ 场景面板（卡片画布三层《场景.md》）
+import { DashboardView, type DashboardAtlasBundle } from "./dashboard_view"; // v0.4.19+ 仪表盘文档区视图（数据与写字台同源：getStatusSnapshot/getStatusTyping）；v0.4.23+ DashboardAtlasBundle＝持久化缓存四块打包载荷
+import { validateDashboardCache, type DashboardCacheFile } from "./dashboard_cache"; // v0.4.23+ 仪表盘持久化缓存：纯校验逻辑＋缓存文件结构（指纹口径见 dashboard_cache.ts）
+import { RelationshipView, REL_SCOPE_WORDS, type RelCharInfo, type RelEdgeEditInfo, type RelGroup, type RelRow, type RelSnapshot } from "./relationship_view";
+import { TimelineView, tlRowName, type TlDocRef, type TlLane, type TlRow, type TlSnapshot } from "./timeline_view"; // v0.3.3+ 合并大事件：面板承担事件增删改，构造第三参＝编辑弹窗人物候选；v0.4.7+ TlLane＝多时间线泳道汇总；v0.4.8+ tlRowName＝条目事件名口径（场景挂事件候选/索引共用）
+import { SceneView, sceneDisplayName, type SceneRow, type SceneSnapshot, type SceneScope } from "./scene_view"; // v0.4.7+ 场景面板（卡片画布三层《场景.md》）
 import { sceneDescendantIds } from "./scene_tree"; // v0.4.11+ 场景编辑弹窗「父场景」防环的后代闭包＝与弹窗树形候选同一口径
 import { TOUCH_TIP_SKIP_SELECTOR, touchTipOptions, touchTipShouldShow } from "./touch_tips"; // v0.4.11+ 触屏 Tip 通道判定口径（平板/手机核心悬停 Tip 不弹＝点按补弹，见该文件头注）
 import { MAX_TYPE_DELTA, PAUSE_MS, SEGMENT_MIN_DEFAULT, SEGMENT_MIN_MAX, SEGMENT_MIN_MIN, TYPE_STATS_HEADER, dayKeyOf, diffStats, fmtDate, idleMs, liveSegStats, nextSegmentStart, normalizeSegmentMinutes, renderStatsRow, segActiveMs, segNetChars, segmentMs, segmentStartOf, summarizeStatsByDay, summarizeStatsFile, type TypeSeg } from "./typing_stats"; // v0.4.5+ 打字统计纯计算（段长可配/停顿/表格渲染/文件汇总/窗口活跃时长）；采集与落盘在本文件接线。v0.4.14+ dayKeyOf/fmtDate/summarizeStatsByDay＝码字日历按天聚合，PAUSE_MS＝「此刻在敲字吗」判定阈值
-import { chapterOutlineTemplate, countPureWords, FORESHADOW_TEMPLATE, formatLocalDateTime, NOTES_TEMPLATE, outlineTemplate, WORLD_TEMPLATE } from "./story_types";
+import { chapterOutlineTemplate, countCharsWithPunct, countPureWords, FORESHADOW_TEMPLATE, formatLocalDateTime, isChapterBodyFileName, NOTES_TEMPLATE, outlineTemplate, stripAiWordMarks, WORLD_TEMPLATE } from "./story_types";
 import { safeFilename } from "./story_types";
 import { StoryManager, NO_VOL_MODE_MSG, CHAPTER_DIR_RE, PROLOGUE_DIR_NAME, DESK_DOCS_DIR_NAME, MANUSCRIPT_DIR_NAME, type TimelineDocSource, type WritingDocPaths } from "./story_manager";
-import { BOOK_SKILL_PHASE_KEYS, bookSkillPhaseKey, WORD_RANGE_DEFAULT, autoBookMissing, type AutoBookConfig, type BookSkillPhase, chKey, findChapterByStateKey, parseChKey, type StoryState } from "./state_doc"; // v0.4.9+ findChapterByStateKey＝新建场景「级别」候选里定位当前激活章
+import { BOOK_SKILL_PHASE_KEYS, bookSkillPhaseKey, WORD_RANGE_DEFAULT, WORDS_VER, autoBookMissing, type AutoBookConfig, type BookSkillPhase, chKey, findChapterByStateKey, normalizePlanDate, parseChKey, type StoryState } from "./state_doc"; // v0.4.9+ findChapterByStateKey＝新建场景「级别」候选里定位当前激活章；v0.4.23+ normalizePlanDate＝设置写作周期终点的日期校验；WORDS_VER＝字数口径版本（漂移自检触发重扫）
 import { BANNED_LIST_SKILL_NAME, buildDefaultLlmConf, CHAT_REF_DOC_CATALOG, CHAT_REF_DOC_DEFAULTS, defaultBaseUrlForProvider, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PALETTE_COMMAND_IDS, PLUGIN_LABEL, PLUGIN_NAME_CN, PHASE_CHAPTER_OUTLINE, PHASE_OUTLINE, PHASE_PLANNING, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, PHASE_WORLDVIEW, PHASE_WRITING, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, resolveChatToolsMode, selectEnabledLlmName, SENSITIVE_LIST_SKILL_NAME, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, TIMELINE_TEMPLATE_SKILL_LABEL, TIMELINE_TEMPLATE_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
 import type { LlmConfigDoc, PluginConfig, WritingPhase } from "./plugin_config";
 import { stampUsageDoc, usageDocNeedsRegen, usageDocVersion } from "./usage_doc_stamp";
@@ -49,7 +50,7 @@ import { detectChatAutoRefs } from "./chat_refs";
 import { parseToolArgs, TOOL_RESULT_MAX_CHARS, READ_FILE_PAGE_CHARS, CHAT_WRITING_TOOLS, CHAT_GENERATION_TOOLS, resolveToolName, unknownToolHint, pickStringArg, pickNumberArg, pickStringArrayArg, pickLiteralEdits, normalizeDocName, normalizeFilePath, paginateFileText, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_START_ARG_KEYS, LINE_END_ARG_KEYS, SEARCH_KEYWORD_ARG_KEYS, SCOPE_ARG_KEYS, CHAPTER_NUM_ARG_KEYS, VOL_NAME_ARG_KEYS } from "./chat_tools";
 import { appendMdDoc, applyLiteralEdits, chatEditBackupDir, chatEditBlockReason, renderEditDiff, updateMdSection, type SectionMode } from "./doc_edit";
 import { applyCharacterMerge, cnToNum, deleteRelationshipBlock, deleteSceneBlock, DOC_SCOPE_WORDS, docLocationLabel, docRelPath, extractPlannedChapterCount, formatCharacterBlock, formatRelationshipBlock, formatTimelineBlock, insertSceneBlock, insertTimelineBlock, maxDeclaredVolumeNum, mergeBulletsIntoSection, mergeVolOutlineChapters, parseChapterSelection, parseCharacters, parseRelationships, parseScenes, parseTimelines, parseVolumeDeclarations, renameSceneBlock, renameSceneRefs, rewriteScenePosition, sliceVolOutlineChapters, splitList, splitOutlineByStructure, splitVolOutlineByChapter, stripComments, stripForeshadowMarks, timelineGenIssues, type TimelineGenIssue, timelineTimeText, updateRelationshipBlock, updateSceneBlock, updateTimelineBlock, upsertCharacterBlock, type CharacterMergeSource, type OutlineSplitBasis, type SceneBlockInput, type TimelineEntry, type VolumeDeclaration, type VolumeInfo } from "./md_docs";
-import type { CharacterDoc, RelationshipEntry, SceneBlockEdit, TimelineEntryInput } from "./md_docs";
+import type { CharacterDoc, RelationshipEntry, SceneBlockEdit, TimelineEntryInput, ForeshadowItem } from "./md_docs";
 import { CAST_ANALYZE_SYSTEM_PROMPT, CAST_JSON_RETRY_NOTE, aggregateCastAnalyses, buildCastChapterPrompt, buildCharacterWritePlan, buildRelationshipWritePlan, buildSceneWritePlan, castStableChars, parseCastChapterAnalysis, relPairKey } from "./cast_analyzer";
 import { OUTLINE_CAST_APPENDIX_MARK, OutlineCastTracker, outlineCastAppendixInstruction, splitOutlineCastAppendix } from "./outline_cast";
 import type { CastChapterAnalysis } from "./cast_analyzer";
@@ -177,6 +178,14 @@ interface SceneScopeChapter {
 	parentPath: string;
 }
 
+/** v0.4.23+ 仪表盘缓存文件结构（JSON 边界带具体载荷类型；纯结构与校验口径见 dashboard_cache.ts） */
+interface DashboardCacheFileTyped extends DashboardCacheFile {
+	rel: RelSnapshot;
+	scenes: SceneSnapshot;
+	tl: TlSnapshot;
+	fs: ForeshadowItem[];
+}
+
 export default class ArticleWriterPlugin extends Plugin {
 	settings: ArticleWriterSettings = { ...DEFAULT_SETTINGS };
 	manager!: StoryManager;
@@ -207,6 +216,23 @@ export default class ArticleWriterPlugin extends Plugin {
 	private typeLastEditAt = 0; // 本次内最后一次有效键入时刻（停笔超过段长即自动结束本次）
 	private typeActiveFlag = false; // v0.4.14+ 「此刻在敲字」的跃变缓存（＝最近一次快照算出的 typingNow）：只有 摸鱼→码字 这一侧靠敲字事件即时翻转，另一侧交给 10 秒刷新
 	private typeLastSeg: { start: number; end: number; chars: number; speed: number | null } | null = null;
+	/** v0.4.23+ 性能：《码字记录.md》的「整读＋两遍汇总」记忆化（照 readStateDoc 的 (mtime,size) 指纹模式）。
+	 *  该文件随写作史无界增长（每段落盘一行），而仪表盘 10 秒节拍/每次字数写回都会取一次码字快照——命中指纹＝零读盘零解析。
+	 *  写侧只有 writeTypeRow 追加（串行队列），落盘成功后主动失效；文件被外部改动＝stat 变化自然 miss 重读。 */
+	private typeStatsMemo: { path: string; mtime: number; size: number; hist: { segments: number; chars: number; pauseMs: number; activeMs: number }; daily: StatusTyping["daily"] } | null = null;
+	/**
+	 * v0.4.23+ 字数实时同步（《故事状态.md》＝仪表盘的事实源，显示时不再逐章读盘）：
+	 * liveWordOverlay＝章节目录路径→编辑器现值算出的 {words,chars}（未落盘也即时，仪表盘局部刷新直接吃它）；
+	 * wordDirty＝待写回《故事状态.md》的脏章节目录（敲字/粘贴/外部改/程序化写盘都会标脏）；
+	 * 防抖 WORD_SYNC_DEBOUNCE_MS 后经串行链 flushWordSync 单章写回（silent 保存＋仪表盘局部刷新，不搞全量 UI 风暴）；
+	 * resyncInFlight＝「全书字数扫描」按书去重（存量书补扫/漂移自检/刷新按钮共用）。
+	 */
+	private liveWordOverlay = new Map<string, { words: number; chars: number }>();
+	private wordDirty = new Set<string>();
+	private wordSyncTimer: number | null = null;
+	private wordSyncChain: Promise<void> = Promise.resolve();
+	private resyncInFlight = new Set<string>();
+	private static readonly WORD_SYNC_DEBOUNCE_MS = 2000;
 	private wsIoErrorNoticed = false; // v0.2.1+：工作区 IO 失败通知每会话只弹一次（防抖存档高频触发会刷屏），细节恒进 console
 	private auto: AutoRun | null = null; // v0.3.0+：auto-book 流水线运行上下文——非 null 时各 prompt/confirm 助手直接返回参数值（免交互驱动），「停止全自动」置 stopped 中断当前阶段
 	private lastGenPanel: GenProgressView | null = null; // v0.3.0+：最近取到/打开过的生成面板实例——面板被关闭（leaf 脱离）后引用仍在，其 signal.aborted 供流水线阶段间识别「流式中关面板/点停止＝停止」
@@ -402,6 +428,8 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("chapter-to-screenplay", "章节转剧本（按章节正文自动生成“原章节名+剧本.md”；留空＝当前章，裸章号跨卷逐个确认）", () => this.cmdChapterToScreenplay(), { ai: true }); // v0.4.14+：写字台章节右键入口移除后补的「命令行」入口
 		this.awCmd("set-word-range", "设置本章字数区间（写入当前书《故事状态.md》word_range，正文生成提示词的字数要求）", () => this.cmdSetWordRange());
 		this.awCmd("set-daily-words", "设置日更额度（写入当前书《故事状态.md》daily_words，仪表盘「今日额度」行＋柱状图日更及格线的基准；输入 0 取消）", () => this.cmdSetDailyWords());
+		this.awCmd("set-book-words", "设置全书计划总字数（写入当前书《故事状态.md》book_words，计划值：全书进度环／完成度预测／写作周期落后判定改用这个分母；未设＝按「章数×每章目标」推算；输入 0 取消）", () => this.cmdSetBookWords());
+		this.awCmd("set-writing-plan", "设置写作周期（起点＝开书创建时间自动取，只填计划完结日；写入当前书《故事状态.md》plan_end，仪表盘「今日待办」上方的周期长条：时间进度落后于全书进度时剩余时间段红色渐变、越落后越深；输入 0 取消）", () => this.cmdSetWritingPlan());
 		this.awCmd("generate-usage-doc", "生成使用说明（在 work_dir 根建「使用说明.md」；已是当前插件版本则跳过，版本不符/升级则重建）", () => this.cmdGenerateUsageDoc());
 		this.awCmd("llm-test", "LLM 连接测试（/llm test：GET /models 验证编写文章阶段配置）", () => this.cmdLlmTest(), { ai: true });
 
@@ -432,7 +460,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw) => this.collectChatAutoRefBlocks(raw), (name, args) => this.chatExecTool(name, args)));
 		this.registerView(GenProgressView.VIEW_TYPE, (leaf) => new GenProgressView(leaf)); // v0.1.4+：摘要延迟生成的工作过程面板（notifyGenProgress 驱动）
 		this.registerView(StatusView.VIEW_TYPE, (leaf) => new StatusView(leaf, () => this.getStatusSnapshot(), (name) => this.statusSwitchStory(name), (story, key) => this.statusActivateChapter(story, key), (a) => this.handleStatusAction(a), () => this.getStatusTyping(), () => this.endTypeSession())); // 第 6＝写字台「码字状态」Tab 数据源；第 7＝写字台打开/重开＝结束上次「本次写作」（下次敲字重新锚定）
-		this.registerView(DashboardView.VIEW_TYPE, (leaf) => new DashboardView(leaf, { getSnapshot: () => this.getStatusSnapshot(), getTyping: () => this.getStatusTyping(), getRelationship: () => this.getRelationshipSnapshot(), getScenes: () => this.getSceneSnapshot(), getTimeline: () => this.getTimelineSnapshot(), getForeshadows: (story) => this.manager.loadForeshadows(story), setForeshadowDone: (story, chapterKey, index, done) => this.manager.setForeshadowDone(story, chapterKey, index, done), openForeshadow: () => void this.cmdOpenDoc("伏笔.md", FORESHADOW_TEMPLATE), openPanel: (kind) => { if (kind === "relationship") void this.openRelationshipPanel(); else if (kind === "scene") void this.openScenePanel(); else void this.openTimelinePanel(); }, openTimelineEvent: (name) => void this.openTimelineEventFlow(name), openRelationshipChar: (name) => void this.openRelationshipCharFlow(name), openScene: (sceneId, name) => void this.openSceneFlow(sceneId, name), openChapter: (key) => void this.openChapterFromDashboard(key), openCurrentChapter: () => void this.openCurrentChapterForWriting(), setDailyTarget: () => void this.cmdSetDailyWords() })); // v0.4.19+ 仪表盘：文档区自绘视图，数据与写字台同源（只读）；后三项＝底部「事件 · 关系 · 场景」缩略图（与三面板同源快照）；openPanel＝双击缩略图卡片打开对应常驻面板；openTimelineEvent＝v0.4.21+ 单击事件缩略图里的某一条＝打开时间线面板并定位该条（复用场景面板跳事件的 openTimelineEventFlow）；openChapter＝v0.4.21+ 单击「体检」里点名的章（最短/最长/最薄/缺项）＝按章 key 打开该章正文；openCurrentChapter＝v0.4.21+ 单击「本章进度」横条打开当前章正文准备写作（旧的「写作进度」环块已删）；setDailyTarget＝v0.4.21+ 单击「今日额度」这一行＝弹设置日更额度输入（未设置＝空输入；已设置＝预填当前值，改数字或输 0 取消）；openRelationshipChar＝v0.4.21+ 单击「人物关系」列表里的某个人物＝打开人物关系面板并定位该人物（走 `RelationshipView.revealCharacter`，与事件行跳时间线同一套口径）；openScene＝v0.4.21+ 单击「场景」列表里的某个场景＝打开场景面板并定位那张卡片（走 `SceneView.revealScene`＝把卡片挪到视口中央＋闪烁、倍率不动；身份＝面板快照的 `row.id`＝同名场景跨层不误定位）
+		this.registerView(DashboardView.VIEW_TYPE, (leaf) => new DashboardView(leaf, { getSnapshot: () => this.getStatusSnapshot(), getTyping: () => this.getStatusTyping(), getRelationship: () => this.getRelationshipSnapshot(), getScenes: (tl) => this.getSceneSnapshot(tl), getTimeline: (tl) => this.getTimelineSnapshot(tl), getTimelineDocs: (story) => this.manager.readTimelineDocs(story), getAtlasBundle: (story) => this.getAtlasBundle(story), storeAtlasBundle: (story, bundle) => this.storeAtlasBundle(story, bundle), getForeshadows: (story) => this.manager.loadForeshadows(story), setForeshadowDone: (story, chapterKey, index, done) => this.manager.setForeshadowDone(story, chapterKey, index, done), openForeshadow: () => void this.cmdOpenDoc("伏笔.md", FORESHADOW_TEMPLATE), openPanel: (kind) => { if (kind === "relationship") void this.openRelationshipPanel(); else if (kind === "scene") void this.openScenePanel(); else void this.openTimelinePanel(); }, openTimelineEvent: (name) => void this.openTimelineEventFlow(name), openRelationshipChar: (name) => void this.openRelationshipCharFlow(name), openScene: (sceneId, name) => void this.openSceneFlow(sceneId, name), openChapter: (key) => void this.openChapterFromDashboard(key), openCurrentChapter: () => void this.openCurrentChapterForWriting(), setDailyTarget: () => void this.cmdSetDailyWords(), setWritingPlan: () => void this.cmdSetWritingPlan(), setBookWords: () => void this.cmdSetBookWords(), wordsDriftCheck: (story) => void this.wordsDriftCheck(story) })); // v0.4.19+ 仪表盘：文档区自绘视图，数据与写字台同源（只读）；v0.4.23+ getScenes/getTimeline 收预读时间线文档参数＋getTimelineDocs＝一次刷新周期时间线只扫一遍（原两份快照各整读一遍）；getAtlasBundle/storeAtlasBundle＝v0.4.23+ 持久化缓存（首显命中＝四块直接渲染零读盘，未命中重算后回写）；后三项＝底部「事件 · 关系 · 场景」缩略图（与三面板同源快照）；openPanel＝双击缩略图卡片打开对应常驻面板；openTimelineEvent＝v0.4.21+ 单击事件缩略图里的某一条＝打开时间线面板并定位该条（复用场景面板跳事件的 openTimelineEventFlow）；openChapter＝v0.4.21+ 单击「体检」里点名的章（最短/最长/最薄/缺项）＝按章 key 打开该章正文；openCurrentChapter＝v0.4.21+ 单击「本章进度」横条打开当前章正文准备写作（旧的「写作进度」环块已删）；setDailyTarget＝v0.4.21+ 单击「今日额度」这一行＝弹设置日更额度输入（未设置＝空输入；已设置＝预填当前值，改数字或输 0 取消）；openRelationshipChar＝v0.4.21+ 单击「人物关系」列表里的某个人物＝打开人物关系面板并定位该人物（走 `RelationshipView.revealCharacter`，与事件行跳时间线同一套口径）；openScene＝v0.4.21+ 单击「场景」列表里的某个场景＝打开场景面板并定位那张卡片（走 `SceneView.revealScene`＝把卡片挪到视口中央＋闪烁、倍率不动；身份＝面板快照的 `row.id`＝同名场景跨层不误定位）；wordsDriftCheck＝v0.4.23+ 点「刷新」后台字数漂移自检（零读盘，需要时补扫并局部刷新）；setWritingPlan＝v0.4.23+ 单击「写作周期」长条＝弹设置写作周期输入（与命令 `set-writing-plan` 同一入口）
 		this.registerView(RelationshipView.VIEW_TYPE, (leaf) => new RelationshipView(leaf, () => this.getRelationshipSnapshot(), () => this.openAddCharacterDialog(), (seed) => this.openAddRelationshipDialog(seed), (info) => this.openEditRelationshipDialog(info), (info) => this.deleteRelationshipFlow(info), (name) => this.renameCharacterFlow(name), (name) => this.openEditCharacterDialog(name), (name) => this.deleteCharacterFlow(name), (name) => this.openMergeCharacterFlow(name))); // v0.1.9+：人物关系面板（v0.2.0+ 头部「添加人物」；v0.4.11+ 头部「＋ 关系」＝添加人物关系弹窗、人物菜单「合并 N 处登记」＝合并人物弹窗，均由 main.ts 注入写动作）
 		this.registerView(TimelineView.VIEW_TYPE, (leaf) => new TimelineView(leaf, () => this.getTimelineSnapshot(), () => this.getTimelineCharOptions())); // v0.2.x+：时间线面板；v0.3.3+ 合并大事件：可编辑（节点增删改写回《时间线.md》），人物候选走 getTimelineCharOptions
 		this.registerView(SceneView.VIEW_TYPE, (leaf) => new SceneView(leaf, () => this.getSceneSnapshot(), (moved) => this.moveSceneFlow(moved), (at) => this.addSceneFlow(undefined, at), (row) => this.editSceneFlow(row), (row) => this.deleteSceneFlow(row), (row, at) => this.addSceneFlow(row, at), (name) => this.openTimelineEventFlow(name))); // v0.4.7+：场景面板（卡片画布；写回＝整组位置拖动/新增/编辑/删除/添加子场景五流程；v0.4.9+ 新增可带画布落点＝空白处右键「在此添加场景」；v0.4.8+ 卡片「🕐」区事件点击＝跳时间线面板定位）
@@ -447,6 +475,9 @@ export default class ArticleWriterPlugin extends Plugin {
 		const watchFile = (file: TAbstractFile) => {
 			if (!(file instanceof TFile) || !file.path.endsWith(".md") || !this.pathUnderWorkDir(file.path)) return;
 			if (file.path.includes(`/${SYSTEM_PROMPT_SKILL_FOLDER}/`)) void this.refreshPromptSkillOverrides(); // v0.4.3+：编辑系统提示词技能即时生效
+			// v0.4.23+ D 项：字数写回链 silent 写《故事状态.md》时跳过——该链（flushWordSync/resyncStoryWords）随后已做
+			// 仪表盘数字区局部刷新＋面板防抖刷新，watcher 再调一轮 schedulePanelRefresh ＝连打期间每 ~2s 多一轮全量快照
+			if (this.manager.wasRecentSilentStateWrite(file.path, 3000)) return;
 			this.schedulePanelRefresh();
 		};
 		this.registerEvent(this.app.vault.on("modify", watchFile));
@@ -474,6 +505,11 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerEvent(this.app.vault.on("modify", (f) => {
 			if (this.lastModifyAt.size > 500) for (const [k, t] of this.lastModifyAt) if (Date.now() - t > 5000) this.lastModifyAt.delete(k); // 防长会话堆积
 			this.lastModifyAt.set(f.path, Date.now());
+			// v0.4.23+ 章节正文被 modify（粘贴/外部改动/程序化写盘/自动保存回声）＝字数标脏，防抖链按盘上真值写回《故事状态.md》
+			if (f.path.endsWith(".md")) {
+				const dir = this.chapterDirOfBodyPath(f.path);
+				if (dir && dir.startsWith(`${this.manager.storyPath((this.settings.lastStory || "").trim())}/`)) this.markWordDirty(dir);
+			}
 		}));
 		// v0.4.6+ 修 C2：打开某章正文《章节.md》即激活该书该章——旧版 current_chapter 只经写字台 Radio/命令切换，
 		// 文件列表里打开第 12 章后按「续写/重写/去AI味」会作用于旧的当前章（只有面板标题露章名，极易写错章）
@@ -497,6 +533,7 @@ export default class ArticleWriterPlugin extends Plugin {
 			// v0.4.19+ 重载插件会关掉自定义视图标签（仪表盘随之消失）：布局就绪后补一次（已设工作目录才开；已有仪表盘则不动）
 			void this.ensureDashboardVisible();
 			this.closeLlmChatLeaves(); // v0.4.20+「启用AI」关闭时，旧工作区存档恢复出来的对话窗一律收起（面板入口与 LLM 调用已硬关）
+			void this.wordsDriftCheck((this.settings.lastStory || "").trim()); // v0.4.23+ 启动后台字数漂移自检（存量书补扫/视野外改动补扫）
 		});
 		// v0.4.11+ 触屏 Tip 通道（平板／手机）：核心悬停 Tip 对非鼠标指针**主动不弹**＝时间线详情/来源位置这类 Tip 在平板上从来看不见；
 		// 这里补「点按＝弹出并保持、下次点按别处＝核心 pointerup 自动收」的通道（口径与坑位见 touch_tips.ts 头注）
@@ -785,6 +822,10 @@ export default class ArticleWriterPlugin extends Plugin {
 		const cur = (this.settings.lastStory || "").trim();
 		if (!target || cur === target) return;
 		await this.captureBookWorkspace(cur); // cur 为空时内部直接返回；正常流程不打日志（失败走 noteWsIoError）
+		// v0.4.23+ 切书兜底：先把上一本书的脏章字数写回其《故事状态.md》（flush 按旧 lastStory 定位），再清编辑器字数 overlay；
+		// 新书就位后跑一次字数漂移自检（无 words_at＝存量书补扫；正文 mtime 晚于最近维护时刻＝插件视野外改过→补扫）
+		await this.flushWordSyncNow();
+		this.liveWordOverlay.clear();
 		this.settings.lastStory = target;
 		// v0.4.5+ 切书：结束上一本书的「本次写作」——顺带把它未落盘的段结算进该书《码字记录.md》（段归属按段上的 story，不按刚改的 lastStory）；
 		// 新书的「本次」不预设起点，等第一次敲字再锚定（anchorTypeSession）
@@ -792,6 +833,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		await this.saveSettings();
 		await this.loadBookWorkspace(target, closeIfNoArchive);
 		this.refreshDashboardViews(); // v0.4.19+ 仪表盘打开时切书立即换成新书（写字台下拉框/命令等外部切书）
+		void this.wordsDriftCheck(target); // v0.4.23+
 		// v0.4.19+：**显式切书**（写字台下拉框／switch-story 命令／选择目录／新建小说，即 closeIfNoArchive=true 的入口）后把仪表盘显示出来——
 		// 已打开则激活并刷新成新书，未打开则新开一个标签；隐式解析当前书（生成命令等内部路径）不弹，避免打断写作。
 		if (closeIfNoArchive) await this.openDashboard();
@@ -2976,6 +3018,93 @@ async cmdRenameChapterFile(): Promise<void> {
 		}
 	}
 
+	/** v0.4.23+ 设置全书计划总字数（book_words，计划值）：设了＝仪表盘全书进度环／完成度预测／写作周期落后判定的分母直接用它；0＝取消＝回落推算口径 */
+	async cmdSetBookWords(): Promise<void> {
+		if (!(await this.ensureWorkDir())) return;
+		const story = await this.requireStory();
+		if (!story) return;
+		const state = await this.manager.loadState(story);
+		if (!state) { new Notice("读取故事状态文档失败", 6000); return; }
+		const cur = state.book_words;
+		const raw = await this.prompt(
+			"全书计划总字数",
+			"整本书计划写多少字，如 300000（0＝取消，回落「章数×每章目标」推算）",
+			[
+				`《${story}》的全书计划总字数（写入《故事状态.md》frontmatter 的 book_words，计划值）。`,
+				`设了之后，仪表盘的**全书进度环／完成度预测／写作周期落后判定**都改用它当分母（不再按「章数 × 每章目标」推算＝章节增减不影响目标）。`,
+				`输入正整数（字）按回车确认，输入 0 取消设置，Esc 放弃：${cur ? `（当前 ${cur.toLocaleString()}）` : ""}`,
+			].join("\n"),
+			cur ? String(cur) : "",
+		);
+		if (raw == null) { new Notice("已取消设置全书计划总字数", 4000); return; }
+		const s = raw.trim();
+		if (s === "" || s === "0") {
+			if (cur == null) { new Notice("《故事状态.md》本就没有全书计划总字数，无需取消", 5000); return; }
+			try {
+				delete state.book_words;
+				await this.manager.saveState(story, state);
+				new Notice(`《${story}》全书计划总字数已取消（全书进度分母回落「章数 × 每章目标」推算）`, 6000);
+			} catch (e) {
+				this.notifyError("取消全书计划总字数失败", e);
+			}
+			return;
+		}
+		if (!/^\d+$/.test(s)) { new Notice(`全书计划总字数无效：请输入正整数或 0（收到「${raw}」）`, 6000); return; }
+		const n = Number(s);
+		if (!Number.isSafeInteger(n) || n <= 0) { new Notice(`全书计划总字数无效：请输入正整数或 0（收到 ${raw}）`, 6000); return; }
+		try {
+			state.book_words = n;
+			await this.manager.saveState(story, state);
+			new Notice(`《${story}》全书计划总字数已设为 ${n.toLocaleString()} 字（全书进度环／完成度预测／写作周期落后判定即时改用该分母）`, 6000);
+		} catch (e) {
+			this.notifyError("设置全书计划总字数失败", e);
+		}
+	}
+
+	/** v0.4.23+ 设置写作周期（plan_end）：起点＝本书创建日（created_at，用户拍板＝不另设开始字段）、只收终点日期；仪表盘「今日待办」上方的周期长条数据源；输入 0＝取消 */
+	async cmdSetWritingPlan(): Promise<void> {
+		if (!(await this.ensureWorkDir())) return;
+		const story = await this.requireStory();
+		if (!story) return;
+		const state = await this.manager.loadState(story);
+		if (!state) { new Notice("读取故事状态文档失败", 6000); return; }
+		const startKey = (state.created_at || "").slice(0, 10); // 周期起点＝创建日的日期部分（仪表盘同一口径）
+		const hasCur = Boolean(state.plan_end);
+		const raw = await this.prompt(
+			"设置写作周期",
+			`计划完结日期（YYYY-MM-DD，如 2026-12-31；起点＝开书日期 ${startKey || "（本书无创建时间）"}；0＝取消）`,
+			[
+				`《${story}》的写作周期＝开书到计划完结（写入《故事状态.md》frontmatter 的 plan_end；**起点自动取本书创建时间，不用填**）。`,
+				`仪表盘会在「今日待办」上方显示「写作周期」长条：时间进度＝已耗时 ÷ 计划总时长；全书进度落后于时间进度时，剩余时间段红色渐变提醒节奏（越贴近落后线越浅、落后越深越接近纯红）。`,
+				`输入完结日期（YYYY-MM-DD）按回车确认，输入 0 取消设置，Esc 放弃：${hasCur ? `（当前终点 ${String(state.plan_end)}）` : ""}`,
+			].join("\n"),
+			state.plan_end ?? "",
+		);
+		if (raw == null) { new Notice("已取消设置写作周期", 4000); return; }
+		const s = raw.trim();
+		if (s === "" || s === "0") {
+			if (!hasCur) { new Notice("《故事状态.md》本就没有写作周期，无需取消", 5000); return; }
+			try {
+				delete state.plan_end;
+				await this.manager.saveState(story, state);
+				new Notice(`《${story}》写作周期已取消（仪表盘周期长条回到未设置引导）`, 6000);
+			} catch (e) {
+				this.notifyError("取消写作周期失败", e);
+			}
+			return;
+		}
+		const end = normalizePlanDate(s);
+		if (!end) { new Notice(`完结日期无效：请输入 YYYY-MM-DD 格式的真实日期（收到「${raw}」）`, 8000); return; }
+		if (startKey && end < startKey) { new Notice(`完结日期不能早于开书日期 ${startKey}（起点＝创建时间）`, 6000); return; }
+		try {
+			state.plan_end = end;
+			await this.manager.saveState(story, state);
+			new Notice(`《${story}》写作周期已设为 ${startKey || "?"} → ${end}（仪表盘周期长条即时生效）`, 6000);
+		} catch (e) {
+			this.notifyError("设置写作周期失败", e);
+		}
+	}
+
 	async cmdSetStyle(): Promise<void> {
 		if (!(await this.ensureWorkDir())) return;
 		const story = await this.requireStory();
@@ -4457,6 +4586,55 @@ async cmdRenameChapterFile(): Promise<void> {
 		}
 	}
 
+	// ---------- v0.4.23+ 仪表盘持久化缓存（「落盘总结」：重启后首显直接读缓存，三缩略图零读盘） ----------
+
+	/** 缓存文件＝插件数据目录（与 data.json 同级，**不污染书 vault**） */
+	private dashboardCachePath(): string {
+		return `${this.manifest.dir}/dashboard-cache.json`;
+	}
+
+	/** 解析结果内存驻留（每书一次 JSON.parse；切书＝story 不符自动重读）。
+	 *  ⚠️ 校验永远**现场做**（listLayerDocFingerprints 纯内存枚举＋指纹比对，近零读盘）＝不依赖事件失效——
+	 *  文档一改指纹自然不符；也因此不存在「写回环」（缓存自身写盘不触发失效逻辑）。 */
+	private atlasCacheFileMemo: { story: string; file: DashboardCacheFileTyped } | null = null;
+
+	/** 读缓存并现场校验：命中返回四块打包（首显毫秒级），未命中/文件损坏/校验异常一律 null（视图回退逐份现读，绝不拖垮首显） */
+	private async getAtlasBundle(story: string): Promise<DashboardAtlasBundle | null> {
+		const name = story.trim();
+		if (!name) return null;
+		try {
+			let file = this.atlasCacheFileMemo?.story === name ? this.atlasCacheFileMemo.file : null;
+			if (!file) {
+				const path = this.dashboardCachePath();
+				if (!(await this.app.vault.adapter.exists(path))) return null;
+				file = JSON.parse(await this.app.vault.adapter.read(path)) as DashboardCacheFileTyped; // JSON 边界断言（与 readStateDoc 旧版回落同口径）
+				this.atlasCacheFileMemo = { story: name, file };
+			}
+			const cur = await this.manager.listLayerDocFingerprints(name);
+			if (!validateDashboardCache(file, name, cur.paths, cur.fps)) return null;
+			return { rel: file.rel, scenes: file.scenes, tl: file.tl, fs: file.fs };
+		} catch {
+			return null; // 缓存损坏/枚举异常＝按未命中处理
+		}
+	}
+
+	/** 全量重算完成后由仪表盘回写：指纹在**写入时刻**现场枚举（近零读盘）。
+	 *  已知微小竞态＝计算期间（并发读几十毫秒）恰有源文档被改：指纹取新、内容取旧→旧内容配新指纹。
+	 *  窗口极小且下一次任何文档改动即自然失效，可接受（不做计算前指纹快照＝避免给视图加 token 传参的复杂度）。
+	 *  写失败只 debug 留痕（缓存缺失下次重算，不影响功能）。 */
+	private async storeAtlasBundle(story: string, bundle: DashboardAtlasBundle): Promise<void> {
+		const name = story.trim();
+		if (!name) return;
+		try {
+			const { paths, fps } = await this.manager.listLayerDocFingerprints(name);
+			const file: DashboardCacheFileTyped = { v: 1, story: name, savedAt: Date.now(), docPaths: paths, fps, rel: bundle.rel, scenes: bundle.scenes, tl: bundle.tl, fs: bundle.fs };
+			this.atlasCacheFileMemo = { story: name, file };
+			await this.app.vault.adapter.write(this.dashboardCachePath(), JSON.stringify(file));
+		} catch (e) {
+			console.debug("仪表盘缓存写入失败（不影响功能，下次全量刷新重算）：", e);
+		}
+	}
+
 	/** **常驻面板是否被挤在「侧栏区」**（v0.4.11+ 平板事故根因）：＝桌面端 `WorkspaceSidedock`／手机端 `WorkspaceMobileDrawer`——
 	 *  ⚠️ 两个类在类型层**互不相干**（都直接继承 WorkspaceParent），`leaf.parent instanceof WorkspaceSidedock` 在手机/平板上**恒为 false**
 	 *  （移动端侧栏容器其实是 WorkspaceMobileDrawer）＝旧的「丢弃滞留右栏面板」守卫在移动端一直空转，
@@ -5043,6 +5221,9 @@ async cmdRenameChapterFile(): Promise<void> {
 		const cur = editor.getValue();
 		const prev = this.typeTexts.get(f.path);
 		this.typeTexts.set(f.path, cur);
+		// v0.4.23+ 字数实时同步：章节正文文件（四种命名形态）任何编辑器改动＝先刷内存 overlay＋标脏。
+		// 放在所有计数守卫（首见基线/粘贴/程序化回声）之前＝这些路径的字数变化同样要进快照；防抖链稍后写回《故事状态.md》。
+		this.touchChapterWordsFromText(f.path, cur);
 		if (prev === undefined) return; // 首见＝立基线
 		const d = diffStats(prev, cur);
 		if (d.added === 0 && d.deleted === 0) return;
@@ -5104,6 +5285,143 @@ async cmdRenameChapterFile(): Promise<void> {
 		return this.typeFlushChain;
 	}
 
+	// ---------- v0.4.23+ 字数实时同步（《故事状态.md》＝仪表盘/写字台的字数事实源，显示路径零逐章读盘） ----------
+
+	/** 章节正文文件（命名判定走 story_types.isChapterBodyFileName 纯谓词）编辑器现值 → 刷 overlay＋标脏 */
+	private touchChapterWordsFromText(filePath: string, text: string): void {
+		const story = (this.settings.lastStory || "").trim();
+		if (!story || !filePath.startsWith(`${this.manager.storyPath(story)}/`)) return;
+		const dir = this.chapterDirOfBodyPath(filePath);
+		if (!dir) return;
+		const clean = stripAiWordMarks(text); // 与 countWords//scan 同口径：剥错别字下划线等标记防虚增
+		this.liveWordOverlay.set(dir, { words: countPureWords(clean), chars: countCharsWithPunct(clean) });
+		this.markWordDirty(dir);
+	}
+
+	/** filePath 是某章正文文件（裸基名/旧文件夹前缀/标题前缀/新格式四种命名全认）→ 返回该章节目录路径；否则 null */
+	private chapterDirOfBodyPath(filePath: string): string | null {
+		const i = filePath.lastIndexOf("/");
+		if (i <= 0) return null;
+		const dir = filePath.slice(0, i);
+		const folder = dir.slice(dir.lastIndexOf("/") + 1);
+		return isChapterBodyFileName(folder, filePath.slice(i + 1)) ? dir : null;
+	}
+
+	/** 标脏＋防抖（缺省 2s＝自动保存同节奏）；连续敲字只在停手后写一次 */
+	private markWordDirty(chDirPath: string): void {
+		this.wordDirty.add(chDirPath);
+		if (this.wordSyncTimer != null) window.clearTimeout(this.wordSyncTimer);
+		this.wordSyncTimer = window.setTimeout(() => {
+			this.wordSyncTimer = null;
+			void this.enqueueWordFlush();
+		}, ArticleWriterPlugin.WORD_SYNC_DEBOUNCE_MS);
+	}
+
+	private enqueueWordFlush(): Promise<void> {
+		this.wordSyncChain = this.wordSyncChain.then(() => this.flushWordSync());
+		return this.wordSyncChain;
+	}
+
+	/** 立即结算（切书/结束本次/卸载用：取消防抖定时器并把 flush 排进串行链，按调用时的 lastStory 定位书） */
+	private flushWordSyncNow(): Promise<void> {
+		if (this.wordSyncTimer != null) {
+			window.clearTimeout(this.wordSyncTimer);
+			this.wordSyncTimer = null;
+		}
+		return this.enqueueWordFlush();
+	}
+
+	/** 脏章正文字数逐章写回《故事状态.md》：编辑器 overlay 优先（自动保存可能还没落盘）、无 overlay 读盘；写回成功才摘 overlay。
+	 *  写回走 manager.syncChapterWords（silent 保存＝不广播 onStateChanged），随后只刷仪表盘数字区＋防抖刷面板，避免敲字期间全量 UI 风暴。 */
+	private async flushWordSync(): Promise<void> {
+		if (!this.wordDirty.size) return;
+		const dirs = [...this.wordDirty];
+		this.wordDirty.clear();
+		const story = (this.settings.lastStory || "").trim();
+		if (!story) return; // 书已清空（切书收尾路径）：条目作废
+		let synced = false;
+		for (const dir of dirs) {
+			const key = await this.manager.chapterKeyForDir(story, dir);
+			if (!key) continue; // 目录已不是章节（删除/挪走）：丢弃
+			let vals = this.liveWordOverlay.get(dir);
+			if (!vals) {
+				const f = await this.manager.chapterBodyFile(story, key);
+				if (!f) {
+					vals = { words: 0, chars: 0 }; // 正文文件已不存在＝按 0 记（与 countWords 口径一致）
+				} else {
+					try {
+						const clean = stripAiWordMarks(await this.app.vault.cachedRead(f));
+						vals = { words: countPureWords(clean), chars: countCharsWithPunct(clean) };
+					} catch {
+						continue;
+					}
+				}
+			}
+			if (await this.manager.syncChapterWords(story, key, vals.words, vals.chars)) {
+				synced = true;
+				this.liveWordOverlay.delete(dir); // 状态文档已持真相值
+			}
+		}
+		if (synced) {
+			this.refreshDashboardCounts(); // 只重绘仪表盘数字区（当前状态/体检/卷状态/今日待办）
+			this.schedulePanelRefresh(1200); // 写字台章节行字数跟随后防抖全量快照（快照已无全书扫描＝便宜）
+		}
+	}
+
+	/** 全书字数扫描（后台、按书去重）：存量书补扫/漂移自检/仪表盘「刷新」按钮兜底共用；扫完刷仪表盘数字区＋面板 */
+	private resyncStoryWords(story: string): void {
+		const name = story.trim();
+		if (!name || this.resyncInFlight.has(name)) return;
+		this.resyncInFlight.add(name);
+		void this.manager.resyncAllWords(name)
+			.then(() => {
+				this.refreshDashboardCounts();
+				this.schedulePanelRefresh(0);
+			})
+			.catch(() => { /* 后台修复不打扰用户；重活兜底仍有 /scan 与「更新故事状态可用参数」主路径 */ })
+			.finally(() => this.resyncInFlight.delete(name));
+	}
+
+	/**
+	 * 字数漂移自检（启动 layout-ready／切书／仪表盘「刷新」）：《故事状态.md》words_at（最近一次字数维护时刻）晚于全部正文 mtime＝可信；
+	 * 无标记＝存量书补扫；words_ver 缺失或 ≠ 当前 WORDS_VER（v0.4.23+ 口径切换＝旧快照作废）＝全量重扫；任一正文比标记新＝插件视野外（关闭期间/外部工具）改过→后台补扫。
+	 * 全程 metadataCache 枚举（listChapters＋目录 children stat）＝零文件读盘，数百章也只几毫秒。
+	 */
+	private async wordsDriftCheck(story: string): Promise<void> {
+		const name = story.trim();
+		if (!name || this.resyncInFlight.has(name)) return;
+		try {
+			const state = await this.manager.loadState(name);
+			if (!state) return;
+			const mark = state.words_at ? Date.parse(state.words_at) : NaN;
+			if (!Number.isFinite(mark)) {
+				this.resyncStoryWords(name);
+				return;
+			}
+			// v0.4.23+ 口径版本判定：快照由旧口径写下（缺 words_ver 或 ≠ 当前 WORDS_VER，如「纯文字数→Obsidian words 算法」切换）＝全量重扫
+			if (state.words_ver !== WORDS_VER) {
+				this.resyncStoryWords(name);
+				return;
+			}
+			for (const ch of await this.manager.listChapters(name)) {
+				for (const child of ch.dir.children) {
+					if (child instanceof TFile && child.name.endsWith(".md") && isChapterBodyFileName(ch.dir.name, child.name) && child.stat.mtime > mark) {
+						this.resyncStoryWords(name);
+						return;
+					}
+				}
+			}
+		} catch { /* 自检失败不影响主流程（下次启动/切书再查） */ }
+	}
+
+	/** 已打开的仪表盘做「只刷数字区」局部刷新（字数写回后专用；未打开则什么都不做） */
+	private refreshDashboardCounts(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(DashboardView.VIEW_TYPE)) {
+			const view = leaf.view;
+			if (view instanceof DashboardView) void view.refreshCounts();
+		}
+	}
+
 	private async writeTypeRow(seg: TypeSeg & { story: string; segMs: number }, end: number): Promise<void> {
 		// 整段没有一次有效键入事件＝没有写作会话，不产生噪音行；**净增 0（写的全删回去）仍写一行**（字数 0、速度「—」）：
 		// 否则该段的活跃时长在攒段期间被面板算着、落盘时却被整段抹掉——「本次时长／写作总时长」会在 flush 那一刻往回跳。
@@ -5115,6 +5433,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			if (await this.app.vault.adapter.exists(path)) text = await this.app.vault.adapter.read(path);
 			const base = text.trim() ? `${text.replace(/\s+$/, "")}\n` : TYPE_STATS_HEADER; // 缺失按表头创建（adapter.write 自动补建父目录）
 			await this.app.vault.adapter.write(path, `${base}${renderStatsRow(seg, end)}\n`);
+			this.typeStatsMemo = null; // v0.4.23+ 追加成功＝指纹缓存作废（TFile.stat 要等文件监听器才更新，不能靠指纹自然 miss）
 		} catch (e) {
 			console.debug("码字统计写入《码字记录.md》失败：", e);
 			return;
@@ -5150,6 +5469,7 @@ async cmdRenameChapterFile(): Promise<void> {
 	 * 归零后本次**不预设起点**——下一次有效键入才锚定（`anchorTypeSession`），故启动/挂机时间不进「本次码字／本次时长／总时长」。
 	 */
 	private endTypeSession(): void {
+		void this.flushWordSyncNow(); // v0.4.23+ 停笔收尾（本次结束）＝把脏章字数一并结算进《故事状态.md》
 		const seg = this.typeSeg;
 		if (seg) {
 			const end = Math.min(Date.now(), seg.start + seg.segMs);
@@ -5191,10 +5511,21 @@ async cmdRenameChapterFile(): Promise<void> {
 		let hist = { segments: 0, chars: 0, pauseMs: 0, activeMs: 0 };
 		let daily: StatusTyping["daily"] = {};
 		try {
-			if (await this.app.vault.adapter.exists(path)) {
-				const fileText = await this.app.vault.adapter.read(path);
-				hist = summarizeStatsFile(fileText);
-				daily = summarizeStatsByDay(fileText); // v0.4.14+ 码字日历按天聚合（同一份读盘，不多一次 IO）
+			const tf = this.app.vault.getAbstractFileByPath(path);
+			if (tf instanceof TFile) {
+				// v0.4.23+ 性能：(mtime,size) 指纹命中＝零读盘零解析（文件只增不改行，10 秒节拍/字数写回都吃这份缓存）
+				const hit = this.typeStatsMemo;
+				if (hit && hit.path === path && hit.mtime === tf.stat.mtime && hit.size === tf.stat.size) {
+					hist = hit.hist;
+					daily = { ...hit.daily }; // 浅拷：下面「未落盘段并入今天」要改 daily，不能突变缓存里的对象
+				} else {
+					const fileText = await this.app.vault.adapter.read(path);
+					hist = summarizeStatsFile(fileText);
+					daily = summarizeStatsByDay(fileText); // v0.4.14+ 码字日历按天聚合（同一份读盘，不多一次 IO）
+					this.typeStatsMemo = { path, mtime: tf.stat.mtime, size: tf.stat.size, hist, daily: { ...daily } }; // daily 存拷贝：下方「未落盘段并入今天」会原地改 daily
+				}
+			} else {
+				this.typeStatsMemo = null; // 文件不存在（新书首段未落盘）：清旧缓存
 			}
 		} catch (e) {
 			console.debug("码字统计读取《码字记录.md》失败：", e);
@@ -5280,9 +5611,8 @@ async cmdRenameChapterFile(): Promise<void> {
 		const names = await this.manager.listStories();
 		const last = this.settings.lastStory?.trim() ?? "";
 		const stories: StatusStoryEntry[] = [];
-		/** 逐书实时统计的章节字数（key→words）：状态文档里的 words/total_words 可能是过期值（旧数据、CLI 写入或建章后未同步），展示一律以磁盘 MD 为准（同 /count 口径）。**只为当前激活书做全量 countWords**——视图只渲染激活书的章节小节，非激活书仅用 state 值兜底（下拉框只显示书名），省掉多本书逐章读盘的 IO（手机上刷新明显卡顿的主因之一） */
-		let activeLiveWords: Record<string, number> | undefined;
-		let activeLiveChars: Record<string, number> | undefined; // 含标点的总字符数（同批 countWords 顺带产出，无额外 IO）
+		/** v0.4.23+ 章节字数不再逐章读盘：《故事状态.md》chapters.*.words/chars 由插件实时维护（敲字防抖写盘/saveChapter/modify 钩子），
+		 *  存量旧书（无 words_at 标记）由启动/切书漂移自检后台补扫。编辑器未保存的改动经 liveWordOverlay 即时并入（见 buildStoryDetail）。 */
 		for (const name of names) {
 			let title = name;
 			let chapterCount = 0;
@@ -5299,26 +5629,13 @@ async cmdRenameChapterFile(): Promise<void> {
 			} catch {
 				/* 单本状态读取失败不影响列表其余项 */
 			}
-			if (name === last) {
-				try {
-					const rows = await this.manager.countWords(name); // 读各章 章节.md 纯文字计数
-					const map: Record<string, number> = {};
-					const charMap: Record<string, number> = {};
-					for (const r of rows) { map[r.key] = r.words; charMap[r.key] = r.chars; }
-					activeLiveWords = map;
-					activeLiveChars = charMap;
-					words = rows.reduce((s, r) => s + r.words, 0); // 实时值优先，覆盖可能过期的 state 值
-				} catch {
-					/* 字数统计失败时保留 state 里的旧值兜底 */
-				}
-			}
 			stories.push({ name, title, chapterCount, currentChapter, words, active: name === last });
 		}
 		// 只为当前激活书构建详情子树（视图仅渲染其「案头资料/书稿」小节；切书必走完整 refresh 重新拉取）；失败则该节显示加载提示
 		const details: Record<string, StatusDetail> = {};
 		if (last && names.includes(last)) {
 			try {
-				details[last] = await this.buildStoryDetail(last, activeLiveWords, activeLiveChars);
+				details[last] = await this.buildStoryDetail(last);
 			} catch {
 				/* 详情缺失时视图显示「未能加载状态」提示 */
 			}
@@ -5336,16 +5653,12 @@ async cmdRenameChapterFile(): Promise<void> {
 
 	// ---------- 人物关系面板（RelationshipView，v0.1.9+） ----------
 
-	/**
-	 * 人物关系面板快照：工作目录 + 小说概览 + 当前书三层《人物关系.md》解析结果（书根 / 当前卷 / 当前章）。
-	 * 全程非交互只读：只读状态文档与 ≤3 份关系 md（不逐章统计），解析失败逐层降级为空列表。
-	 */
-	async getRelationshipSnapshot(): Promise<RelSnapshot> {
-		const root = this.settings.workDir.replace(/\/+$/, "");
-		if (!root) return { workDir: "", stories: [], activeStory: null, activeStoryTitle: "", groups: [], relCount: 0, chars: [], storyDir: "" };
+	/** v0.4.23+ 三面板快照共用的「书籍列表」组装（代码重用：原先同一段循环在关系/时间线/场景三个快照里各写一遍）。
+	 *  listStories＝纯内存元数据（root.children＋状态文档存在性检查）、loadState 有 (mtime,size) 记忆化＝成本可忽略；抽出来的意义＝口径收口一处。 */
+	private async buildStoryEntries(): Promise<{ entries: Array<{ name: string; title: string; active: boolean }>; active: string | null }> {
 		const names = await this.manager.listStories();
 		const last = this.settings.lastStory?.trim() ?? "";
-		const stories: RelStoryEntry[] = [];
+		const entries: Array<{ name: string; title: string; active: boolean }> = [];
 		for (const name of names) {
 			let title = name;
 			try {
@@ -5354,9 +5667,20 @@ async cmdRenameChapterFile(): Promise<void> {
 			} catch {
 				/* 单本状态读取失败不影响列表其余项 */
 			}
-			stories.push({ name, title, active: name === last });
+			entries.push({ name, title, active: name === last });
 		}
 		const active = last && names.includes(last) ? last : null;
+		return { entries, active };
+	}
+
+	/**
+	 * 人物关系面板快照：工作目录 + 小说概览 + 当前书三层《人物关系.md》解析结果（书根 / 当前卷 / 当前章）。
+	 * 全程非交互只读：只读状态文档与 ≤3 份关系 md（不逐章统计），解析失败逐层降级为空列表。
+	 */
+	async getRelationshipSnapshot(): Promise<RelSnapshot> {
+		const root = this.settings.workDir.replace(/\/+$/, "");
+		if (!root) return { workDir: "", stories: [], activeStory: null, activeStoryTitle: "", groups: [], relCount: 0, chars: [], storyDir: "" };
+		const { entries: stories, active } = await this.buildStoryEntries(); // v0.4.23+ 书籍列表组装收口 buildStoryEntries（三快照共用）
 		if (!active) return { workDir: root, stories, activeStory: null, activeStoryTitle: "", groups: [], relCount: 0, chars: [], storyDir: "" };
 		const state = await this.manager.loadState(active);
 		const docs = await this.manager.readRelationshipDocs(active, state?.current_chapter ?? null); // 书/卷/章三层原文（只读）
@@ -5387,24 +5711,14 @@ async cmdRenameChapterFile(): Promise<void> {
 	 * v0.4.7+ 多时间线：同容器内《时间线-***.md》同样入列（readTimelineDocs 枚举），行带 lane/laneIndex；快照 lanes＝泳道汇总（默认泳道恒最先），供面板配色、按时间线筛选与「＋ 事件」选目标文档。
 	 * 单层解析失败降级为空列表不影响其余层；原文非空但零条目的文档直接跳过——v0.4.3+ 起面板不再在列表下方给「无有效条目」提示行。
 	 */
-	async getTimelineSnapshot(): Promise<TlSnapshot> {
+	async getTimelineSnapshot(preloadedDocs?: TimelineDocSource[]): Promise<TlSnapshot> {
 		const root = this.settings.workDir.replace(/\/+$/, "");
 		if (!root) return { workDir: "", stories: [], activeStory: null, activeStoryTitle: "", useVolumes: false, bookTimelinePath: "", rows: [], totalCount: 0, lanes: [], docs: [], storyDir: "" };
-		const names = await this.manager.listStories();
-		const last = this.settings.lastStory?.trim() ?? "";
-		const stories: TlStoryEntry[] = [];
-		for (const name of names) {
-			let title = name;
-			try {
-				const st = await this.manager.loadState(name); // 单文件读取，成本低；失败用书名兜底
-				if (st?.title) title = st.title;
-			} catch { /* 单本状态读取失败不影响列表其余项 */ }
-			stories.push({ name, title, active: name === last });
-		}
-		const active = last && names.includes(last) ? last : null;
+		const { entries: stories, active } = await this.buildStoryEntries(); // v0.4.23+ 书籍列表组装收口 buildStoryEntries（三快照共用）
 		if (!active) return { workDir: root, stories, activeStory: null, activeStoryTitle: "", useVolumes: false, bookTimelinePath: "", rows: [], totalCount: 0, lanes: [], docs: [], storyDir: "" };
 		const state = await this.manager.loadState(active);
-		const docsSrc = await this.manager.readTimelineDocs(active); // 各层原文（只读），顺序按 manager 约定（有卷模式每卷紧随其成员章）
+		// v0.4.23+ 性能：preloadedDocs＝同一刷新周期内已读好的时间线文档（仪表盘一次刷新只扫一遍时间线，场景快照的 eventTimes 复用）；缺省自读
+		const docsSrc = preloadedDocs ?? (await this.manager.readTimelineDocs(active)); // 各层原文（只读），顺序按 manager 约定（有卷模式每卷紧随其成员章）
 		const laneIdx = new Map<string, number>(); // 泳道名 → 序号（按文档枚举序首次出现；默认泳道排最前）
 		const laneOrder: string[] = [];
 		for (const d of docsSrc) {
@@ -5436,21 +5750,10 @@ async cmdRenameChapterFile(): Promise<void> {
 	 * 场景面板数据快照（v0.4.7+）：当前小说**书/卷/章三层《场景.md》**全部条目扁平化（book → 各卷 → 各章文档序），
 	 * 每条带来源层级标签与路径（双击定位/写回定位用）。只读非交互；无工作目录/无当前小说返回空快照。
 	 */
-	async getSceneSnapshot(): Promise<SceneSnapshot> {
+	async getSceneSnapshot(preloadedTlDocs?: TimelineDocSource[]): Promise<SceneSnapshot> {
 		const root = this.settings.workDir.replace(/\/+$/, "");
 		if (!root) return { workDir: "", stories: [], activeStory: null, activeStoryTitle: "", rows: [], totalCount: 0 };
-		const names = await this.manager.listStories();
-		const last = this.settings.lastStory?.trim() ?? "";
-		const stories: SceneStoryEntry[] = [];
-		for (const name of names) {
-			let title = name;
-			try {
-				const st = await this.manager.loadState(name); // 单文件读取，成本低；失败用书名兜底
-				if (st?.title) title = st.title;
-			} catch { /* 单本状态读取失败不影响列表其余项 */ }
-			stories.push({ name, title, active: name === last });
-		}
-		const active = last && names.includes(last) ? last : null;
+		const { entries: stories, active } = await this.buildStoryEntries(); // v0.4.23+ 书籍列表组装收口 buildStoryEntries（三快照共用）
 		if (!active) return { workDir: root, stories, activeStory: null, activeStoryTitle: "", rows: [], totalCount: 0 };
 		const volNameById = new Map<string, string>();
 		try {
@@ -5482,18 +5785,18 @@ async cmdRenameChapterFile(): Promise<void> {
 				rows.push({ ...s, id: `${path}#${s.scene_id}`, scope, sourcePath: path, sourceLabel: label, docIndex: i++ });
 			}
 		}
-		return { workDir: root, stories, activeStory: active, activeStoryTitle: stories.find((s) => s.name === active)?.title ?? active, rows, totalCount: rows.length, eventTimes: await this.sceneEventTimes(active) }; // v0.4.8+ eventTimes＝卡片「🕐」区解析 `- 事件：` 用（名字→时间点文本）
+		return { workDir: root, stories, activeStory: active, activeStoryTitle: stories.find((s) => s.name === active)?.title ?? active, rows, totalCount: rows.length, eventTimes: await this.sceneEventTimes(active, preloadedTlDocs) }; // v0.4.8+ eventTimes＝卡片「🕐」区解析 `- 事件：` 用（名字→时间点文本）；v0.4.23+ preloadedTlDocs＝刷新周期内时间线只扫一遍
 	}
 
 	/** v0.4.8+ 当前小说全部时间线条目的扁平事件表（场景卡片「🕐」区与编辑弹窗「事件」候选的**共用底料**）：
 	 *  `name`＝事件名（口径＝`tlRowName`＝标题里时间点之后的名字，旧「纯时间点」标题回落事件正文首行）；`timeText`＝时间点显示文本；
 	 *  `group`＝该条所在《时间线.md》的出处标签（书籍级 / 卷 · xx / 章 · 第N章 xx〔· 泳道名〕）＝弹窗下拉的分组名。
 	 *  整份读取失败＝空表；某层解析失败＝跳过该层（同 getTimelineSnapshot 口径）——都不拦场景面板渲染 */
-	private async timelineEventList(story: string): Promise<{ name: string; timeText: string; group: string }[]> {
+	private async timelineEventList(story: string, preloadedDocs?: TimelineDocSource[]): Promise<{ name: string; timeText: string; group: string }[]> {
 		const out: { name: string; timeText: string; group: string }[] = [];
 		let docs: TimelineDocSource[];
 		try {
-			docs = await this.manager.readTimelineDocs(story);
+			docs = preloadedDocs ?? (await this.manager.readTimelineDocs(story)); // v0.4.23+ 复用同一刷新周期已读好的时间线文档（缺省自读）
 		} catch { return out; }
 		for (const d of docs) {
 			let list: TimelineEntry[] = [];
@@ -5510,9 +5813,9 @@ async cmdRenameChapterFile(): Promise<void> {
 
 	/** v0.4.8+ 场景卡片「🕐」区的时间线索引＝**小写事件名 → 时间点显示文本**（同名后者覆盖前者）。
 	 *  面板据此给 chip 加时间徽章；查不到＝该事件已从时间线改名/删除（chip 置灰划掉，点击仍由 `TimelineView.revealEvent` 提示找不到） */
-	private async sceneEventTimes(story: string): Promise<Record<string, string>> {
+	private async sceneEventTimes(story: string, preloadedDocs?: TimelineDocSource[]): Promise<Record<string, string>> {
 		const out: Record<string, string> = {};
-		for (const e of await this.timelineEventList(story)) out[e.name.toLowerCase()] = e.timeText;
+		for (const e of await this.timelineEventList(story, preloadedDocs)) out[e.name.toLowerCase()] = e.timeText;
 		return out;
 	}
 
@@ -5855,8 +6158,8 @@ async cmdRenameChapterFile(): Promise<void> {
 		return fd.children.filter((c): c is TFile => c instanceof TFile).map((c) => ({ path: c.path, name: c.name })).sort((a, b) => a.name.localeCompare(b.name, "zh"));
 	}
 
-	/** 单本书的详情快照：状态字段 + 章节目录（含各章文件）+ 书根案头资料；字数优先用传入的实时磁盘统计 chWords，回退 state 值 */
-	private async buildStoryDetail(storyName: string, chWords?: Record<string, number>, chChars?: Record<string, number>): Promise<StatusDetail> {
+	/** 单本书的详情快照：状态字段 + 章节目录（含各章文件）+ 书根案头资料；字数＝《故事状态.md》镜像（chapters.*.words/chars），编辑器未保存的现值经 liveWordOverlay 即时覆盖 */
+	private async buildStoryDetail(storyName: string): Promise<StatusDetail> {
 		const state = await this.manager.loadState(storyName);
 		let vols: Array<{ id: string; name: string; description: string; order: number }> = [];
 		try {
@@ -5864,15 +6167,25 @@ async cmdRenameChapterFile(): Promise<void> {
 		} catch { /* ignore */ }
 		const curVolId = state?.current_volume ?? "";
 		const chs = await this.manager.listChapters(storyName);
-		const chapters: StatusChapterEntry[] = chs.map((c) => ({
+		let wordsSum = 0; // 与章节行同一取值的合计（overlay 优先），保证「总字数」卡与逐章行恒一致（防抖写盘前后不跳变）
+		let charsSum = 0; // v0.4.23+ 含标点总字符数：与下方章节行同一取值（overlay 优先）；旧条目缺 chars 且无 overlay＝视为无数据（totalChars 不给，状态行不显示）
+		let charsKnown = false;
+		const chapters: StatusChapterEntry[] = chs.map((c) => {
+			const ov = this.liveWordOverlay.get(c.dir.path); // 编辑器未保存的现值优先（敲字即时读数），否则读状态文档镜像
+			const meta = state?.chapters[c.key];
+			wordsSum += ov ? ov.words : (meta?.words ?? 0);
+			if (ov) { charsSum += ov.chars; charsKnown = true; }
+			else if (meta?.chars != null) { charsSum += meta.chars; charsKnown = true; }
+			return {
 			key: c.key,
 			num: c.num,
 			title: c.title,
-			words: chWords ? (chWords[c.key] ?? 0) : (state?.chapters[c.key]?.words ?? 0),
+			words: ov ? ov.words : (meta?.words ?? 0),
 			active: c.key === state?.current_chapter,
 			volumeId: c.vol ?? "", // 以章节目录物理位置判归属（与 /scan 口径一致），供面板挂到对应卷节点下
 			files: c.dir.children.filter((f): f is TFile => f instanceof TFile).map((f) => ({ path: f.path, name: f.name })).sort((a, b) => a.name.localeCompare(b.name, "zh")),
-		}));
+			};
+		});
 		const storyDir = this.app.vault.getAbstractFileByPath(this.manager.storyPath(storyName));
 		const deskDir = this.app.vault.getAbstractFileByPath(this.manager.deskDocsPath(storyName)); // 「案头资料/」（新布局）；旧布局尚未迁移时不存在
 		// 「案头资料」小节展示 = 「案头资料/」内容 ∪ 书根剩余项（故事状态.md/卷.md/AI提示词/ 等系统项留书根一并展示；「案头资料/」「书稿/」两个容器自身不列入）
@@ -5906,9 +6219,12 @@ async cmdRenameChapterFile(): Promise<void> {
 			currentChapter: state?.current_chapter ?? null,
 			currentVolume: curVolId,
 			chapterTargetWords: Math.round((wr[0] + wr[1]) / 2),
+			chapterMinWords: wr[0], // v0.4.23+ word_range 下限＝「章节数」卡达标判定线（用户拍板＝用下限算达标）
 			dailyTargetWords: state?.daily_words ?? 0, // v0.4.21+ 仪表盘「今日额度」行／热力图基准
-			totalWords: chWords ? Object.values(chWords).reduce((s, w) => s + w, 0) : (state?.total_words ?? 0),
-			totalChars: chChars ? Object.values(chChars).reduce((s, w) => s + w, 0) : undefined, // 含标点总字符数：仅实时统计可用时给出（state 无此字段，故缺失则不显示）
+			bookWords: state?.book_words, // v0.4.23+ 全书计划总字数（分母优先于「章数×每章目标」推算）
+			planEnd: state?.plan_end, // v0.4.23+ 写作周期终点（起点＝createdAt 创建日；有效性在 buildDashboardPlan 判）
+			totalWords: wordsSum, // v0.4.23+＝逐章同一取值求和（状态文档镜像＋编辑器 overlay），不再现场 countWords
+			totalChars: charsKnown ? charsSum : undefined, // 含标点总字符数（chapters.*.chars 镜像求和）；旧状态文档未同步时不给＝状态行不显示
 			updatedAt: state?.updated_at || "",
 			createdAt: state?.created_at || "", // v0.4.19+ 仪表盘码字柱状图起点
 			volumes: vols.map((v) => ({ id: v.id, name: v.name, order: v.order, active: v.id === curVolId, docs: volDocs[v.id] ?? [] })),

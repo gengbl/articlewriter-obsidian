@@ -83,7 +83,10 @@ export interface StatusDetail {
 	totalWords: number;
 	totalChars?: number; // 含标点符号的总字符数（非空白字符；与 totalWords 的差额即标点/符号数）；缺失时状态行不显示
 	chapterTargetWords: number; // v0.4.19+：每章目标字数（《故事状态.md》word_range 中值），仪表盘环状进度用
+	chapterMinWords?: number; // v0.4.23+：每章字数下限（word_range 下限）＝「章节数」卡达标判定线（达标＝本章字数 ≥ 下限）；缺失回落中值
 	dailyTargetWords?: number; // v0.4.21+：本书级日更额度（《故事状态.md》daily_words）；0/缺失＝未配置（仪表盘不画「今日额度」行）
+	bookWords?: number; // v0.4.23+：本书级全书计划总字数（《故事状态.md》book_words，计划值）；设了＝全书进度分母直接用它，缺失/0＝回落「章数×每章目标」推算
+	planEnd?: string; // v0.4.23+：写作周期终点（《故事状态.md》plan_end，YYYY-MM-DD）；起点＝createdAt 创建日（用户拍板＝不另设开始字段），缺失/非法＝仪表盘周期块走未设置引导
 	createdAt: string; // v0.4.19+：书创建时间（仪表盘码字柱状图起点）
 	updatedAt: string;
 	volumes: StatusVolumeEntry[];

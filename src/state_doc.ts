@@ -10,6 +10,7 @@ import { posInt } from "./book_skill"; // 正整数宽松解析共用（旧技�
 export interface ChapterMeta {
 	title: string;
 	words: number;
+	chars?: number; // v0.4.23+：含标点字符数（同 countCharsWithPunct 口径）——仪表盘「总字数」副行等实时读数用；未同步过的旧条目缺省
 	volume?: string;
 }
 
@@ -73,12 +74,16 @@ export interface StoryState {
 	include_volume_summary?: boolean; // v0.2.x+：本书级「是否使用前卷摘要组织提示词」；显式设置时优先于全局 data.json settings.includeVolumeSummary模式（纯 书→章 扁平结构）、true=有卷模式；缺省时按是否含卷数据推断（存量有卷书判 true 防回归，新/扁平书默认 false）
 	word_range?: [number, number]; // v0.3.5+：本书级正文字数区间 [下限,上限]（取代旧 WRITING_GUIDE 指南「字数配置」注释）；显式配置时优先于全局默认 [4000,5000]，非法（下限≤0 或下限>上限）按未配置处理
 	daily_words?: number; // v0.4.21+：本书级「日更额度」（《码字记录.md》口径的每日字数目标，仪表盘「今日额度」行与 30 天热力图的分档基准）；正整数，非法/未设＝未配置（不显示额度行）
+	book_words?: number; // v0.4.23+：本书级「全书计划总字数」（用户拍板＝计划值）；设了＝全书进度环／完成度预测／写作周期落后判定的分母直接用它，未设回落「章数 × 每章目标」推算；正整数，非法/未设＝未配置
+	plan_end?: string; // v0.4.23+：写作周期终点＝计划完结日（YYYY-MM-DD）；**起点＝本书创建日（`created_at` 的日期部分，不另设字段）**；仪表盘周期块进度=今天÷区间，全书进度落后于时间进度时剩余段时间条标红
 	ai_expand_chapter_outline?: boolean; // v0.4.3+：从大纲生成章节时是否让 AI 扩展章大纲——true=拆出的各章段落经 LLM 扩写成完整《章节大纲》（长度≈该章正文目标字数 1/4）后落盘；false=直接写入拆分原文；缺省（未写）=true
 	ai_outline_cast?: boolean; // v0.4.3+：大纲阶段（生成卷大纲 / 从大纲生成章节）是否抽取人物与人物关系并按出现范围分层写入《人物.md》《人物关系.md》；缺省（未写）=true
 	one_line?: string; // v0.3.0+：全自动流水线（auto-book）的一句话设定——/auto-book 弹窗填入后持久化，「生成世界观」命令读取作 premise；仅显式设置时写回
 	auto_book?: AutoBookConfig; // v0.4.1+：全自动建书配置（执行范围＋规模参数）——旧「案头资料/自动建书.md」技能文档合并进状态文档；仅显式配置时写回
 	outline_split?: OutlineSplitProgress; // v0.4.6+：「从大纲生成章节」中断续跑标记——主循环每写成一章《章节大纲》即落盘（vol＝拆分源容器 id，""＝平铺书根；done＝本轮已写入章复合键）；正常收尾清除。下次同容器再运行且标记非空＝上次被中断，弹「继续生成 / 清理重新生成」
 	book_skills?: Record<BookSkillPhase, string[]>; // v0.3.4+：本书选用的书籍级技能（技能名数组，读 <书>/案头资料/Skill/<名>.md）。键=阶段 key（BOOK_SKILL_PHASE_KEYS）；仅显式配置时写回
+	words_at?: string; // v0.4.23+：字数快照事实源标记——最近一次「全书字数扫描」的 ISO 时刻。有此标记＝chapters.*.words/chars 由插件实时维护（敲字/保存/改章即更新），仪表盘与写字台直接读状态文档、不再逐章读盘；缺省＝旧数据可能过期，首次快照时后台补一次全量扫描并写回本标记
+	words_ver?: number; // v0.4.23+：字数**口径版本**（与 words_at 同写；当前＝WORDS_VER）——口径变更（如 v0.4.23 末改 Obsidian words 算法）时旧快照全作废：漂移自检见「缺标记/版本≠当前」＝后台全量重扫
 	chapters: Record<string, ChapterMeta>; // 键=复合键（见 chKey/parseChKey）
 	created_at: string;
 	updated_at: string;
@@ -115,11 +120,14 @@ function normalizeChapter(raw: unknown): ChapterMeta | null {
 	if (!raw || typeof raw !== "object") return null;
 	const o = raw as Record<string, unknown>;
 	const words = Number(o.words);
-	return {
+	const chars = Number(o.chars);
+	const meta: ChapterMeta = {
 		title: asStr(o.title),
 		words: Number.isFinite(words) ? words : 0,
 		volume: asStr(o.volume) || undefined,
-	}; // tags/note 已精简：无消费方，标签/备注只属于《章节信息.md》（旧文档里残留的这两个键解析时忽略、下次保存自然消失）
+	};
+	if (Number.isFinite(chars) && chars >= 0) meta.chars = Math.round(chars); // v0.4.23+：含标点字数（旧文档缺此键＝undefined，展示侧回落）
+	return meta; // tags/note 已精简：无消费方，标签/备注只属于《章节信息.md》（旧文档里残留的这两个键解析时忽略、下次保存自然消失）
 }
 
 /** 正文字数区间全局缺省值（v0.3.5+）：书级《故事状态.md》word_range 未配置/非法时的回落（取代旧三层指南「字数配置」注释的内置回落）。 */
@@ -131,10 +139,30 @@ function normalizeNonNegInt(raw: unknown): number | undefined {
 	return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined;
 }
 
-/** 日更额度（v0.4.21+）：正整数才有效（数字或纯数字字符串均可，容错手改 frontmatter）；非法/未设返回 undefined。 */
-function normalizeDailyWords(raw: unknown): number | undefined {
+/**
+ * v0.4.23+ 字数**口径版本**（与 `words_at` 同写进《故事状态.md》）：当前＝1（自本版起＝Obsidian 状态栏 words 算法，西文按词/数字按组）。
+ * **口径再变更时 bump 此值**＝存量书「words_ver 缺失或 ≠ 当前」→ 漂移自检（启动/切书/仪表盘刷新）自动后台全量重扫，无需手动迁移。
+ */
+export const WORDS_VER = 1;
+
+/** 正整数清洗（v0.4.23+ 日更额度／全书计划总字数共用）：正整数才有效（数字或纯数字字符串均可，容错手改 frontmatter）；非法/未设返回 undefined。 */
+function normalizePositiveInt(raw: unknown): number | undefined {
 	const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
 	return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** 日更额度（v0.4.21+）＝正整数清洗的具名入口。 */
+function normalizeDailyWords(raw: unknown): number | undefined {
+	return normalizePositiveInt(raw);
+}
+
+/** 写作周期日期（v0.4.23+）：只认严格的 YYYY-MM-DD 且为真实存在的日历日（如 2026-02-30 非法）；非法/未设返回 undefined。 */
+export function normalizePlanDate(raw: unknown): string | undefined {
+	const s = asStr(raw).trim();
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return undefined;
+	const d = new Date(`${s}T00:00:00`);
+	const canon = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+	return Number.isFinite(d.getTime()) && canon === s ? s : undefined;
 }
 
 /** 字数区间（v0.3.5+）：只认 [lo,hi] 两元素数组（或空格/逗号分隔字符串，容错手改 frontmatter），lo>0 且 lo<=hi 才有效；非法返回 undefined 视为未配置。 */
@@ -298,7 +326,7 @@ export function parseStateDoc(
 	const extraKeys = new Set([
 		"version", "title", "genre", "writing_style", "current_chapter", "current_scene",
 		"current_volume", "total_words", "use_summaries", "use_volumes", "chapters", "created_at", "updated_at",
-		"prev_chapters", "next_chapters", "include_volume_summary", "word_range", "daily_words", "ai_expand_chapter_outline", "ai_outline_cast", "one_line", "auto_book", "outline_split", "book_skills",
+		"prev_chapters", "next_chapters", "include_volume_summary", "word_range", "daily_words", "book_words", "ai_expand_chapter_outline", "ai_outline_cast", "one_line", "auto_book", "outline_split", "book_skills", "words_at", "words_ver", "plan_end",
 	]);
 	const extra: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(o)) if (!extraKeys.has(k)) extra[k] = v;
@@ -323,12 +351,16 @@ export function parseStateDoc(
 			include_volume_summary: typeof o.include_volume_summary === "boolean" ? o.include_volume_summary : undefined,
 			word_range: normalizeWordRange(o.word_range), // v0.3.5+：书级字数区间（非法/未设置为 undefined，消费方回落 WORD_RANGE_DEFAULT）
 			daily_words: normalizeDailyWords(o.daily_words), // v0.4.21+：本书级日更额度（非法/未设＝undefined＝仪表盘不显示「今日额度」行）
+			book_words: normalizePositiveInt(o.book_words), // v0.4.23+：全书计划总字数（非法/未设＝undefined＝全书进度分母回落「章数×每章目标」推算）
+			plan_end: normalizePlanDate(o.plan_end), // v0.4.23+：写作周期终点（起点＝created_at 创建日、不存字段；终点非法/未设＝undefined＝仪表盘走未设置引导）
 			ai_expand_chapter_outline: typeof o.ai_expand_chapter_outline === "boolean" ? o.ai_expand_chapter_outline : undefined, // v0.4.3+：是否 AI 扩展章大纲（缺省 undefined＝按开处理）
 			ai_outline_cast: typeof o.ai_outline_cast === "boolean" ? o.ai_outline_cast : undefined, // v0.4.3+：大纲阶段是否抽取人物/关系并分层写入（缺省 undefined＝按开处理）
 			one_line: asStr(o.one_line).trim() || undefined, // v0.3.0+：一句话设定（空串视为未设置）
 			auto_book: normalizeAutoBook(o.auto_book), // v0.4.1+：全自动建书配置（非法/空结构视为未配置）
 			outline_split: normalizeOutlineSplit(o.outline_split), // v0.4.6+：从大纲生成章节的中断续跑标记（done 空/非法＝未设置）
 			book_skills: normalizeBookSkills(o.book_skills), // v0.3.4+：书籍技能阶段配置（非法/空结构视为未配置）
+			words_at: asStr(o.words_at).trim() || undefined, // v0.4.23+：字数快照事实源标记（缺省＝未做过插件侧全量字数扫描，首次快照后台补扫）
+			words_ver: normalizePositiveInt(o.words_ver), // v0.4.23+：字数口径版本（缺失/非法＝旧口径快照＝漂移自检触发全量重扫）
 			chapters,
 			created_at: asStr(o.created_at),
 			updated_at: asStr(o.updated_at),
@@ -359,6 +391,8 @@ export function formatStateDoc(
 	if (state.include_volume_summary != null) o["include_volume_summary"] = state.include_volume_summary;
 	if (state.word_range) o["word_range"] = [state.word_range[0], state.word_range[1]]; // v0.3.5+：书级字数区间（YAML 数组写回；未配置不写）
 	if (state.daily_words) o["daily_words"] = state.daily_words; // v0.4.21+：日更额度（未配置不写）
+	if (state.book_words) o["book_words"] = state.book_words; // v0.4.23+：全书计划总字数（未配置不写＝分母走推算口径）
+	if (state.plan_end) o["plan_end"] = state.plan_end; // v0.4.23+：写作周期终点（未配置不写；起点＝created_at 不另存）
 	if (state.ai_expand_chapter_outline != null) o["ai_expand_chapter_outline"] = state.ai_expand_chapter_outline; // v0.4.3+：是否 AI 扩展章大纲（未显式设置不写，缺省按开）
 	if (state.ai_outline_cast != null) o["ai_outline_cast"] = state.ai_outline_cast; // v0.4.3+：大纲阶段是否抽取人物/关系（未显式设置不写，缺省按开）
 	if (state.one_line) o["one_line"] = state.one_line; // v0.3.0+：一句话设定（auto-book），仅非空时写回
@@ -385,6 +419,10 @@ export function formatStateDoc(
 		}
 		if (Object.keys(bs).length) o["book_skills"] = bs;
 	}
+	// v0.4.23+：字数快照事实源标记——仅存在时写回（「全书字数扫描」成功后写入；此后 chapters.*.words/chars 由插件实时维护）；空白＝视为未设置
+	const wordsAt = state.words_at?.trim();
+	if (wordsAt) o["words_at"] = wordsAt;
+	if (state.words_ver) o["words_ver"] = state.words_ver; // v0.4.23+：字数口径版本（与 words_at 同写；旧文档无此键＝重扫）
 	if (state.created_at) o["created_at"] = state.created_at;
 	if (state.updated_at) o["updated_at"] = state.updated_at;
 	const chapters: Record<string, unknown> = {};
@@ -402,6 +440,7 @@ export function formatStateDoc(
 			const meta = state.chapters[chKey(g || null, n)];
 			if (!meta) return;
 			const c: Record<string, unknown> = { title: meta.title, words: meta.words };
+			if (meta.chars != null) c["chars"] = meta.chars; // v0.4.23+：含标点字数（未同步过的旧条目不写）
 			if (meta.volume) c["volume"] = meta.volume;
 			chapters[chKey(g || null, n)] = c;
 		});

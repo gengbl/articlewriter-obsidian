@@ -1986,6 +1986,18 @@ body.is-mobile .aw-tl-item > .aw-tl-anchor { /* 触屏没有 hover＝引出点�
 	font-size: 0.8em;
 }
 
+/* v0.4.23+ 用户要求＝**所有 tip 文字左对齐**（Obsidian 核心 .tooltip 默认居中＝多行 tip 读起来参差不齐；此前只有时间线详情 Tip 单独左对齐）：
+   同时压住 parent 的 flex 居中（justify/align-items）与内层 .tooltip-content（若该版本有）；换行行为不动（核心已有） */
+.tooltip {
+	justify-content: flex-start;
+	align-items: flex-start;
+	text-align: left;
+}
+
+.tooltip .tooltip-content {
+	text-align: left;
+}
+
 /* 时间线详情 Tip（v0.4.11+：详情不内联在卡片上，仅悬浮 Tip 显示；Obsidian 自绘 .tooltip，setTooltip/aria-label 触发、挂 body 下）
    比默认更窄更小（默认 --tooltip-max-width 300px / --font-ui-small）；**左对齐**＝核心 .tooltip 默认居中，多行详情读起来参差不齐——
    同时压住 parent 的 flex 居中（justify/align-items）与内层 .tooltip-content（若该版本有），white-space:pre-wrap 保留详情里的换行 */
@@ -4369,7 +4381,7 @@ body.theme-dark .aw-db-view {
 	font-weight: 700;
 	line-height: 1.25;
 	font-variant-numeric: tabular-nums;
-	color: var(--aw-db-tile-tone, var(--text-normal)); /* v0.4.22+ 大数字跟各自 tone 走＝「总字数」那枚（强调色）同时是四根进度条的完成色 */
+	color: var(--aw-db-tile-tone, var(--text-normal)); /* v0.4.22+ 大数字跟各自 tone 走（v0.4.23+ 起大数字居中在进度环里） */
 }
 
 .aw-db-tile-sub {
@@ -4379,6 +4391,54 @@ body.theme-dark .aw-db-view {
 	overflow: hidden;
 	color: var(--text-faint);
 	font-size: 0.78em;
+}
+
+/* v0.4.23+ 数字卡圆环进度（用户要求＝四枚卡片做成圆环进度，替代 v0.4.22 的横条）：SVG 槽环＋填充弧，
+   `pathLength="100"` 归一化＝dashoffset 直接按百分比算（沿用 v0.4.21 前「写作进度」环块的已验收几何）；
+   配色沿用「四根条一个颜色」口径＝填充段 `--aw-db-bar-fill`（「总字数」tone）、槽 `--aw-db-bar-rest`（本章进度条浅色）；
+   大数字居中在环里＝按读数长度分档缩字号（`.is-len-l/.is-len-xl`）＝「1,234,567」九字符也不破圆 */
+.aw-db-tile-ring {
+	position: relative;
+	width: 90px;
+	height: 90px;
+	margin: 3px auto 1px;
+}
+
+.aw-db-tile-ring-svg {
+	width: 90px;
+	height: 90px;
+	transform: rotate(-90deg); /* 从 12 点方向起笔 */
+}
+
+.aw-db-tile-ring-track {
+	fill: none;
+	stroke: var(--aw-db-bar-rest);
+	stroke-width: 10;
+}
+
+.aw-db-tile-ring-fill {
+	fill: none;
+	stroke: var(--aw-db-bar-fill);
+	stroke-width: 10;
+	stroke-linecap: round;
+}
+
+.aw-db-tile-ring .aw-db-tile-v {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	margin: 0;
+	font-size: 1.25em;
+}
+
+.aw-db-tile-ring .aw-db-tile-v.is-len-l {
+	font-size: 1em;
+}
+
+.aw-db-tile-ring .aw-db-tile-v.is-len-xl {
+	font-size: 0.82em;
 }
 
 /* 当前位置一行（淡底条＝和上面的卡片区分隔） */
@@ -4633,19 +4693,6 @@ body.theme-dark .aw-db-view {
 	background: var(--aw-db-heat-over);
 }
 
-/* 数字卡上的进度条（v0.4.22+ 用户要求＝四枚卡片用进度条表示进度）＝复用上面那套几何，只换配色与厚度：
-   完成段＝`--aw-db-bar-fill`（＝「总字数」色，四根条一个颜色＝不靠颜色区分指标，卡上的色点已经分工）；
-   未完成段＝`--aw-db-bar-rest`（「本章进度」那根条的浅色）＝与完成段同色系但浅一档＝看得清还差多少。
-   注意＝这里**不挂** `.is-empty/.is-short/.is-done/.is-over` 热度档（上面那两根条才按热度着色）＝按用户要求完成色恒定 */
-.aw-db-meter.is-tile {
-	height: 6px;
-	background: var(--aw-db-bar-rest);
-}
-
-.aw-db-meter.is-tile .aw-db-meter-fill {
-	background: var(--aw-db-bar-fill);
-}
-
 .aw-db-cprog-note {
 	color: var(--text-faint);
 	font-size: var(--font-ui-smaller);
@@ -4754,12 +4801,13 @@ body.theme-dark .aw-db-view {
 	margin-left: auto;
 	color: var(--text-accent);
 	font-size: var(--font-ui-smaller);
-	text-decoration: underline dotted;
-	text-underline-offset: 3px;
+	/* 点线下划线＝border-bottom 实现（Obsidian 1.11.4 特性检查对 text-decoration 简写报「部分支持」，改边框方案规避；inline 盒上加边框/内距不撑行高） */
+	border-bottom: 1px dotted currentColor;
+	padding-bottom: 2px;
 }
 
 .aw-db-fs-open:hover {
-	text-decoration: underline;
+	border-bottom-style: solid;
 }
 
 /* 「只看待回收」筛选 chip＝点击切列表（不重绘、只切类） */
@@ -4837,8 +4885,8 @@ body.theme-dark .aw-db-view {
 
 .aw-db-fs-row.is-link:hover .aw-db-fs-ch {
 	color: var(--text-accent);
-	text-decoration: underline dotted;
-	text-underline-offset: 3px;
+	border-bottom: 1px dotted currentColor; /* 同 .aw-db-fs-open：border 点线替代 text-decoration（Obsidian 1.11.4 特性检查规避） */
+	padding-bottom: 2px;
 }
 
 .aw-db-fs-idx {
@@ -5431,6 +5479,148 @@ body.theme-dark .aw-db-view {
 	background: var(--background-modifier-hover);
 }
 
+/* ---------- 写作周期（v0.4.23+：「今日待办」上方独立长条＝开书到计划完结的时间进度；落后＝剩余时间段红色 bad 档） ---------- */
+.aw-db-plan {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 0 0 10px;
+	padding: 9px 12px;
+	border: 1px solid var(--aw-db-border);
+	border-radius: var(--aw-db-radius);
+	background: var(--aw-db-surface-2);
+	box-shadow: var(--aw-db-shadow);
+}
+
+/* 整行可点＝重设写作周期（命令 `set-writing-plan` 同一入口） */
+.aw-db-plan.is-clickable {
+	cursor: pointer;
+}
+
+.aw-db-plan-head {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 3px 8px;
+}
+
+.aw-db-plan-icon {
+	display: flex;
+	align-self: center;
+	align-items: center;
+	color: var(--text-accent);
+}
+
+.aw-db-plan-icon svg {
+	width: 15px;
+	height: 15px;
+}
+
+.aw-db-plan-k {
+	color: var(--text-muted);
+	font-weight: var(--font-semibold);
+}
+
+.aw-db-plan-range {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+}
+
+/* 读数（时间 vs 全书进度）＝行尾对齐；落后/逾期时红色 bad 档（与待办「写薄了」同色＝用户拍板） */
+.aw-db-plan-num {
+	margin-left: auto;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+}
+
+.aw-db-plan-num.is-bad {
+	color: var(--aw-db-tone-bad);
+}
+
+.aw-db-plan-edit {
+	padding: 1px 7px;
+	border: 1px solid var(--aw-db-border);
+	border-radius: 999px;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+
+.aw-db-plan.is-clickable:hover .aw-db-plan-edit {
+	color: var(--text-accent);
+	border-color: var(--interactive-accent);
+}
+
+/* v0.4.23+ 数字卡可编辑入口（全书进度卡＝设置计划总字数的配置位）＝整卡可点＋标签行尾「改」小徽标（与「今日额度」行、「写作周期」条同一套形态） */
+.aw-db-tile.is-clickable {
+	cursor: pointer;
+}
+
+.aw-db-tile-edit {
+	margin-left: 5px;
+	padding: 0 6px;
+	border: 1px solid var(--aw-db-border);
+	border-radius: 999px;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	font-weight: normal;
+}
+
+.aw-db-tile.is-clickable:hover .aw-db-tile-edit {
+	color: var(--text-accent);
+	border-color: var(--interactive-accent);
+}
+
+/* 时间条＝槽（剩余时间段）＋填充（已耗时占比）：平时＝填充绿（v0.4.23+ 用户要求＝完成部分用绿色，统一 `--aw-db-tone-today`）＋槽中性灰；
+   落后（v0.4.23+ 用户改口径＝红色渐变按落后幅度连续变化）＝槽整条「浅红→深红」渐变，两档红的深浅由 JS 按 lag
+   注入 --plan-red-a/--plan-red-b（刚贴近落后线＝浅红、落后越深越接近纯红、lag≥0.4 封顶；填充盖住的部分看不见槽红＝只剩剩余段红）；
+   已逾期还落后＝填充铺满 100%＝槽的红露不出来，改为填充整条挂同一红色渐变（整条即「超期」本身） */
+.aw-db-plan-track {
+	position: relative;
+	height: 8px;
+	overflow: hidden;
+	border-radius: var(--aw-db-radius-s);
+	background: var(--aw-db-heat-empty);
+}
+
+.aw-db-plan.is-behind .aw-db-plan-track {
+	background: linear-gradient(90deg,
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-a, 45%), var(--aw-db-heat-empty)),
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-b, 80%), var(--aw-db-heat-empty)));
+}
+
+.aw-db-plan-fill {
+	height: 100%;
+	border-radius: var(--aw-db-radius-s);
+	background: var(--aw-db-tone-today); /* v0.4.23+ 用户要求＝完成部分（已耗时段）用绿色（仪表盘统一绿＝「今日码字」那枚 tone） */
+	transition: width 0.25s ease;
+}
+
+.aw-db-plan.is-behind.is-overdue .aw-db-plan-fill {
+	background: linear-gradient(90deg,
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-a, 45%), var(--aw-db-heat-empty)),
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-b, 80%), var(--aw-db-heat-empty)));
+}
+
+.aw-db-plan-note {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+
+.aw-db-plan-note.is-tail {
+	text-align: right;
+}
+
+/* 未设置引导文字（v0.4.23+）＝强调色示意可点；悬停 border 点线下划线（不用 text-decoration＝Obsidian 1.11.4 特性检查规避，同 .aw-db-fs-open 口径） */
+.aw-db-plan-note.is-link {
+	color: var(--text-accent);
+}
+
+.aw-db-plan.is-clickable:hover .aw-db-plan-note.is-link {
+	border-bottom: 1px dotted currentColor;
+}
+
 /* ---------- 今日额度（v0.4.21+：码字统计块顶部＝今日码字 vs daily_words；与「本章进度」同一结构） ---------- */
 .aw-db-daily {
 	margin: 4px 0 10px;
@@ -5615,16 +5805,17 @@ body.theme-dark .aw-db-view {
 	cursor: pointer;
 }
 
-/* 章名常态也给一条虚线下划线＝看得出「这一段能点」，只靠手型太难发现 */
+/* 章名常态也给一条虚线下划线＝看得出「这一段能点」，只靠手型太难发现（border 点线替代 text-decoration＝Obsidian 1.11.4 特性检查规避，同 .aw-db-fs-open） */
 .aw-db-chapter-link.is-link {
-	text-decoration: underline dotted;
-	text-underline-offset: 3px;
+	border-bottom: 1px dotted currentColor;
+	padding-bottom: 2px;
 }
 
 .aw-db-check-part.is-link:hover,
 .aw-db-chapter-link.is-link:hover {
 	color: var(--text-accent);
-	text-decoration: underline;
+	border-bottom: 1px solid currentColor;
+	padding-bottom: 2px;
 }
 
 

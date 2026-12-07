@@ -267,3 +267,71 @@ void test("章节元数据清洗（v0.4.18+ asStr 口径）：title/volume 为�
 	assert.equal(meta.volume, undefined, "数组 volume → 未定义");
 	assert.equal(meta.words, 12, "数字字段不受影响");
 });
+
+void test("v0.4.23+ chars/words_at 往返：写出含标点字数与字数事实源标记，解析原样回来；旧文档缺键＝undefined 不误造 0", () => {
+	const st = baseState();
+	st.words_at = "2026-01-03T10:00:00.000Z";
+	st.chapters = { "1": { title: "初见", words: 1200, chars: 1500 }, "2": { title: "旧章", words: 900 } }; // 第 2 条未同步＝无 chars
+	const doc = formatStateDoc(st);
+	const back = parseStateDoc(doc);
+	assert.equal(back.state?.words_at, "2026-01-03T10:00:00.000Z");
+	assert.equal(back.state?.chapters["1"].chars, 1500);
+	assert.equal(back.state?.chapters["2"].chars, undefined, "缺 chars 键＝未同步，不回落 0（展示侧据此隐藏含标点读数）");
+	assert.ok(!/words_at:\s*$/.test(doc), "words_at 写出必须带值");
+	const old = parseStateDoc("---\ntitle: 老书\nchapters:\n  '1':\n    title: 甲\n    words: 500\n---\n");
+	assert.equal(old.state?.words_at, undefined, "旧文档无 words_at＝未做过插件侧字数维护（漂移自检会补扫）");
+	assert.equal(old.state?.chapters["1"].chars, undefined);
+});
+
+void test("v0.4.23+ chars 清洗：非数字/负数＝丢弃该键；words_at 空白＝省略不写", () => {
+	const bad = parseStateDoc("---\nchapters:\n  '1':\n    title: 甲\n    words: 5\n    chars: abc\n---\n");
+	assert.equal(bad.state?.chapters["1"].chars, undefined, "chars=abc → 未定义");
+	const neg = parseStateDoc("---\nchapters:\n  '1':\n    title: 甲\n    words: 5\n    chars: -3\n---\n");
+	assert.equal(neg.state?.chapters["1"].chars, undefined, "负数视为脏数据");
+	const st = baseState();
+	st.words_at = "   ";
+	assert.ok(!formatStateDoc(st).includes("words_at"), "空白 words_at＝不写出");
+});
+
+// ---------- v0.4.23+ 写作周期（plan_end：终点＝计划完结日；起点＝created_at 创建日、不存字段） ----------
+
+void test("写作周期 format→parse 往返；未配置整键省略", () => {
+	const st = baseState();
+	st.plan_end = "2026-12-31";
+	const doc = formatStateDoc(st);
+	assert.match(doc, /^plan_end: 2026-12-31$/m);
+	const back = parseStateDoc(doc);
+	assert.equal(back.state?.plan_end, "2026-12-31");
+	assert.equal(back.extra, undefined, "plan_end 在白名单内不落 extra");
+	assert.ok(!formatStateDoc(baseState()).includes("plan_end"), "未配置不写");
+});
+
+void test("写作周期 parse 清洗：非 YYYY-MM-DD / 不存在日历日 / 缺键 → undefined", () => {
+	for (const v of ["2026/01/01", "2026-1-1", "2026-02-30", "abc", "26-12-31"]) {
+		const r = parseStateDoc(`---\nplan_end: ${v}\n---\n`);
+		assert.equal(r.state?.plan_end, undefined, `非法日期回落：${v}`);
+	}
+	const old = parseStateDoc("---\ntitle: 老书\n---\n");
+	assert.equal(old.state?.plan_end, undefined, "旧文档无 plan_end＝未设置（仪表盘走引导态）");
+});
+
+// ---------- v0.4.23+ book_words（全书计划总字数：设了＝仪表盘全书进度分母直接用它） ----------
+
+void test("book_words format→parse 往返；未配置不写；与 daily_words 同一正整数清洗", () => {
+	const st = baseState();
+	st.book_words = 300000;
+	const doc = formatStateDoc(st);
+	assert.match(doc, /^book_words: 300000$/m);
+	assert.equal(parseStateDoc(doc).state?.book_words, 300000);
+	assert.ok(!formatStateDoc(baseState()).includes("book_words"), "未配置不写");
+});
+
+void test("book_words 清洗：0/负数/小数/非数字字符串 → undefined；键在白名单内不落 extra", () => {
+	for (const fm of ["book_words: 0", "book_words: -5", "book_words: 1.5", "book_words: abc", 'book_words: "30万"']) {
+		const r = parseStateDoc(`---\n${fm}\n---\n`);
+		assert.equal(r.state?.book_words, undefined, fm);
+		assert.equal(r.extra, undefined, `${fm} → 不落 extra`);
+	}
+	const ok = parseStateDoc("---\nbook_words: \"300000\"\n---\n");
+	assert.equal(ok.state?.book_words, 300000, "纯数字字符串接受（容错手改 frontmatter）");
+});
