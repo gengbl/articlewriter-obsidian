@@ -84,7 +84,7 @@ export interface StatusDetail {
 	totalChars?: number; // 含标点符号的总字符数（非空白字符；与 totalWords 的差额即标点/符号数）；缺失时状态行不显示
 	chapterTargetWords: number; // v0.4.19+：每章目标字数（《故事状态.md》word_range 中值），仪表盘环状进度用
 	chapterMinWords?: number; // v0.4.23+：每章字数下限（word_range 下限）＝「章节数」卡达标判定线（达标＝本章字数 ≥ 下限）；缺失回落中值
-	dailyTargetWords?: number; // v0.4.21+：本书级日更额度（《故事状态.md》daily_words）；0/缺失＝未配置（仪表盘不画「今日额度」行）
+	dailyTargetWords?: number; // v0.4.21+：本书级日更额度（《故事状态.md》daily_words）；0/缺失＝未配置（仪表盘水位计按默认及格线画）
 	bookWords?: number; // v0.4.23+：本书级全书计划总字数（《故事状态.md》book_words，计划值）；设了＝全书进度分母直接用它，缺失/0＝回落「章数×每章目标」推算
 	planEnd?: string; // v0.4.23+：写作周期终点（《故事状态.md》plan_end，YYYY-MM-DD）；起点＝createdAt 创建日（用户拍板＝不另设开始字段），缺失/非法＝仪表盘周期块走未设置引导
 	createdAt: string; // v0.4.19+：书创建时间（仪表盘码字柱状图起点）
@@ -201,7 +201,7 @@ export type StatusAction =
 	| { kind: "insert-chapter"; story: string; key: string; pos: "before" | "after" } // 章节行右键在其之前/之后插入新空章（本容器内后续号自动顺延）
 	| { kind: "open-typing-record" } // v0.4.5+ 底部「写作状态」标题行点击／右键：在编辑器打开该书《案头资料/码字记录.md》
 	| { kind: "open-panel"; panel: "timeline" | "relationship" | "scene" | "llm" } // v0.4.14+ 快捷行按钮＝调出时间线／人物关系／场景面板（四个常驻面板 ribbon 图标均已移除＝走快捷行或命令面板/命令行）；「AI对话」（panel "llm"）与右键 AI 入口同受设置项 aiEnabled 控制，关闭时该按钮不渲染
-	| { kind: "open-dashboard" }; // v0.4.19+ 仪表盘：双击「小说状态」页书名行、书籍列表右键「打开仪表盘…」或命令 `dashboard` 调出（当前状态/码字统计/卷状态/章节状态）
+	| { kind: "open-dashboard" }; // v0.4.19+ 仪表盘：双击「小说状态」页书名行、书籍列表右键「打开仪表盘…」或命令 `dashboard` 调出（小说状态/码字统计/卷状态/章节状态）
 
 /**
  * 写字台面板（自定义 ItemView，可停靠任意区域、重载保留位置）：
@@ -570,7 +570,7 @@ export class StatusView extends ItemView {
 		const titleRow = parent.createDiv({ cls: "aw-st-status-title aw-st-status-title-clickable" });
 		titleRow.createSpan({ text: storyDisplayName(d.title, d.storyName) });
 		titleRow.createSpan({ text: d.updatedAt ? `更新 ${formatLocalDateTime(d.updatedAt, true)}` : "-", cls: "aw-dim aw-st-status-time" });
-		setTooltip(titleRow, "双击打开仪表盘"); // v0.4.19+：双击书名行调出仪表盘（当前状态/码字统计/卷状态/章节状态）
+		setTooltip(titleRow, "双击打开仪表盘"); // v0.4.19+：双击书名行调出仪表盘（小说状态/码字统计/卷状态/章节状态）
 		titleRow.addEventListener("dblclick", () => this.runStatusAction({ kind: "open-dashboard" }));
 		// 题材/编写类型与当前卷合并到同一行展示；当前卷仅有卷模式才附（无卷模式不占该行，对齐 v0.0.16+ 口径）
 		let infoLine = `题材：${d.genre || "-"} 编写类型：${d.writingStyle || "-"}`;

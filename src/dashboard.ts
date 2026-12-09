@@ -23,7 +23,7 @@ export interface DashboardChapterRow {
 	volumeName: string;
 }
 
-/** 仪表盘展示模型（纯数据、无 DOM）：当前状态＋进度比例＋卷状态＋今日码字 */
+/** 仪表盘展示模型（纯数据、无 DOM）：小说状态＋进度比例＋卷状态＋今日码字 */
 export interface DashboardModel {
 	storyName: string;
 	title: string;
@@ -38,7 +38,7 @@ export interface DashboardModel {
 	currentChapter: DashboardChapterRow | null;
 	currentVolumeName: string;
 	volumes: DashboardVolumeRow[];
-	/** v0.4.21+ 全部章节（阅读序）＝「当前状态」体量条的格子数据（同一份已排好序的列表，不额外读盘） */
+	/** v0.4.21+ 全部章节（阅读序）＝「小说状态」体量条的格子数据（同一份已排好序的列表，不额外读盘） */
 	chapters: DashboardChapterRow[];
 	/** 有卷模式下仍未归卷的章节（书稿根域）——卷状态区据此给一行提示 */
 	unassignedChapters: number;
@@ -47,7 +47,7 @@ export interface DashboardModel {
 	chapterTargetWords: number;
 	/** v0.4.23+ 每章字数下限（word_range 下限，用户拍板＝达标判定用下限）＝「章节数」卡的达标线（达标＝本章字数 ≥ 下限）；缺失回落中值 */
 	chapterMinWords: number;
-	/** v0.4.21+ 日更额度（《故事状态.md》daily_words）；0＝未配置＝不画「今日额度」行 */
+	/** v0.4.21+ 日更额度（《故事状态.md》daily_words）；0＝未配置＝水位计按默认及格线 4000 画 */
 	dailyTargetWords: number;
 	/** v0.4.23+ 全书目标分母来源标记：true＝《故事状态.md》book_words（计划值，章节增减不影响目标）；false＝「章数 × 每章目标」推算（旧口径）——数字卡 tip 据此措辞 */
 	bookTargetExplicit: boolean;
@@ -134,7 +134,7 @@ export function buildDashboardModel(detail: StatusDetail, typing: StatusTyping |
 }
 
 /**
- * v0.4.21+ 「当前状态」体量条（A＋B＋C）＝把全书结构画成一根横条：
+ * v0.4.21+ 「小说状态」体量条（A＋B＋C）＝把全书结构画成一根横条：
  * **段＝卷（宽度∝该卷字数）**、**段内每格＝一章（宽度∝该章字数）**、**格子颜色深浅＝本章字数 vs 每章目标（C）**、
  * **段描边＝当前卷**、**段内小三角＝当前章位置**。纯计算、无 DOM＝可单测；渲染只在 `dashboard_view`。
  * 口径：段序＝阅读序（未归卷在最前，其后按《卷.md》order）；字数全为 0（新书）＝按段数/章数等分，不留空白条；
@@ -192,7 +192,9 @@ export function buildDashboardStructure(m: DashboardModel): DashboardStructure {
 	if (ungrouped.length) groups.push({ id: "__ungrouped__", kind: m.useVolumes ? "ungrouped" : "flat", label: m.useVolumes ? "未归卷" : "全书", active: false, items: ungrouped });
 	for (const v of m.volumes) {
 		const items = m.chapters.filter((c) => c.volumeId === v.id);
-		if (items.length) groups.push({ id: v.id, kind: "volume", label: v.name, active: v.active, items });
+		// v0.4.24+ 应要求＝空卷也画段（原来 0 章的卷整段跳过＝新建的卷在体量条上看不见）：
+		// 空段＝0 格 0 字、share 0（非稀疏下 grow 0），靠 CSS `min-width: var(--aw-db-struct-h)` 兜底成与条同高的方形空格子；悬停 tip 报「0 章 · 0 字」
+		groups.push({ id: v.id, kind: "volume", label: v.name, active: v.active, items });
 	}
 	const totalWords = m.chapters.reduce((s, c) => s + c.words, 0);
 	const equalShare = groups.length > 0 ? 1 / groups.length : 0;
@@ -241,15 +243,18 @@ export interface DashboardChartBucket {
  * - 周粒度：只有包含某月 1 日的那一周显示「M月」，其它周显示周起始日号；
  * - 月粒度：显示「YYYY-MM」。
  */
+/**
+ * v0.4.24+ 美化整改＝X 轴标签统一「M/D」＋自动疏化（原来＝裸日号与「N月」混排、日桶 26px 一格一条太密）：
+ * - 日桶：只在**奇数日**显示「M/D」（≈隔天一标；按日历奇偶判＝不随刷新漂移），疏掉的桶回空串＝占位 div 仍保住对齐；
+ * - 周桶：46px 间距放得下＝全显「M/D」（周起点）；
+ * - 月桶：64px 间距＝维持「YYYY-MM」（无歧义）。
+ * 完整日期悬停 tip 里始终有（渲染层拼），这里只管轴上这一行。
+ */
 export function dashboardChartAxisLabel(startMs: number, unit: DashboardChartUnit): string {
 	const d = new Date(startMs);
 	if (unit === "month") return `${String(d.getFullYear())}-${pad2(d.getMonth() + 1)}`;
-	if (unit === "day") return d.getDate() === 1 ? `${String(d.getMonth() + 1)}月` : String(d.getDate());
-	for (let i = 0; i < 7; i++) {
-		const day = new Date(d.getFullYear(), d.getMonth(), d.getDate() + i);
-		if (day.getDate() === 1) return `${String(day.getMonth() + 1)}月`;
-	}
-	return String(d.getDate());
+	if (unit === "day") return d.getDate() % 2 === 1 ? `${String(d.getMonth() + 1)}/${String(d.getDate())}` : "";
+	return `${String(d.getMonth() + 1)}/${String(d.getDate())}`;
 }
 
 /**
@@ -319,6 +324,8 @@ function fallbackChartStart(daily: StatusTyping["daily"], today: number): number
 /**
  * 码字柱状图数据（纯函数，供仪表盘渲染与单测）：
  * - 起点＝书《故事状态.md》created_at 的本地日；终点＝今天（含）；无创建时间回落最早记录/最近 20 天。
+ * - **v0.4.24+ 应要求＝绘制整个横轴、当前日期在中间**：未来补与过去同长（D−1 天）的空桶＝今天恰为全轴正中那桶；
+ *   未来的桶三项全 0＝轴与标签照画、柱为空。
  * - 日粒度逐天补齐（无记录日＝0，图不会断）；周/月粒度把区间内各天 `chars/activeMs/pauseMs` 求和。
  * - 周从周一开始，与码字日历一致；月按自然月；首尾桶允许不完整。
  */
@@ -333,7 +340,8 @@ export function buildDashboardChart(
 	let start = created ?? fallbackChartStart(daily, today);
 	if (start > today) start = today; // 创建时间在未来/时区异常：至少显示今天
 	const buckets = new Map<number, DashboardChartBucket>();
-	for (let day = start; day <= today; day = addLocalDays(day, 1)) {
+	// 建桶/取桶（过去与未来两段共用＝代码重用）
+	const bucketFor = (day: number): DashboardChartBucket => {
 		const bucketStart = unit === "day" ? day : unit === "week" ? localWeekStart(day) : localMonthStart(day);
 		let b = buckets.get(bucketStart);
 		if (!b) {
@@ -343,12 +351,21 @@ export function buildDashboardChart(
 			b = { key: unit === "month" ? label : localDayKey(bucketStart), label, startMs: bucketStart, chars: 0, activeMs: 0, pauseMs: 0 };
 			buckets.set(bucketStart, b);
 		}
+		return b;
+	};
+	for (let day = start; day <= today; day = addLocalDays(day, 1)) {
+		const b = bucketFor(day);
 		const d = daily[localDayKey(day)];
 		if (!d) continue;
 		b.chars += d.chars;
 		b.activeMs += d.activeMs;
 		b.pauseMs += d.pauseMs;
 	}
+	// v0.4.24+ 应要求＝绘制整个横轴、当前日期在中间：未来补与过去同长的空桶
+	//  （过去＝start..today 共 D 天、未来补 D−1 天＝今天恰为全轴正中那桶；未来的桶三项全 0＝轴与 X 轴标签照画、
+	//  柱自然为空——《码字记录.md》不可能有未来日期的记录，无需特判；周/月粒度按天镜像＝桶数近似对半）
+	const futureDays = Math.max(0, Math.round((today - start) / 86_400_000));
+	for (let i = 1; i <= futureDays; i++) bucketFor(addLocalDays(today, i));
 	return [...buckets.values()].sort((a, b) => a.startMs - b.startMs);
 }
 
@@ -418,7 +435,7 @@ export const DEFAULT_DAILY_WORDS = 4_000;
 
 /**
  * v0.4.21+ 图表「日更及格线」取数＝设了日更额度用额度（《故事状态.md》daily_words），
- * 没设则兜底 {@link DEFAULT_DAILY_WORDS}（4000）。与「今日额度」条不同：那条没额度就只显示引导。
+ * 没设则兜底 {@link DEFAULT_DAILY_WORDS}（4000）＝「今日码字」卡水位计与柱图橙虚线共用这一个分母。
  */
 export function resolveDailyPassWords(targetWords: number): number {
 	const target = Math.round(targetWords);
@@ -426,7 +443,7 @@ export function resolveDailyPassWords(targetWords: number): number {
 }
 
 /**
- * v0.4.21+ 通用「进度条」口径＝「今日额度」与「本章进度」两根横条**共用一份计算与一套样式**（原来各写一遍、逐字段重复）。
+ * v0.4.21+ 通用「进度条」口径＝两根横条（本章进度＋数字卡水位计/形状填充）**共用一份计算与一套样式**（原来各写一遍、逐字段重复；v0.4.24+「每日额度」横条已删＝额度设置口搬进「今日码字」卡）。
  * 填充封顶 100%、超额另报＝不靠缩放撒谎；目标≤0 ＝ `hasBar:false`（视图只画一行引导，不画空条）。
  */
 export interface DashboardProgress {
@@ -461,13 +478,8 @@ export function buildDashboardProgress(chars: number, targetWords: number): Dash
 	};
 }
 
-/** v0.4.21+「今日额度」＝今日码字 vs 日更额度（《故事状态.md》daily_words）＝`buildDashboardProgress` 的具名入口 */
-export function buildDashboardDailyProgress(todayChars: number, targetWords: number): DashboardProgress {
-	return buildDashboardProgress(todayChars, targetWords);
-}
-
 /**
- * v0.4.23+「写作周期」（用户要求＝故事状态记录开书到结束的计划，仪表盘在「今日待办」上方单独长条展示时间进度）：
+ * v0.4.23+「写作周期」（用户要求＝故事状态记录开书到结束的计划，仪表盘正文顶部单独长条展示时间进度（v0.4.24+「今日待办」搬进头部行后＝周期条即正文第一块））：
  * **起点＝本书创建日（`createdAt` 的日期部分，用户拍板＝不另设开始字段）、终点＝《故事状态.md》`plan_end`**。
  * 时间进度＝已耗时 ÷ 计划总时长（线性平均）；**全书进度 < 时间进度＝落后**，视图据此把「剩余时间」段标成紧急色（红色 bad 档）。
  * 日期口径＝本地日历日（YYYY-MM-DD；`plan_end` 已由 `state_doc.normalizePlanDate` 验过、创建日时间戳只取前 10 位，这里再兜一层防脏值）；
@@ -534,18 +546,18 @@ export function buildDashboardPlan(createdAt: string | undefined, planEnd: strin
 }
 
 /**
- * v0.4.22+「当前状态」四枚数字卡的进度条口径（用户要求＝卡片用进度条表示进度）；**v0.4.23+ 四枚卡改圆环进度**（用户要求），口径不变、只换图形：
- * - **总字数卡（v0.4.23+ 新增分母）**＝不含标点字数 ÷ **含标点字数**（`totalWords`÷`totalChars`）＝纯文字占比（含标点 ≥ 不含标点恒成立＝比值 ≤1 不会溢出）；两者差额＝标点/符号数。`totalChars` 缺失（旧状态文档未同步）＝`null`（只画槽环）。
+ * v0.4.22+「小说状态」四枚数字卡的进度条口径（用户要求＝卡片用进度条表示进度）；**v0.4.23+ 四枚卡改圆环进度**（用户要求）；**v0.4.24+ 再改「一义一形」**（用户选定方案 A＝章节数/今日码字/总字数改点阵/水位计/半圆表盘，全书进度应要求保留圆环），口径始终不变、只换图形：
+ * - **总字数卡（v0.4.23+ 新增分母）**＝不含标点字数 ÷ **含标点字数**（`totalWords`÷`totalChars`）＝纯文字占比（含标点 ≥ 不含标点恒成立＝比值 ≤1 不会溢出）；两者差额＝标点/符号数。`totalChars` 缺失（旧状态文档未同步）＝`null`（只画空槽）。
  * - 全书进度＝总字数 ÷ 全书目标（章数 × 每章目标）；章节数＝**达标章数 ÷ 估算总章数**（v0.4.23+＝全书目标 ÷ word_range 中值，未设计划字数时＝现有章数）；今日码字＝今日码字 ÷ **日更及格线**（v0.4.23+＝设了 daily_words 取它、没设兜底 4000）。
  * 四个分母都走同一个 `buildDashboardProgress`＝填充封顶 100%、超额照实（读数不封顶）。
- * **分母不成立返回 `null`**（没设每章目标／没有章节／含标点字数未同步）＝只画槽环不画填充环，卡上的小字已经在说明原因。
+ * **分母不成立返回 `null`**（没设每章目标／没有章节／含标点字数未同步）＝只画空槽不画填充，卡上的小字已经在说明原因。
  */
 export interface DashboardCardMeters {
 	/** 「全书进度」卡 */
 	progress: DashboardProgress | null;
 	/** 「章节数」卡（v0.4.23+ 分母＝估算总章数、分子＝达标章数；未设计划字数时估算总章数＝现有章数＝旧达标率口径不变） */
 	count: DashboardProgress | null;
-	/** 「今日码字」卡（v0.4.23+ 分母＝日更及格线＝设了 daily_words 取它、没设兜底默认 4000＝环永远有分母） */
+	/** 「今日码字」卡（v0.4.23+ 分母＝日更及格线＝设了 daily_words 取它、没设兜底默认 4000＝形状永远有分母） */
 	today: DashboardProgress | null;
 	/** 「总字数」卡（v0.4.23+，分母＝含标点字数、分子＝不含标点字数＝纯文字占比；含标点字数未同步＝null） */
 	total: DashboardProgress | null;
@@ -607,7 +619,7 @@ export function buildDashboardTodo(m: DashboardModel, h: DashboardChapterHealth,
 		const g = gaps[0];
 		items.push({ text: `补登记：${g.label}${g.items.length ? `（${String(g.items.length)} 处）` : ""}`, chapterKey: null, gapKey: g.key, kind: "doc" });
 	}
-	if (!items.length) items.push({ text: chars > 0 && m.dailyTargetWords > 0 ? "今日额度已达成，没有欠账" : "没有欠账：接着往下写", chapterKey: curKey, gapKey: null, kind: "ok" });
+	if (!items.length) items.push({ text: chars > 0 && m.dailyTargetWords > 0 ? "每日额度已达成，没有欠账" : "没有欠账：接着往下写", chapterKey: curKey, gapKey: null, kind: "ok" });
 	return items.slice(0, 3);
 }
 
@@ -636,7 +648,7 @@ export function formatForecastDays(days: number | null): string {
 
 /**
  * 「本章进度」横条（v0.4.21+，替代旧的「写作进度」两枚环＝全书进度已在数字卡里）＝
- * 与「今日额度」同一份计算（`buildDashboardProgress`）＝填充封顶、超额另报，视图共用同一套条样式。
+ * 与本章进度同一份计算（`buildDashboardProgress`）＝填充封顶、超额另报，视图共用同一套条样式。
  * 没有当前章或没设每章目标＝`hasBar:false`（视图只画一行说明，不画条）。
  */
 export type DashboardChapterProgress = DashboardProgress;

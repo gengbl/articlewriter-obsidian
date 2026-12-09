@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardPlan, buildDashboardProgress, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, plannedChapterTotal, DEFAULT_DAILY_WORDS, resolveDailyPassWords } from "./dashboard";
+import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardPlan, buildDashboardProgress, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, plannedChapterTotal, DEFAULT_DAILY_WORDS, resolveDailyPassWords } from "./dashboard";
 import { storyDisplayName } from "./story_types";
 import type { StatusChapterEntry, StatusDetail, StatusTyping } from "./status_view";
 
@@ -96,13 +96,18 @@ void test("buildDashboardModel：今日码字取 daily[todayKey]（含未落盘�
 	assert.deepEqual(m.today, { chars: 42, activeMs: 900_000, pauseMs: 120_000, segments: 2, live: true });
 });
 
-void test("buildDashboardChart：日粒度从创建日补到当天，无记录日补 0", () => {
+void test("buildDashboardChart：日粒度从创建日补到当天＋未来等长空桶（今天＝全轴正中），无记录日补 0", () => {
 	const now = new Date(2026, 11, 3, 12).getTime();
 	const buckets = buildDashboardChart({ "2026-11-29": { chars: 100, activeMs: 600_000, pauseMs: 60_000, segments: 1 } }, "2026-11-29", "day", now);
-	assert.deepEqual(buckets.map((b) => b.label), ["11-29", "11-30", "12-01", "12-02", "12-03"]);
+	// v0.4.24+ 过去 5 天（11-29..12-03）＋未来 4 天空桶（12-04..12-07）＝今天（下标 4）恰为 9 桶的正中
+	assert.deepEqual(buckets.map((b) => b.label), ["11-29", "11-30", "12-01", "12-02", "12-03", "12-04", "12-05", "12-06", "12-07"]);
+	assert.equal(buckets.length % 2, 1);
+	assert.equal(buckets[(buckets.length - 1) / 2].label, "12-03"); // 正中桶＝今天
 	assert.equal(buckets[0].chars, 100);
 	assert.equal(buckets[1].chars, 0);
 	assert.equal(buckets[0].activeMs, 600_000);
+	assert.equal(buckets[8].chars, 0); // 未来桶＝全 0（轴照画、柱为空）
+	assert.equal(buckets[8].activeMs, 0);
 });
 
 void test("buildDashboardChart：周/月粒度＝区间内按天求和（周一起、自然月）", () => {
@@ -114,30 +119,34 @@ void test("buildDashboardChart：周/月粒度＝区间内按天求和（周一�
 		"2026-12-02": { chars: 30, activeMs: 30_000, pauseMs: 3_000, segments: 1 },
 	};
 	const weeks = buildDashboardChart(daily, "2026-11-29", "week", now);
-	assert.deepEqual(weeks.map((b) => b.label), ["11-23", "11-30"]); // 11-29 属 11-23 周；11-30 起属 11-30 周
+	// v0.4.24+ 未来空桶按天镜像（12-04..12-07）：12-04..06 并入 11-30 周、12-07（周一）自成一桶
+	assert.deepEqual(weeks.map((b) => b.label), ["11-23", "11-30", "12-07"]); // 11-29 属 11-23 周；11-30 起属 11-30 周
 	assert.equal(weeks[0].chars, 10);
 	assert.equal(weeks[1].chars, 50);
 	assert.equal(weeks[1].activeMs, 50_000);
+	assert.equal(weeks[2].chars, 0); // 未来周桶＝空
 	const months = buildDashboardChart(daily, "2026-11-29", "month", now);
-	assert.deepEqual(months.map((b) => b.label), ["2026-11", "2026-12"]);
+	assert.deepEqual(months.map((b) => b.label), ["2026-11", "2026-12"]); // 未来 4 天仍在 12 月＝不添新桶
 	assert.equal(months[0].chars, 30);
 	assert.equal(months[1].chars, 30);
 });
 
-void test("buildDashboardChart：缺创建时间与记录时回落最近 20 天（含今天）", () => {
+void test("buildDashboardChart：缺创建时间与记录时回落最近 20 天（含今天）＋未来 19 天空桶", () => {
 	const now = new Date(2026, 11, 3, 12).getTime();
 	const buckets = buildDashboardChart({}, "", "day", now);
-	assert.equal(buckets.length, 20);
+	assert.equal(buckets.length, 39); // 过去 20（11-14..12-03）＋未来 19（12-04..12-22）
 	assert.equal(buckets[0].label, "11-14");
-	assert.equal(buckets[19].label, "12-03");
+	assert.equal(buckets[19].label, "12-03"); // 今天＝下标 19＝39 桶的正中
+	assert.equal(buckets[38].label, "12-22");
 });
 
-void test("dashboardChartAxisLabel：1 日显示月份、其它只显示日；周桶含 1 日才显示月份", () => {
+void test("dashboardChartAxisLabel：日桶＝奇数日显 M/D、偶数日空（疏化）；周桶全显 M/D；月桶 YYYY-MM", () => {
 	const dec1 = new Date(2026, 11, 1).getTime();
-	assert.equal(dashboardChartAxisLabel(dec1, "day"), "12月");
-	assert.equal(dashboardChartAxisLabel(new Date(2026, 11, 2).getTime(), "day"), "2");
-	assert.equal(dashboardChartAxisLabel(new Date(2026, 10, 23).getTime(), "week"), "23"); // 11-23 周不含 1 日
-	assert.equal(dashboardChartAxisLabel(new Date(2026, 10, 30).getTime(), "week"), "12月"); // 11-30 周含 12-01
+	assert.equal(dashboardChartAxisLabel(dec1, "day"), "12/1"); // 1 日＝奇数＝显（不再 special-case「N月」）
+	assert.equal(dashboardChartAxisLabel(new Date(2026, 11, 2).getTime(), "day"), ""); // 偶数日＝疏掉
+	assert.equal(dashboardChartAxisLabel(new Date(2026, 11, 25).getTime(), "day"), "12/25");
+	assert.equal(dashboardChartAxisLabel(new Date(2026, 10, 23).getTime(), "week"), "11/23"); // 周桶＝周起点 M/D、全显
+	assert.equal(dashboardChartAxisLabel(new Date(2026, 10, 30).getTime(), "week"), "11/30");
 	assert.equal(dashboardChartAxisLabel(dec1, "month"), "2026-12");
 });
 
@@ -154,14 +163,16 @@ void test("buildDashboardModel 暴露 chapters（阅读序＝未归卷在前、�
 	assert.deepEqual(m.chapters.map((c) => c.key), ["1", "v1:1", "v1:2", "v2:1", "v2:2"]);
 });
 
-void test("buildDashboardStructure：未归卷段在最前、卷按 order、段宽＝字数占比、无章节的卷不画段", () => {
+void test("buildDashboardStructure：未归卷段在最前、卷按 order、段宽＝字数占比、空卷也画段（v0.4.24+ 应要求＝0 章卷兜底方形空格子）", () => {
 	const d = detail({ volumes: [...detail().volumes, { id: "v3", name: "第三卷 · 空", order: 3, active: false }] });
 	const st = buildDashboardStructure(buildDashboardModel(d, null));
-	assert.deepEqual(st.segments.map((s) => s.label), ["未归卷", "第一卷 · 少年", "第二卷 · 长安"]); // v3 零章＝不占宽度
+	assert.deepEqual(st.segments.map((s) => s.label), ["未归卷", "第一卷 · 少年", "第二卷 · 长安", "第三卷 · 空"]); // v3 零章＝照画（视图靠 min-width 兜底成方形）
 	assert.equal(st.totalWords, 670);
-	const [un, v1, v2] = st.segments;
+	const [un, v1, v2, v3] = st.segments;
 	assert.equal(un.kind, "ungrouped");
-	assert.deepEqual([un.chapterCount, v1.chapterCount, v2.chapterCount], [1, 2, 2]);
+	assert.deepEqual([un.chapterCount, v1.chapterCount, v2.chapterCount, v3.chapterCount], [1, 2, 2, 0]);
+	assert.deepEqual(v3.cells, []);
+	assert.equal(v3.share, 0); // 空卷不占字数占比宽度（min-width 兜底）
 	assert.ok(Math.abs(st.segments.reduce((a, s) => a + s.share, 0) - 1) < 1e-9, "段宽占比合计＝1");
 	assert.ok(Math.abs(v2.share - 320 / 670) < 1e-9);
 	assert.equal(v2.active, true); // 当前卷（current_volume=v2）＝段描边
@@ -177,8 +188,9 @@ void test("buildDashboardStructure：格宽＝段内字数占比；三角＝当�
 	const v2 = st.segments.find((s) => s.id === "v2")!;
 	assert.equal(v2.marker, 0.25); // 当前章 v2:1 是该段第 1 格 → (0+0.5)/2
 	assert.equal(v1.marker, null);
+	// v0.4.24+ 空卷也画段＝零字数时按段等分把空卷 v2 也算进去（未归卷/v1/v2 三段各 1/3）
 	const zero = buildDashboardStructure(buildDashboardModel(detail({ chapters: [chapter("1", 1, "起", 0), chapter("v1:1", 1, "承", 0, "v1")] }), null));
-	assert.deepEqual(zero.segments.map((s) => Number(s.share.toFixed(4))), [0.5, 0.5]);
+	assert.deepEqual(zero.segments.map((s) => Number(s.share.toFixed(4))), [0.3333, 0.3333, 0.3333]);
 	assert.deepEqual(zero.segments[1].cells.map((c) => Number(c.share.toFixed(4))), [1]);
 });
 
@@ -249,7 +261,7 @@ void test("buildDashboardChapterProgress：本章进度横条＝填充封顶 100
 	const m = buildDashboardModel(detail(), null); // 当前章「入城」300 字、每章目标 4500
 	const cp = buildDashboardChapterProgress(m);
 	assert.equal(cp.hasBar, true);
-	assert.equal(cp.chars, 300); // 与「今日额度」共用字段＝视图不用再自己取 currentChapter
+	assert.equal(cp.chars, 300); // 与「每日额度」共用字段＝视图不用再自己取 currentChapter
 	assert.equal(cp.target, 4500);
 	assert.equal(Number(cp.fill.toFixed(3)), 0.067);
 	assert.equal(cp.reached, false);
@@ -423,26 +435,17 @@ void test("buildDashboardForeshadowRows＝「伏笔台账」口径（按阅读�
 });
 
 
-void test("buildDashboardProgress＝今日额度与本章进度共用同一口径（新建的条都走这一份）", () => {
+void test("buildDashboardProgress＝本章进度与数字卡水位计共用同一口径（未设目标 hasBar false；填充封顶、超额另报）", () => {
 	const p = buildDashboardProgress(4000, 4000);
 	assert.deepEqual([p.hasBar, p.reached, p.fill, p.remaining, p.excess], [true, true, 1, 0, 0]);
 	const none = buildDashboardProgress(1234, 0); // 没设目标＝不画条，但当前值仍带回
 	assert.deepEqual([none.hasBar, none.chars, none.target, none.fill], [false, 1234, 0, 0]);
-	// 两个具名入口＝同一份实现的薄包装（避免以后再各写一遍）
-	assert.deepEqual(buildDashboardDailyProgress(2300, 4000), buildDashboardProgress(2300, 4000));
-});
-
-void test("buildDashboardDailyProgress＝今日额度（未设额度＝hasBar false；填充封顶、超额另报）", () => {
-	const none = buildDashboardDailyProgress(1234, 0);
-	assert.equal(none.hasBar, false);
-	assert.equal(none.chars, 1234);
-	const mid = buildDashboardDailyProgress(2300, 4000);
-	assert.equal(mid.hasBar, true);
+	// 封顶/超额/还差字数的口径（原「每日额度」条的用例迁到这里＝横条 v0.4.24+ 已删、计算同一份）
+	const mid = buildDashboardProgress(2300, 4000);
 	assert.equal(mid.reached, false);
 	assert.equal(mid.remaining, 1700);
-	assert.equal(mid.excess, 0);
 	assert.ok(Math.abs(mid.fill - 0.575) < 1e-9);
-	const over = buildDashboardDailyProgress(5200, 4000);
+	const over = buildDashboardProgress(5200, 4000);
 	assert.equal(over.reached, true);
 	assert.equal(over.fill, 1); // 填充封顶＝超额靠数字说话
 	assert.equal(over.excess, 1200);
@@ -535,7 +538,7 @@ void test("buildDashboardTodo＝先开张再还欠账（断更提醒／额度缺
 	const items2 = buildDashboardTodo(m2, buildDashboardChapterHealth(m2.chapters, m2.chapterTargetWords), buildDashboardGaps(full, m2), null);
 	assert.equal(items2.length, 1);
 	assert.equal(items2[0].kind, "ok");
-	assert.ok(items2[0].text.includes("今日额度已达成"));
+	assert.ok(items2[0].text.includes("每日额度已达成"));
 });
 
 // ---------- v0.4.23+ 写作周期（buildDashboardPlan：起点＝创建日 createdAt、终点＝plan_end；时间进度＝已耗时÷计划总时长；全书进度落后＝behind→剩余时间段紧急色） ----------

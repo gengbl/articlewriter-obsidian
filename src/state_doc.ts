@@ -73,7 +73,7 @@ export interface StoryState {
 	next_chapters?: number; // v0.4.3+：本书级「后续参考章数」（后文窗口章数 N，0=不注入后章）——编写文章阶段的大纲块按前 prev_chapters／后 next_chapters 只注入当前章前后若干章的大纲节选；显式设置时优先于全局 data.json settings.nextChapters
 	include_volume_summary?: boolean; // v0.2.x+：本书级「是否使用前卷摘要组织提示词」；显式设置时优先于全局 data.json settings.includeVolumeSummary模式（纯 书→章 扁平结构）、true=有卷模式；缺省时按是否含卷数据推断（存量有卷书判 true 防回归，新/扁平书默认 false）
 	word_range?: [number, number]; // v0.3.5+：本书级正文字数区间 [下限,上限]（取代旧 WRITING_GUIDE 指南「字数配置」注释）；显式配置时优先于全局默认 [4000,5000]，非法（下限≤0 或下限>上限）按未配置处理
-	daily_words?: number; // v0.4.21+：本书级「日更额度」（《码字记录.md》口径的每日字数目标，仪表盘「今日额度」行与 30 天热力图的分档基准）；正整数，非法/未设＝未配置（不显示额度行）
+	daily_words?: number; // v0.4.21+：本书级「日更额度」（《码字记录.md》口径的每日字数目标，仪表盘「今日码字」卡水位计与柱图及格线的分档基准）；正整数，非法/未设＝未配置（不显示额度行）
 	book_words?: number; // v0.4.23+：本书级「全书计划总字数」（用户拍板＝计划值）；设了＝全书进度环／完成度预测／写作周期落后判定的分母直接用它，未设回落「章数 × 每章目标」推算；正整数，非法/未设＝未配置
 	plan_end?: string; // v0.4.23+：写作周期终点＝计划完结日（YYYY-MM-DD）；**起点＝本书创建日（`created_at` 的日期部分，不另设字段）**；仪表盘周期块进度=今天÷区间，全书进度落后于时间进度时剩余段时间条标红
 	ai_expand_chapter_outline?: boolean; // v0.4.3+：从大纲生成章节时是否让 AI 扩展章大纲——true=拆出的各章段落经 LLM 扩写成完整《章节大纲》（长度≈该章正文目标字数 1/4）后落盘；false=直接写入拆分原文；缺省（未写）=true
@@ -350,7 +350,7 @@ export function parseStateDoc(
 			next_chapters: normalizeNonNegInt(o.next_chapters),
 			include_volume_summary: typeof o.include_volume_summary === "boolean" ? o.include_volume_summary : undefined,
 			word_range: normalizeWordRange(o.word_range), // v0.3.5+：书级字数区间（非法/未设置为 undefined，消费方回落 WORD_RANGE_DEFAULT）
-			daily_words: normalizeDailyWords(o.daily_words), // v0.4.21+：本书级日更额度（非法/未设＝undefined＝仪表盘不显示「今日额度」行）
+			daily_words: normalizeDailyWords(o.daily_words), // v0.4.21+：本书级日更额度（非法/未设＝undefined＝仪表盘水位计回落默认及格线）
 			book_words: normalizePositiveInt(o.book_words), // v0.4.23+：全书计划总字数（非法/未设＝undefined＝全书进度分母回落「章数×每章目标」推算）
 			plan_end: normalizePlanDate(o.plan_end), // v0.4.23+：写作周期终点（起点＝created_at 创建日、不存字段；终点非法/未设＝undefined＝仪表盘走未设置引导）
 			ai_expand_chapter_outline: typeof o.ai_expand_chapter_outline === "boolean" ? o.ai_expand_chapter_outline : undefined, // v0.4.3+：是否 AI 扩展章大纲（缺省 undefined＝按开处理）

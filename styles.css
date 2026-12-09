@@ -3838,7 +3838,7 @@ body.is-mobile .aw-tl-item > .aw-tl-anchor { /* 触屏没有 hover＝引出点�
 .aw-scene-card {
 	position: absolute; /* 坐标＝场景 `- 位置：x,y`（布局 px）或自动网格落点，left/top 由 JS 设 */
 	width: 230px;
-	border: 1px solid var(--background-modifier-border);
+	border: 1px solid var(--interactive-accent); /* v0.4.24+ 应要求＝无地形的卡片也用强调色描边框（原中性灰边框在地图上存在感太弱）；有地形的卡片被下面 `.aw-scene-terrain` 的地形色覆盖 */
 	border-radius: 6px;
 	padding: 6px 10px;
 	background: var(--background-primary);
@@ -4131,10 +4131,11 @@ body.theme-dark .aw-db-view {
 	padding: 24px 32px 72px;
 }
 
-/* ---------- 视图头部：强调色图标块＋标题/当前书，右侧刷新按钮 ---------- */
+/* ---------- 视图头部：强调色图标块（v0.4.24+＝刷新入口）＋标题/当前书 ---------- */
 .aw-db-view-head {
 	display: flex;
-	align-items: center;
+	/* v0.4.24+ 顶对齐（原 center）：待办内容多、内部换行撑高时，图标/标题保持在线顶不随行长浮动 */
+	align-items: flex-start;
 	gap: 12px;
 	flex-wrap: wrap;
 	margin: 0 0 18px;
@@ -4150,6 +4151,42 @@ body.theme-dark .aw-db-view {
 	border-radius: var(--aw-db-radius);
 	color: var(--text-on-accent);
 	background: var(--interactive-accent);
+}
+
+/* v0.4.24+ 头部图标＝刷新入口（用户要求＝把「刷新」按钮的功能并到仪表盘前面的图标上）：
+   可点手型＋悬停提亮＋键盘焦点环；刷新期间 svg 匀速旋转＝「正在重读」的即时反馈（MIN_SPIN_MS 保证看得见） */
+.aw-db-view-icon.is-clickable {
+	cursor: pointer;
+	transition: filter 0.15s ease, box-shadow 0.15s ease;
+}
+
+.aw-db-view-icon.is-clickable:hover {
+	filter: brightness(1.14);
+	box-shadow: 0 0 0 3px var(--aw-db-border);
+}
+
+.aw-db-view-icon.is-clickable:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+.aw-db-view-icon.is-refreshing svg {
+	animation: aw-db-spin 0.9s linear infinite;
+}
+
+@keyframes aw-db-spin {
+	from {
+		transform: rotate(0deg);
+	}
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.aw-db-view-icon.is-refreshing svg {
+		animation: none;
+	}
 }
 
 .aw-db-view-icon svg {
@@ -4176,34 +4213,10 @@ body.theme-dark .aw-db-view {
 	font-size: 0.85em;
 }
 
-.aw-db-refresh {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	margin-left: auto;
-	padding: 3px 10px;
-	border: 1px solid var(--aw-db-border);
-	border-radius: var(--aw-db-radius-s);
-	color: var(--text-muted);
-	background: var(--aw-db-surface-2);
-	font-size: 0.85em;
-	white-space: nowrap;
-	cursor: pointer;
-}
-
-.aw-db-refresh:hover {
-	border-color: var(--interactive-accent);
-	color: var(--text-accent);
-}
-
-.aw-db-refresh-icon {
-	display: flex;
-	align-items: center;
-}
-
-.aw-db-refresh-icon svg {
-	width: 13px;
-	height: 13px;
+/* v0.4.24+ 应要求＝头部书名加黑（「· 当前书」尾巴仍淡色小字） */
+.aw-db-view-book {
+	color: var(--text-normal);
+	font-weight: 700;
 }
 
 .aw-db-body {
@@ -4224,11 +4237,28 @@ body.theme-dark .aw-db-view {
 	display: flex;
 	align-items: center;
 	gap: 8px;
+	flex-wrap: wrap; /* v0.4.24+「码字统计」标题行末端挂了「写作节奏」块＝放不下时换行 */
 	margin: 0 0 12px;
 	font-size: 1.02em;
 	font-weight: 600;
 	cursor: pointer;
 	user-select: none;
+}
+
+/* v0.4.24+「写作节奏」行搬进「码字统计」区块标题行（用户要求）：
+   标题 margin-right:auto 把节奏块推到行尾；行放不下、节奏换到独立一行时它自然回左缘＝与区块标题左对齐
+   （与仪表盘头部「今日待办」同一套路数——推挤挂在左侧元素上、不挂在被推元素上）；
+   标题行里的节奏＝去掉卡片态外观（虚线框/内边距/外边距），字号跟标题行缩小一档、字重交回条目自己 */
+.aw-db-sec-head .aw-db-sec-title {
+	margin-right: auto;
+}
+
+.aw-db-sec-head .aw-db-rhythm {
+	margin: 0;
+	padding: 0;
+	border: none;
+	font-size: 0.85em;
+	font-weight: 400;
 }
 
 .aw-db-sec-head:hover,
@@ -4288,11 +4318,29 @@ body.theme-dark .aw-db-view {
 	margin-bottom: 6px;
 }
 
-.aw-db-cur-title {
-	font-size: 1.2em;
-	font-weight: 700;
-	color: var(--text-normal);
+/* v0.4.24+ 徽章/更新时间行搬进「小说状态」区块标题行（应要求＝放到「小说状态」后面并适当缩小；
+   小说名字应要求不再显示＝`.aw-db-cur-title` 已删）：标题 span 的推挤 auto margin 撤掉（徽章紧跟标题）、
+   宿主占满剩余宽（更新时间仍 margin-left:auto 靠右）；徽章/更新时间各缩一档＝与标题行字号协调 */
+.aw-db-sec-head.has-cur .aw-db-sec-title {
+	margin-right: 0;
 }
+
+.aw-db-sec-head .aw-db-cur-head {
+	flex: 1 1 220px;
+	min-width: 0;
+	margin: 0;
+	font-weight: 400;
+}
+
+.aw-db-sec-head .aw-db-chip {
+	font-size: 0.72em;
+	line-height: 1.6;
+}
+
+.aw-db-sec-head .aw-db-cur-updated {
+	font-size: 0.75em;
+}
+
 
 .aw-db-chips {
 	display: flex;
@@ -4381,7 +4429,7 @@ body.theme-dark .aw-db-view {
 	font-weight: 700;
 	line-height: 1.25;
 	font-variant-numeric: tabular-nums;
-	color: var(--aw-db-tile-tone, var(--text-normal)); /* v0.4.22+ 大数字跟各自 tone 走（v0.4.23+ 起大数字居中在进度环里） */
+	color: var(--aw-db-tile-tone, var(--text-normal)); /* v0.4.22+ 大数字跟各自 tone 走（v0.4.24+ 起坐在各自的形状里＝位置随形状、颜色不变） */
 }
 
 .aw-db-tile-sub {
@@ -4393,10 +4441,22 @@ body.theme-dark .aw-db-view {
 	font-size: 0.78em;
 }
 
-/* v0.4.23+ 数字卡圆环进度（用户要求＝四枚卡片做成圆环进度，替代 v0.4.22 的横条）：SVG 槽环＋填充弧，
-   `pathLength="100"` 归一化＝dashoffset 直接按百分比算（沿用 v0.4.21 前「写作进度」环块的已验收几何）；
-   配色沿用「四根条一个颜色」口径＝填充段 `--aw-db-bar-fill`（「总字数」tone）、槽 `--aw-db-bar-rest`（本章进度条浅色）；
-   大数字居中在环里＝按读数长度分档缩字号（`.is-len-l/.is-len-xl`）＝「1,234,567」九字符也不破圆 */
+/* v0.4.24+ 数字卡「一义一形」（用户选定方案 A＝美化四枚圆环、分别用其它形状展示；**全书进度那枚用户要求改回 v0.4.23 圆环**）：
+   全书进度＝圆环（保留） / 章节数＝点阵格 / 今日码字＝水位计 / 总字数＝半圆表盘——四张卡零重复、形状本身就是语义。
+   配色：点阵/水位计/表盘填充＝本卡自己的 tone（`--aw-db-tile-tone`＝与大数字同色）、圆环填充仍走 `--aw-db-bar-fill` 统一色、槽＝`--aw-db-bar-rest`（本章进度条浅色）；
+   meter=null（分母不成立）＝只画空槽；大数字字号按读数长度分档（`.is-len-l/.is-len-xl`）；形状区 flex-grow＝四卡形状带等高对齐 */
+.aw-db-tile-shape {
+	display: flex;
+	flex: 1 0 auto;
+	flex-direction: column;
+	justify-content: center;
+	gap: 5px;
+	min-height: 64px;
+	margin: 2px 0 1px;
+}
+
+/* ① 全书进度＝保留 v0.4.23 圆环进度（用户要求＝改回去；其余三枚换新形状）：SVG 槽环＋填充弧，
+   `pathLength="100"` 归一化＝dashoffset 直接按百分比算（沿用已验收几何）；大数字居中在环里、按读数长度分档缩字号 */
 .aw-db-tile-ring {
 	position: relative;
 	width: 90px;
@@ -4423,7 +4483,7 @@ body.theme-dark .aw-db-view {
 	stroke-linecap: round;
 }
 
-.aw-db-tile-ring .aw-db-tile-v {
+.aw-db-tile-shape.is-ring .aw-db-tile-v {
 	position: absolute;
 	inset: 0;
 	display: flex;
@@ -4433,17 +4493,152 @@ body.theme-dark .aw-db-view {
 	font-size: 1.25em;
 }
 
-.aw-db-tile-ring .aw-db-tile-v.is-len-l {
+.aw-db-tile-shape.is-ring .aw-db-tile-v.is-len-l {
 	font-size: 1em;
 }
 
-.aw-db-tile-ring .aw-db-tile-v.is-len-xl {
+.aw-db-tile-shape.is-ring .aw-db-tile-v.is-len-xl {
 	font-size: 0.82em;
+}
+
+/* ② 章节数＝点阵格（10×3 圆角小方块）：点亮格数＝达标率（达标章÷估算总章数），越接近计划灯越亮 */
+.aw-db-tile-shape.is-matrix .aw-db-tile-v {
+	font-size: 1.3em;
+	text-align: center;
+}
+
+.aw-db-matrix {
+	display: grid;
+	grid-template-columns: repeat(10, 1fr);
+	gap: 3px;
+}
+
+.aw-db-matrix-cell {
+	aspect-ratio: 1;
+	border-radius: 2px;
+	background: var(--aw-db-bar-rest);
+	transition: background-color 0.3s ease;
+}
+
+.aw-db-matrix-cell.is-lit {
+	background: var(--aw-db-tile-tone, var(--interactive-accent));
+}
+
+/* ③ 今日码字＝竖立「水位计」：管口橙虚线＝日更及格线（与柱状图橙虚线同源同色 `--aw-db-color-pass`）；
+   水位漫过及格线＝管口亮光环（is-reached）；右侧小字报及格线值＝一眼知道「还差多少到顶」 */
+.aw-db-tile-shape.is-tube {
+	flex-direction: row;
+	align-items: center;
+	gap: 12px;
+}
+
+.aw-db-tube {
+	position: relative;
+	flex: 0 0 auto;
+	width: 14px;
+	height: 64px;
+	border-radius: 7px;
+	background: var(--aw-db-bar-rest);
+}
+
+.aw-db-tube.is-reached {
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--aw-db-tone-today) 28%, transparent);
+}
+
+.aw-db-tube-cap {
+	position: absolute;
+	top: -3px;
+	left: -5px;
+	right: -5px;
+	border-top: 2px dashed var(--aw-db-color-pass);
+}
+
+.aw-db-tube-fill {
+	position: absolute;
+	bottom: 0;
+	left: 0;
+	width: 100%;
+	border-radius: 7px;
+	background: var(--aw-db-tile-tone, var(--aw-db-tone-today));
+	transition: height 0.3s ease;
+}
+
+.aw-db-tube-side {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.aw-db-tube-side .aw-db-tile-v {
+	font-size: 1.3em;
+}
+
+.aw-db-tube-note {
+	color: var(--text-faint);
+	font-size: 0.72em;
+}
+
+/* 非表盘/非圆环形状（点阵/水位计）的长数字同规则缩档＝九字符读数「1,234,567」也不溢出卡宽（圆环另有自己的环内分档） */
+.aw-db-tile-shape .aw-db-tile-v.is-len-l {
+	font-size: 1.15em;
+}
+
+.aw-db-tile-shape .aw-db-tile-v.is-len-xl {
+	font-size: 1em;
+}
+
+/* ④ 总字数＝半圆仪表盘（gauge）：填充弧＝纯文字占比（`pathLength="100"` 归一化、dashoffset 按百分比＝沿用旧环几何）；大数字坐在弧心底部居中 */
+.aw-db-tile-shape.is-dial {
+	position: relative;
+	align-items: center;
+}
+
+.aw-db-dial-svg {
+	display: block;
+	width: 100%;
+	max-width: 148px;
+	height: auto;
+	margin: 0 auto;
+}
+
+.aw-db-dial-track {
+	fill: none;
+	stroke: var(--aw-db-bar-rest);
+	stroke-width: 9;
+	stroke-linecap: round;
+}
+
+.aw-db-dial-fill {
+	fill: none;
+	stroke: var(--aw-db-tile-tone, var(--aw-db-bar-fill));
+	stroke-width: 9;
+	stroke-linecap: round;
+}
+
+.aw-db-tile-shape.is-dial .aw-db-tile-v {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	margin: 0;
+	font-size: 1.1em;
+	text-align: center;
+}
+
+.aw-db-tile-shape.is-dial .aw-db-tile-v.is-len-l {
+	font-size: 0.95em;
+}
+
+.aw-db-tile-shape.is-dial .aw-db-tile-v.is-len-xl {
+	font-size: 0.8em;
 }
 
 /* 当前位置一行（淡底条＝和上面的卡片区分隔） */
 /* 「全书体量」条：段＝卷／格＝章／深浅＝字数对比每章目标／三角＝当前章（配色见上面的 token） */
 .aw-db-struct {
+	/* v0.4.24+ 条高＝最窄卷格的边宽（「最小的卷格子和高度相同」＝方形兜底，窄卷不再细成一丝） */
+	--aw-db-struct-h: 28px;
 	margin: 6px 0 2px;
 }
 
@@ -4462,13 +4657,7 @@ body.theme-dark .aw-db-view {
 	font-weight: 600;
 }
 
-.aw-db-struct-hint {
-	min-width: 0;
-	overflow: hidden;
-	color: var(--text-faint);
-	white-space: nowrap;
-	text-overflow: ellipsis;
-}
+/* v0.4.24+ 四档颜色图例上搬进标题行（紧跟「全书体量」；原来「段＝卷…」提示句删除＝完整口径在整行 tip、图例本体即说明） */
 
 /* 章节极多＝格宽只剩几像素，每格 1px 内描边会让整条变梳齿＝撤掉格间线 */
 .aw-db-struct.is-dense .aw-db-struct-cell {
@@ -4479,16 +4668,22 @@ body.theme-dark .aw-db-view {
 	box-shadow: inset 0 0 0 2px var(--aw-db-cell-ring);
 }
 
+/* v0.4.24+ 稀疏模式＝章格等宽均分各自卷格全宽（横向占满；原先的 30px 封顶＋靠左已删＝右侧不留空） */
+.aw-db-struct.is-sparse .aw-db-struct-cell {
+	flex: 1 1 0;
+}
+
 /* 标签行与条行同一套 flex-grow／min-width＝段名与色块逐列对齐（gap 也一致） */
+/* v0.4.24+ 段间距 3px→6px＝卷格子加了边框后要把「卷与卷」和「章与章」的缝拉开 */
 .aw-db-struct-labels,
 .aw-db-struct-bar {
 	display: flex;
-	gap: 3px;
+	gap: 6px;
 }
 
 .aw-db-struct-label {
 	flex: 1 1 0;
-	min-width: 3px;
+	min-width: var(--aw-db-struct-h); /* 与卷格同列对齐（最窄列＝方形宽） */
 	overflow: hidden;
 	color: var(--text-muted);
 	font-size: 0.75em;
@@ -4503,7 +4698,7 @@ body.theme-dark .aw-db-view {
 
 .aw-db-struct-bar {
 	position: relative;
-	height: 28px;
+	height: var(--aw-db-struct-h);
 	margin-top: 8px; /* 给当前章三角留出上方位置 */
 }
 
@@ -4511,10 +4706,30 @@ body.theme-dark .aw-db-view {
 	position: relative;
 	display: flex;
 	flex: 1 1 0;
-	min-width: 3px;
+	min-width: var(--aw-db-struct-h); /* v0.4.24+ 最窄卷格＝与高度同宽的方形（用户要求） */
 	border-radius: 4px;
 	outline: 1px solid transparent; /* outline 不占布局＝「当前卷」描边不会改变段宽 */
 	cursor: default;
+}
+
+/* v0.4.24+「卷格子」（用户要求＝卷状态区块并入全书体量条）：有卷时每卷一圈边框包住章格子，
+   鼠标放在边框/内边距上＝卷信息 tip（卷名·章数·字数·占全书%·当前卷）。
+   边框色＝--aw-db-border 掺 --text-muted（用户要求＝边框加深：原纯灰边框太淡、空卷框和有章框都看不清；
+   text-muted 随深浅主题自适应＝两种主题下都醒目且空卷/有章卷同色） */
+.aw-db-struct-seg.is-frame {
+	border: 1px solid color-mix(in srgb, var(--aw-db-border), var(--text-muted) 55%);
+	border-radius: 6px;
+	padding: 3px;
+	background: var(--aw-db-surface-2);
+}
+
+/* 框内章格两端收圆（写在整条首末圆角规则之后＝框内口径优先） */
+.aw-db-struct-seg.is-frame .aw-db-struct-cell:first-child {
+	border-radius: 3px 0 0 3px;
+}
+
+.aw-db-struct-seg.is-frame .aw-db-struct-cell:last-child {
+	border-radius: 0 3px 3px 0;
 }
 
 .aw-db-struct-seg.is-current {
@@ -4586,13 +4801,14 @@ body.theme-dark .aw-db-view {
 	border-top: 5px solid var(--text-accent);
 }
 
+/* v0.4.24+ 图例在标题行里＝去掉原来的上边距（不再独占条底下一行）；窄屏跟标题行一起换行 */
 .aw-db-struct-legend {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 10px;
-	margin-top: 7px;
+	align-items: center;
+	gap: 3px 10px;
+	min-width: 0;
 	color: var(--text-faint);
-	font-size: 0.78em;
 }
 
 .aw-db-struct-leg-item {
@@ -4702,65 +4918,7 @@ body.theme-dark .aw-db-view {
 	text-align: right;
 }
 
-/* ---------- 卷状态：每行＝名称＋章节数/字数/占全书百分比（占比图形只在全书体量条画一次） ---------- */
-.aw-db-list {
-	display: flex;
-	flex-direction: column;
-	gap: 4px;
-}
-
-.aw-db-row {
-	display: flex;
-	flex-direction: column;
-	gap: 5px;
-	padding: 7px 9px;
-	border: 1px solid transparent;
-	border-radius: var(--aw-db-radius-s);
-	transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.aw-db-row:hover {
-	border-color: var(--aw-db-border);
-	background: var(--aw-db-surface-2);
-}
-
-.aw-db-row.is-current {
-	border-color: var(--interactive-accent);
-	background: var(--background-modifier-hover);
-}
-
-.aw-db-row-top {
-	display: flex;
-	align-items: baseline;
-	gap: 8px;
-}
-
-.aw-db-row-main {
-	flex: 1;
-	min-width: 0;
-	font-weight: 500;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.aw-db-row-meta {
-	flex: 0 0 auto;
-	color: var(--text-muted);
-	font-size: 0.85em;
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
-}
-
-.aw-db-badge {
-	flex: 0 0 auto;
-	padding: 0 7px;
-	border-radius: 999px;
-	font-size: 0.75em;
-	line-height: 1.8;
-	color: var(--text-on-accent);
-	background: var(--interactive-accent);
-}
+/* v0.4.24+「卷状态」区块并入全书体量条（卷格子悬停 tip）＝原卷状态专用的 `.aw-db-list`/`.aw-db-row*`/`.aw-db-badge` 死 CSS 一并清 */
 
 .aw-db-note {
 	margin-top: 5px;
@@ -4789,6 +4947,13 @@ body.theme-dark .aw-db-view {
 	align-items: baseline;
 	gap: 4px 12px;
 	margin-bottom: 6px;
+}
+
+/* v0.4.24+ 应要求＝「共 N 条 · 待回收…」meta 行搬进「伏笔台账」区块标题行（紧跟标题，与「小说状态」徽章行同一套路数）：
+   去外边距、字重交回条目自己（h2 是 600）；`.aw-db-fs-open` 的 margin-left:auto 在行内不撑开＝「打开 伏笔.md」紧跟筛选 chip */
+.aw-db-sec-head .aw-db-fs-meta {
+	margin: 0;
+	font-weight: 400;
 }
 
 .aw-db-fs-count {
@@ -5324,6 +5489,56 @@ body.theme-dark .aw-db-view {
 	white-space: nowrap;
 }
 
+/* v0.4.24+「事件」缩略图＝时间轴主干（美化方案 A「一卡一形」第一块）：
+   每行在色点 x 位置画一段竖线（左缘 padding 3px＋色点半宽 3px－线宽一半 1px＝left 5px），相邻行连成一根脊；
+   首行只画下半、末行只画上半＝脊严格介于首末色点圆心之间，不冒充「还有更早/更晚」；
+   色点 position:relative＝浮在线之上（不然绝对定位的线会画过点面）；时间列已是 tabular-nums＝等宽对齐 */
+.aw-db-atlas-tl .aw-db-atlas-ev {
+	position: relative;
+}
+
+.aw-db-atlas-tl .aw-db-atlas-ev::before {
+	content: "";
+	position: absolute;
+	left: 5px;
+	top: 0;
+	bottom: -1px; /* 吃掉行间距＝脊看起来连续 */
+	width: 2px;
+	border-radius: 1px;
+	background: var(--aw-db-border);
+}
+
+.aw-db-atlas-tl .aw-db-atlas-ev:first-child::before {
+	top: 50%;
+}
+
+.aw-db-atlas-tl .aw-db-atlas-ev:last-child::before {
+	bottom: 50%;
+}
+
+.aw-db-atlas-tl .aw-db-atlas-evdot {
+	position: relative;
+}
+
+/* v0.4.24+「人物关系」缩略图＝度条形（美化方案 A「一卡一形」第二块；整改＝移到行尾右对齐）：
+   条数÷最大条数（列表已降序＝枢纽满格、越往下越短）；`margin-left:auto`＝推到行尾、右缘对齐成一列便于纵向比较；
+   填充宽/不透明度由视图内联（0.45~1 随比例），槽＝四枚数字卡同款 --aw-db-bar-rest；孤点不画填充＝空槽 */
+.aw-db-atlas-relbar {
+	flex: 0 0 56px;
+	height: 4px;
+	margin-left: auto;
+	border-radius: 2px;
+	background: var(--aw-db-bar-rest);
+	overflow: hidden;
+}
+
+.aw-db-atlas-relbar > span {
+	display: block;
+	height: 100%;
+	border-radius: 2px;
+	background: var(--interactive-accent);
+}
+
 /* ---------- 窄屏：内边距收窄、卡片自然换行、环缩小 ---------- */
 @media (max-width: 600px) {
 	.aw-db-doc {
@@ -5332,10 +5547,6 @@ body.theme-dark .aw-db-view {
 
 	.aw-db-view-head {
 		gap: 10px;
-	}
-
-	.aw-db-refresh {
-		margin-left: 0;
 	}
 
 	.aw-db-section {
@@ -5421,6 +5632,20 @@ body.theme-dark .aw-db-view {
 	border-radius: var(--aw-db-radius);
 	background: var(--aw-db-surface-2);
 	box-shadow: var(--aw-db-shadow);
+}
+
+/* v0.4.24+「今日待办」搬进头部「仪表盘」那一行（用户要求＝底对齐）：
+   去掉原正文顶部的下边距、贴该行底部；靠右的推挤责任挂在**标题块**（`margin-right:auto`）而不是待办自己——
+   待办内容多到放不下、被头部 `flex-wrap` 挤到下一行时，它自然回到左缘＝与「仪表盘」标题左对齐（原先挂在待办上的
+   `margin-left:auto` 会把它推到下一行右端＝和标题对不齐，用户反馈修此）；`min-width:0`＝宽度不够时先让胶囊在盒内换行 */
+.aw-db-view-head .aw-db-view-text {
+	margin-right: auto;
+}
+
+.aw-db-view-head .aw-db-todo {
+	align-self: flex-end;
+	min-width: 0;
+	margin: 0;
 }
 
 .aw-db-todo-icon {
@@ -5573,8 +5798,9 @@ body.theme-dark .aw-db-view {
 }
 
 /* 时间条＝槽（剩余时间段）＋填充（已耗时占比）：平时＝填充绿（v0.4.23+ 用户要求＝完成部分用绿色，统一 `--aw-db-tone-today`）＋槽中性灰；
-   落后（v0.4.23+ 用户改口径＝红色渐变按落后幅度连续变化）＝槽整条「浅红→深红」渐变，两档红的深浅由 JS 按 lag
-   注入 --plan-red-a/--plan-red-b（刚贴近落后线＝浅红、落后越深越接近纯红、lag≥0.4 封顶；填充盖住的部分看不见槽红＝只剩剩余段红）；
+   落后（v0.4.23+ 用户改口径＝红色渐变按落后幅度连续变化；**v0.4.24+ 整改＝起步加深**＝轻微落后在暖色主题里也一眼见红）＝槽整条
+   「浅红→深红」渐变，两档红的深浅由 JS 按 lag 注入 --plan-red-a/--plan-red-b（起步 55%/80%、lag≥0.4 封顶 90%/100%；
+   填充盖住的部分看不见槽红＝只剩剩余段红）；
    已逾期还落后＝填充铺满 100%＝槽的红露不出来，改为填充整条挂同一红色渐变（整条即「超期」本身） */
 .aw-db-plan-track {
 	position: relative;
@@ -5586,8 +5812,8 @@ body.theme-dark .aw-db-view {
 
 .aw-db-plan.is-behind .aw-db-plan-track {
 	background: linear-gradient(90deg,
-		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-a, 45%), var(--aw-db-heat-empty)),
-		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-b, 80%), var(--aw-db-heat-empty)));
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-a, 55%), var(--aw-db-heat-empty)),
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-b, 85%), var(--aw-db-heat-empty)));
 }
 
 .aw-db-plan-fill {
@@ -5599,8 +5825,8 @@ body.theme-dark .aw-db-view {
 
 .aw-db-plan.is-behind.is-overdue .aw-db-plan-fill {
 	background: linear-gradient(90deg,
-		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-a, 45%), var(--aw-db-heat-empty)),
-		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-b, 80%), var(--aw-db-heat-empty)));
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-a, 55%), var(--aw-db-heat-empty)),
+		color-mix(in srgb, var(--aw-db-tone-bad) var(--plan-red-b, 85%), var(--aw-db-heat-empty)));
 }
 
 .aw-db-plan-note {
@@ -5622,70 +5848,37 @@ body.theme-dark .aw-db-view {
 }
 
 /* ---------- 今日额度（v0.4.21+：码字统计块顶部＝今日码字 vs daily_words；与「本章进度」同一结构） ---------- */
-.aw-db-daily {
-	margin: 4px 0 10px;
-}
-
-/* 整行可点＝重设日更额度（已设＝弹窗预填当前值，输入 0 取消） */
-.aw-db-daily.is-clickable {
-	cursor: pointer;
-}
-
-.aw-db-daily-edit {
-	margin-left: 6px;
-	padding: 1px 7px;
-	border: 1px solid var(--aw-db-border);
-	border-radius: 999px;
-	color: var(--text-faint);
-	font-size: var(--font-ui-smaller);
-}
-
-.aw-db-daily:hover .aw-db-daily-edit {
-	color: var(--text-accent);
-	border-color: var(--interactive-accent);
-}
-
-.aw-db-daily-head {
-	display: flex;
-	align-items: baseline;
-	flex-wrap: wrap;
-	gap: 3px 8px;
-	margin-bottom: 5px; /* 条本身的间距（.aw-db-meter 不带外边距＝本章进度靠容器 gap） */
-}
-
-.aw-db-daily-k {
-	flex: 0 0 auto;
-	color: var(--text-muted);
-	font-size: var(--font-ui-smaller);
-	font-weight: var(--font-semibold);
-}
-
-.aw-db-daily-num {
-	min-width: 0;
-	color: var(--text-normal);
-	font-size: var(--font-ui-smaller);
-	font-variant-numeric: tabular-nums;
-}
-
-.aw-db-daily-note {
-	color: var(--text-faint);
-	font-size: var(--font-ui-smaller);
-}
-
-.aw-db-daily-note.is-tail {
-	margin-top: 3px;
-	text-align: right;
-}
-
 .aw-db-check-group {
 	margin: 2px 0 12px;
 }
 
-.aw-db-check-cap {
-	margin: 0 0 5px;
-	color: var(--text-muted);
-	font-size: var(--font-ui-smaller);
-	font-weight: var(--font-semibold);
+/* v0.4.24+ 应要求＝「体检」的「章节体量／文档缺项」两项用 tab 展示（**「小说状态」标题行「玄幻仙侠」徽章同款样式、且搬进「体检」标题行**：
+   容器＝标题 h2 里紧跟标题（`has-cur` 类撤标题推挤、容器 click stopPropagation＝点 chip 不误触折叠）；
+   chip＝选中「题材」同款强调色描边、未选「编写类型」同款弱化描边 `is-alt`；两 pane 常建、隐的那个挂 `is-hidden` */
+.aw-db-check-tabs {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.aw-db-chip.is-tab {
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.aw-db-chip.is-tab:hover {
+	color: var(--text-accent);
+	border-color: var(--text-accent);
+}
+
+.aw-db-check-tab-n {
+	color: inherit;
+	font-size: 0.9em;
+	opacity: 0.75;
+}
+
+.aw-db-check-group.is-hidden {
+	display: none;
 }
 
 .aw-db-check-line {
@@ -5824,10 +6017,11 @@ body.theme-dark .aw-db-view {
 @media (prefers-reduced-motion: reduce) {
 	.aw-db-tile,
 	.aw-db-meter-fill,
-	.aw-db-row,
 	.aw-db-bar,
 	.aw-db-struct-cell,
-	.aw-db-atlas-card {
+	.aw-db-atlas-card,
+	.aw-db-matrix-cell,
+	.aw-db-tube-fill {
 		transition: none;
 	}
 }

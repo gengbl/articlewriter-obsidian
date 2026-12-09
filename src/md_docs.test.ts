@@ -37,6 +37,7 @@ import {
 	timelineGenIssues,
 	timelineGenScan,
 	timelineLaneOf,
+	timelineTimeTextShort,
 	updateRelationshipBlock,
 	updateTimelineBlock,
 	tlLinksEqual,
@@ -304,6 +305,13 @@ void test("mergeBulletsIntoSection: 用户改写过的 bullet（同键不同文�
 	const dup = `# 技能\n${head}\n- 事件数量与覆盖：用户改成30到40个。\n- 事件数量与覆盖：缺省10到20个。\n## 完整示例\nx\n`;
 	const cleaned = mergeBulletsIntoSection(dup, head, bullets);
 	assert.ok(cleaned !== null && !cleaned.includes("- 事件数量与覆盖：缺省10到20个。") && cleaned.includes("- 事件数量与覆盖：用户改成30到40个。"), "同键多行＝删逐字等于默认 bullet 的那行、保留用户行");
+});
+
+void test("timelineTimeTextShort（v0.4.24+ 事件缩略图窄容器）：有日＝MM-DD、只月＝MM月、只年＝年份原样", () => {
+	assert.equal(timelineTimeTextShort({ time: 2139, month: 3, day: 12 }), "03-12");
+	assert.equal(timelineTimeTextShort({ time: 2139, month: 11 }), "11月");
+	assert.equal(timelineTimeTextShort({ time: -129 }), "-129");
+	assert.equal(timelineTimeTextShort({ time: 2139, day: 5 }), "01-05"); // 有日缺月＝按 1 月补
 });
 
 void test("timelineGenHasHierarchy: 平铺（只有 #/##）＝false；围栏外 ### 子事件＝true；围栏内 ### 不算", () => {

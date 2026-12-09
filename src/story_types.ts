@@ -72,7 +72,7 @@ export function countCharsWithPunct(text: string): number {
 /** ISO 时间串 → 本地时间展示文本（存储恒为 UTC ISO，仅显示层换算；解析失败退回原串截断）。full=false: MM-DD HH:mm；full=true: YYYY-MM-DD HH:mm */
 /**
  * 书名展示（v0.4.19+）：只显示书名（《故事状态.md》的 title），title 为空时回落目录名；不拼「（目录：xxx）」。
- * 写字台「小说状态」书名行与仪表盘「当前状态」书名行共用。
+ * 写字台「小说状态」页书名行与仪表盘「小说状态」区块书名行共用（v0.4.24+ 仪表盘区块由「当前状态」改名）。
  */
 export function storyDisplayName(title: string, storyName: string): string {
 	return (title || "").trim() || (storyName || "").trim();

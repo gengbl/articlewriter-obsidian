@@ -1743,6 +1743,16 @@ export function timelineTimeText(p: TimelinePoint): string {
 	return s;
 }
 
+/**
+ * v0.4.24+ 时间点缩略文本（仪表盘「事件」缩略图这类窄容器专用＝年份占掉半行宽、事件名全被截断）：
+ * 有日＝「MM-DD」、只有月＝「MM月」、只有年＝年份原样。完整日期仍走 `timelineTimeText`（悬停 tip 用）。
+ */
+export function timelineTimeTextShort(p: TimelinePoint): string {
+	if (p.day != null) return `${String(p.month ?? 1).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+	if (p.month != null) return `${String(p.month).padStart(2, "0")}月`;
+	return String(p.time);
+}
+
 /** 一天的毫秒数（时间点间隔/拖动换算共用） */
 export const TIMELINE_DAY_MS = 86_400_000;
 

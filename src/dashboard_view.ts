@@ -1,20 +1,20 @@
 import { ItemView, Notice, setIcon, setTooltip, WorkspaceLeaf } from "obsidian";
-import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardDailyProgress, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardPlan, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, plannedChapterTotal, resolveDailyPassWords, DEFAULT_DAILY_WORDS, type DashboardAtlasHealth, type DashboardChapterHealth, type DashboardChapterRef, type DashboardChartUnit, type DashboardForeshadowRow, type DashboardGap, type DashboardModel, type DashboardProgress, type DashboardRhythm } from "./dashboard";
-import { sceneTerrainColor, timelinePointEpochMs, timelineTimeText, type ForeshadowItem } from "./md_docs";
+import { buildDashboardAtlasHealth, buildDashboardCardMeters, buildDashboardCharRows, buildDashboardChapterHealth, buildDashboardForeshadowRows, buildDashboardSceneRows, buildDashboardChapterProgress, buildDashboardChart, buildDashboardForecast, buildDashboardGaps, buildDashboardModel, buildDashboardPlan, buildDashboardRhythm, buildDashboardStructure, buildDashboardTodo, dashboardBarColor, dashboardCellHeat, dashboardChartAxisLabel, formatForecastDays, plannedChapterTotal, resolveDailyPassWords, DEFAULT_DAILY_WORDS, type DashboardAtlasHealth, type DashboardChapterHealth, type DashboardChapterRef, type DashboardChartUnit, type DashboardForeshadowRow, type DashboardGap, type DashboardModel, type DashboardProgress, type DashboardRhythm } from "./dashboard";
+import { sceneTerrainColor, timelinePointEpochMs, timelineTimeText, timelineTimeTextShort, type ForeshadowItem } from "./md_docs";
 import { buildRelationGraph } from "./relationship_view"; // v0.4.19+ 底部缩略图复用关系面板的聚合口径（同一份节点/边合并规则）
 import type { RelRow, RelSnapshot } from "./relationship_view";
 import type { SceneRow, SceneScope, SceneSnapshot } from "./scene_view";
-import { formatLocalDateTime, storyDisplayName } from "./story_types";
+import { formatLocalDateTime } from "./story_types";
 import type { TimelineDocSource } from "./story_manager";
 import { tlLaneStyle, tlRowName } from "./timeline_view";
 import type { TlRow, TlSnapshot } from "./timeline_view";
 import { durText } from "./typing_stats";
 import type { StatusSnapshot, StatusTyping } from "./status_view";
 
-/** v0.4.19+ 底部缩略图双击可打开的常驻面板（关系 / 场景 / 时间线） */
+/** v0.4.19+ 底部缩略图可打开的常驻面板（关系 / 场景 / 时间线；v0.4.24+ 起单击＝打开） */
 export type DashboardPanelKind = "relationship" | "scene" | "timeline";
 
-/** 三个面板的显示名（双击提示文案用） */
+/** 三个面板的显示名（卡片提示文案用） */
 const PANEL_LABEL: Record<DashboardPanelKind, string> = { relationship: "人物关系", scene: "场景", timeline: "时间线" };
 
 /** v0.4.21+ 三块缩略图卡片标题前的小图标（lucide 系统图标，与常驻面板对应） */
@@ -32,8 +32,26 @@ export interface DashboardAtlasBundle {
 /** 「全书体量」条：段宽占比低于此值＝不写段名（只留色块＋tip），避免省略号挤成残字符 */
 const STRUCT_LABEL_MIN_SHARE = 0.04;
 
+/**
+ * v0.4.24+ 体量条稀疏模式（美化整改＝章少时每格被拉成 1/N 屏宽的大色块、看着像分段进度条，
+ * 和「章节数」卡的点阵格视觉语言脱节）：总章数 ≤ 此值＝**章格等宽**（格宽语言＝点阵格，字数状态交给颜色＋tip）；
+ * **三轮整改＝等宽格横向铺满全条**（原来每格封顶 30px＋整条靠左＝右侧一大截空白，用户要求格子横向占满）：
+ * 段/标签的 grow 改按章数分（卷格长度仍按里面内容＝章数算）、章格 `flex:1 1 0` 均分各自卷格的全宽。
+ * 章多（>此值）＝维持字数占比铺满。
+ */
+const STRUCT_SPARSE_CELLS = 20;
+
 /** 底部缩略图列表（事件／人物关系／场景）最多渲染多少行＝超出只画前 N 行并给一行「仅列前 N …」提示（容器自身也限高滚动） */
 const ATLAS_LIST_LIMIT = 30;
+
+/** v0.4.24+ 头部图标刷新时转圈动画的最短可见时长（ms）＝缓存全命中时刷新几乎瞬时，没有最短时长会像「点了没反应」 */
+const MIN_SPIN_MS = 420;
+
+/** v0.4.24+「章节数」卡点阵格的总数（10×3）＝点亮格数按达标率比例取整 */
+const TILE_MATRIX_CELLS = 30;
+
+/** v0.4.24+「总字数」卡半圆仪表盘的弧道路径（viewBox 0 0 120 66，圆心 (60,60) 半径 50 的上半圆）＝槽弧与填充弧共用 */
+const DIAL_ARC_PATH = "M 10 60 A 50 50 0 0 1 110 60";
 
 /** 「场景」列表左列的层级徽章（列表合并书/卷/章三层《场景.md》＝这一列告诉你这个场景登记在哪一层；完整出处在悬停提示里） */
 const SCENE_SCOPE_LABEL: Record<SceneScope, string> = { book: "书", volume: "卷", chapter: "章" };
@@ -61,7 +79,7 @@ export interface DashboardSource {
 	setForeshadowDone?: (story: string, chapterKey: string, index: number, done: boolean) => Promise<boolean>;
 	/** v0.4.21+ 「伏笔台账」右上「打开 伏笔.md」（写动作留在 main） */
 	openForeshadow?: () => void;
-	/** v0.4.19+ 双击底部缩略图卡片＝打开对应常驻面板（业务实现留在 main.ts，视图只回调） */
+	/** v0.4.19+ 底部缩略图卡片＝打开对应常驻面板（v0.4.24+ 应要求＝单击，原双击＝与行的单击定位操作不一致）（业务实现留在 main.ts，视图只回调） */
 	openPanel?: (kind: DashboardPanelKind) => void;
 	/** v0.4.21+ 单击事件缩略图里的某一条＝打开时间线面板并定位到该条（按事件名走 `TimelineView.revealEvent`，与场景面板「🕐」区跳转同一入口） */
 	openTimelineEvent?: (name: string) => void;
@@ -74,13 +92,13 @@ export interface DashboardSource {
 	openChapter?: (chapterKey: string) => void;
 	/** v0.4.19+ 单击「本章进度」横条＝打开当前章正文准备写作（v0.4.21+ 前＝双击「当前章进度」环；定位与打开文件的实现留在 main） */
 	openCurrentChapter?: () => void;
-	/** v0.4.21+ 单击「今日额度」行的未设置引导＝弹「设置日更额度」输入（命令同一入口，弹窗实现留在 main） */
+	/** v0.4.21+ 单击「今日码字」卡（v0.4.24+ 起＝日更额度的唯一设置入口，原「每日额度」横条已删）＝弹「设置日更额度」输入（命令同一入口，弹窗实现留在 main） */
 	setDailyTarget?: () => void;
 	/** v0.4.23+ 单击「写作周期」长条＝弹「设置写作周期」输入（命令 `set-writing-plan` 同一入口，弹窗实现留在 main） */
 	setWritingPlan?: () => void;
 	/** v0.4.23+ 单击「全书进度」数字卡＝弹「设置全书计划总字数」输入（命令 `set-book-words` 同一入口，弹窗实现留在 main） */
 	setBookWords?: () => void;
-	/** v0.4.23+ 点「刷新」＝后台字数漂移自检（无 words_at＝存量书补扫；正文 mtime 晚于最近字数维护＝视野外改过→补扫）。
+	/** v0.4.23+ 点头部图标刷新＝后台字数漂移自检（无 words_at＝存量书补扫；正文 mtime 晚于最近字数维护＝视野外改过→补扫）。
 	 *  纯 metadata 比对、零逐章读盘；补扫完成后 main 会再做一次局部刷新把数字送进来 */
 	wordsDriftCheck?: (story: string) => void;
 }
@@ -100,13 +118,21 @@ export class DashboardView extends ItemView {
 	private typing: StatusTyping | null = null;
 	private docEl!: HTMLElement;
 	private subEl!: HTMLElement;
+	/** v0.4.24+ 头部强调色图标＝刷新入口（用户要求＝把「刷新」按钮的功能并到仪表盘前面的图标上） */
+	private headIconEl: HTMLElement | null = null;
+	/** v0.4.24+ 头部行容器＝「今日待办」横条的家（用户要求＝待办放到仪表盘那一行、底对齐） */
+	private headEl: HTMLElement | null = null;
 	private bodyEl!: HTMLElement;
 	private typingEl: HTMLElement | null = null;
-	/** v0.4.21+「今日待办」横条（视图最上面）＝重算上下文（码字 10 秒刷新时拿新 typing 重画）＋「今日额度」行用的日更额度 */
+	/** v0.4.24+「写作节奏」行的宿主＝「码字统计」区块标题行（h2）末端挂位（用户要求＝连续写作那一行搬进标题行；10 秒刷新重画它） */
+	private rhythmHostEl: HTMLElement | null = null;
+	/** v0.4.24+「体检」tab 选中项（应要求＝章节体量/文档缺项两项 tab 化、chip 徽章形态挂区块标题行）＝会话内保持、不持久化 */
+	private checkTab: "volume" | "gaps" = "volume";
+	/** v0.4.21+「今日待办」横条（**v0.4.24+ 应要求从正文顶部搬进头部行**）＝重算上下文（码字 10 秒刷新时拿新 typing 重画）＋「今日码字」卡水位计用的日更额度 */
 	private todoEl: HTMLElement | null = null;
 	private todoCtx: { m: DashboardModel; h: DashboardChapterHealth; gaps: DashboardGap[] } | null = null;
 	private dailyTarget = 0;
-	/** 码字柱状图：粒度（日/周/月）在视图会话内保持；滚动位置自动刷新时保留，切书/换粒度回到最近 20 天 */
+	/** 码字柱状图：粒度（日/周/月）在视图会话内保持；滚动位置自动刷新时保留，切书/换粒度回到今天居中（v0.4.24+ 起横轴含未来空桶） */
 	private chartUnit: DashboardChartUnit = "day";
 	private chartCreatedAt = "";
 	private chartBook = "";
@@ -127,6 +153,8 @@ export class DashboardView extends ItemView {
 	private activeName = "";
 	/** v0.4.21+ 伏笔台账区块正文＋最近一次模型（点「回收」后就地重绘本块，不整页刷新） */
 	private fsBody: HTMLElement | null = null;
+	/** v0.4.24+ 伏笔台账标题行里的 meta 行宿主（「共 N 条 · 待回收…」＋筛选＋打开链接；v0.4.24+ 应要求从 body 顶部搬进标题 h2＝重绘每轮先 empty、h2 重建后按 isConnected 判旧） */
+	private fsMetaEl: HTMLElement | null = null;
 	private fsCtx: DashboardModel | null = null;
 	/** v0.4.21+ 回收按钮写盘串行链（连点＝按点击顺序写，不互相覆盖） */
 	private fsWrite: Promise<void> = Promise.resolve();
@@ -173,20 +201,46 @@ export class DashboardView extends ItemView {
 
 	private renderHead(): void {
 		const head = this.docEl.createDiv({ cls: "aw-db-view-head" });
-		const icon = head.createDiv({ cls: "aw-db-view-icon" }); // v0.4.21+ 图标单独做成强调色方块＝头部一眼定位
+		// v0.4.21+ 图标单独做成强调色方块＝头部一眼定位；v0.4.24+ 用户要求＝这块图标本身就是「刷新」入口
+		//  （右侧那颗带文字的「刷新」按钮已删）＝整块可点（手型＋悬停提亮）、单击重读当前书状态与字数统计，
+		//  刷新期间 svg 旋转给即时反馈；键盘 Enter/空格同样可触发（role=button＋tabindex）
+		const icon = head.createDiv({ cls: "aw-db-view-icon is-clickable" });
 		setIcon(icon, "layout-dashboard");
+		icon.setAttribute("role", "button");
+		icon.setAttribute("tabindex", "0");
+		setTooltip(icon, "单击刷新：重新读取当前书状态与字数统计");
+		const runRefresh = (): void => void this.refreshFromIcon();
+		icon.addEventListener("click", runRefresh);
+		icon.addEventListener("keydown", (ev: KeyboardEvent) => {
+			if (ev.key !== "Enter" && ev.key !== " ") return;
+			ev.preventDefault(); // 空格默认会滚动文档
+			runRefresh();
+		});
+		this.headIconEl = icon;
+		this.headEl = head;
 		const text = head.createDiv({ cls: "aw-db-view-text" });
 		text.createDiv({ text: "仪表盘", cls: "aw-db-view-title" });
 		this.subEl = text.createSpan({ cls: "aw-db-view-sub" });
-		const refreshBtn = head.createEl("button", { cls: "aw-db-refresh" });
-		const refreshIcon = refreshBtn.createSpan({ cls: "aw-db-refresh-icon" });
-		setIcon(refreshIcon, "refresh-cw");
-		refreshBtn.createSpan({ text: "刷新" });
-		setTooltip(refreshBtn, "重新读取当前书状态与字数统计");
-		refreshBtn.addEventListener("click", () => void this.refresh());
 	}
 
-	/** 全量刷新：快照（当前书详情/字数）＋码字统计；切书、打开视图、点「刷新」都走这里 */
+	/** v0.4.24+ 头部图标触发的刷新：转圈动画覆盖「真正那一轮」刷新——
+	 *  refresh() 在忙时只置 pending 立即返回，所以这里接着等 busy/pending 都清空再停转（动画不闪），
+	 *  并保证最短 MIN_SPIN_MS 的可见时长（缓存全命中时刷新极快，没有最短时长会像「没反应」） */
+	private async refreshFromIcon(): Promise<void> {
+		const icon = this.headIconEl;
+		const started = Date.now();
+		icon?.addClass("is-refreshing");
+		try {
+			await this.refresh();
+			while (this.busy || this.pending) await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
+			const rest = MIN_SPIN_MS - (Date.now() - started);
+			if (rest > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, rest));
+		} finally {
+			icon?.removeClass("is-refreshing");
+		}
+	}
+
+	/** 全量刷新：快照（当前书详情/字数）＋码字统计；切书、打开视图、点头部图标（v0.4.24+ 原「刷新」按钮）都走这里 */
 	async refresh(): Promise<void> {
 		if (this.busy) {
 			this.pending = true;
@@ -338,7 +392,7 @@ export class DashboardView extends ItemView {
 			}
 		}
 		const more = [];
-		if (this.dailyTarget <= 0) more.push("想按日更及格线追踪＝点「码字统计」里的「今日额度」行设额度");
+		if (this.dailyTarget <= 0) more.push("想按日更及格线追踪＝点「小说状态」的「今日码字」卡设额度");
 		setTooltip(el, more.length ? more.join("\n") : "把体检／节奏／额度里已算好的欠账拼成短句＝先开张、再补最薄、再补登记");
 	}
 
@@ -356,7 +410,7 @@ export class DashboardView extends ItemView {
 		setIcon(head.createSpan({ cls: "aw-db-plan-icon" }), "calendar-days");
 		head.createSpan({ text: "写作周期", cls: "aw-db-plan-k" });
 		if (!plan) {
-			// v0.4.23+ 未设置（或区间非法）＝一行可点引导（与「今日额度」未设置同款形态＝入口常在，不然没设过的人永远找不到入口）；未注入回调＝只展示不给手型
+			// v0.4.23+ 未设置（或区间非法）＝一行可点引导（入口常在，不然没设过的人永远找不到入口）；未注入回调＝只展示不给手型
 			const hint = head.createSpan({ text: "未设置：点这里设定计划完结日（起点＝开书时间自动取；时间进度慢于全书进度时剩余时间段变红提醒）", cls: "aw-db-plan-note" });
 			if (this.src.setWritingPlan) {
 				wrap.addClass("is-clickable");
@@ -379,15 +433,16 @@ export class DashboardView extends ItemView {
 			wrap.addEventListener("click", () => this.src.setWritingPlan?.());
 			head.createSpan({ text: "改", cls: "aw-db-plan-edit" });
 		}
-		// 紧急色口径（v0.4.23+ 用户改口径＝红色渐变按落后幅度连续变化）：不落后＝槽中性、填充统一 tone-progress；
-		// 落后＝槽红色渐变（浅→深），深浅随 lag 连续变化（刚贴近落后线＝浅红、落后越深越接近纯红，lag≥0.4 封顶）；
+		// 紧急色口径（v0.4.23+ 用户改口径＝红色渐变按落后幅度连续变化；**v0.4.24+ 整改＝整体加深**——
+		//  原来起步 40%/65% 混色在暖色主题里几乎看不出来，起步提到 55%/80%＝轻微落后也一眼见红、lag≥0.4 封顶 90%/100%）：
+		// 不落后＝槽中性、填充统一 tone-progress；落后＝槽红色渐变（浅→深），深浅随 lag 连续变化；
 		// 已逾期还落后＝填充铺满 100% 槽的红露不出来，填充也改挂同一红色渐变（整条即「超期」本身）
 		wrap.toggleClass("is-behind", plan.behind);
 		wrap.toggleClass("is-overdue", plan.overdueDays > 0);
 		if (plan.behind) {
 			const intensity = Math.min(1, Math.max(0, plan.lag) / 0.4);
-			wrap.style.setProperty("--plan-red-a", `${String(Math.round(40 + intensity * 45))}%`);
-			wrap.style.setProperty("--plan-red-b", `${String(Math.round(65 + intensity * 35))}%`);
+			wrap.style.setProperty("--plan-red-a", `${String(Math.round(55 + intensity * 35))}%`);
+			wrap.style.setProperty("--plan-red-b", `${String(Math.round(80 + intensity * 20))}%`);
 		}
 		const track = wrap.createDiv({ cls: "aw-db-plan-track" });
 		const fill = track.createDiv({ cls: "aw-db-plan-fill" });
@@ -398,39 +453,14 @@ export class DashboardView extends ItemView {
 		else note.setText(`第 ${String(plan.elapsedDays + 1)} / ${String(plan.totalDays + 1)} 天 · 距计划完结还有 ${String(plan.remainingDays)} 天`);
 	}
 
-	/** v0.4.21+「今日额度」横条＝今日码字 vs 日更额度（《码字记录.md》口径＝含未落盘段）；整行可点＝弹设置输入（已设＝预填当前值、输入 0 取消） */
-	private renderDailyBar(parent: HTMLElement, t: StatusTyping): void {
-		const dp = buildDashboardDailyProgress(t.daily[t.todayKey]?.chars ?? 0, this.dailyTarget);
-		const wrap = parent.createDiv({ cls: "aw-db-daily" });
-		const head = wrap.createDiv({ cls: "aw-db-daily-head" });
-		head.createSpan({ text: "今日额度", cls: "aw-db-daily-k" });
-		const canSet = Boolean(this.src.setDailyTarget);
-		if (canSet) {
-			wrap.addClass("is-clickable");
-			setTooltip(wrap, dp.hasBar ? `单击重新设置日更额度（当前 ${dp.target.toLocaleString()} 字／天，输入 0 取消）` : "单击设置日更额度（写入《故事状态.md》daily_words）");
-			wrap.addEventListener("click", () => this.src.setDailyTarget?.());
-		}
-		if (!dp.hasBar) {
-			const hint = head.createSpan({ text: "未设置：点这里设一个（每天写多少算及格，如 4000）", cls: "aw-db-daily-note" });
-			if (canSet) hint.addClass("is-link");
-			return;
-		}
-		head.createSpan({ text: `${dp.chars.toLocaleString()} / ${dp.target.toLocaleString()} 字 · ${String(Math.round(dp.ratio * 100))}%`, cls: "aw-db-daily-num" });
-		if (canSet) head.createSpan({ text: "改", cls: "aw-db-daily-edit" }); // 「这一行可点」的可见把手（没注入 setDailyTarget 时不画）
-		const level = dashboardCellHeat(dp.chars, dp.target); // 与「本章进度」同一套热度色（共用 .aw-db-meter）
-		const track = wrap.createDiv({ cls: `aw-db-meter is-${level}` });
-		const fill = track.createDiv({ cls: "aw-db-meter-fill" });
-		fill.style.width = `${(dp.fill * 100).toFixed(2)}%`;
-		wrap.createDiv({
-			text: dp.reached ? `已达成日更额度${dp.excess ? ` · 超额 ${dp.excess.toLocaleString()} 字` : " ✓"}` : `还差 ${dp.remaining.toLocaleString()} 字到日更额度${t.typingNow ? "（正在写）" : ""}`,
-			cls: "aw-db-daily-note is-tail",
-		});
-	}
-
 	private renderError(e: unknown): void {
 		if (!this.bodyEl) return;
 		this.bodyEl.empty();
 		this.typingEl = null;
+		this.todoEl?.remove(); // v0.4.24+ 待办已搬进头部行＝正文清空带不走它，须显式移除（否则加载失败时头部还挂着旧待办）
+		this.todoEl = null;
+		this.rhythmHostEl?.empty(); // v0.4.24+ 节奏行同理（挂在「码字统计」标题行里）＝加载失败不留旧数
+		this.rhythmHostEl = null;
 		this.bodyEl.createDiv({ text: `加载失败：${e instanceof Error ? e.message : String(e)}`, cls: "aw-db-empty aw-db-error" });
 	}
 
@@ -438,6 +468,8 @@ export class DashboardView extends ItemView {
 		if (!this.bodyEl) return;
 		this.bodyEl.empty();
 		this.typingEl = null;
+		this.todoEl?.remove(); // v0.4.24+ 待办挂在头部行、不随 bodyEl.empty() 消失＝每次重建正文前先摘掉旧节点
+		this.todoEl = null;
 		const snap = this.snap;
 		if (!snap || !snap.workDir) {
 			this.subEl.setText("");
@@ -445,7 +477,12 @@ export class DashboardView extends ItemView {
 			return;
 		}
 		const active = snap.stories.find((s) => s.active);
-		this.subEl.setText(active ? `${active.title} · 当前书` : "未激活小说");
+		// v0.4.24+ 应要求＝头部「仪表盘」下面的书名加黑：书名单独一个 span（`.aw-db-view-book`＝加粗＋正文色），「· 当前书」尾巴保持淡色小字
+		this.subEl.empty();
+		if (active) {
+			this.subEl.createSpan({ text: active.title, cls: "aw-db-view-book" });
+			this.subEl.createSpan({ text: " · 当前书" });
+		} else this.subEl.setText("未激活小说");
 		if (!active) {
 			this.bodyEl.createDiv({ text: "尚未激活小说：在写字台「书籍列表」下拉框选择一本书。", cls: "aw-db-empty" });
 			return;
@@ -459,20 +496,20 @@ export class DashboardView extends ItemView {
 		this.chartCreatedAt = model.createdAt;
 		if (this.chartBook !== active.name) {
 			this.chartBook = active.name;
-			this.chartScrollLeft = null; // 切书＝回到最近 20 天（格内滚动位置不留到新书）
+			this.chartScrollLeft = null; // 切书＝回到今天居中（格内滚动位置不留到新书）
 		}
 		const health = buildDashboardChapterHealth(model.chapters, model.chapterTargetWords, model.chapterMinWords); // 一处算、两处用（数字卡副行＋「体检」块）；v0.4.23+ 第 3 参＝达标线（word_range 下限）
 		const gaps = buildDashboardGaps(detail, model); // v0.4.21+ 一处算、两处用（「今日待办」＋「体检」文档缺项）
 		// v0.4.23+「写作周期」长条（用户要求＝今日待办上方单独一块）：开书到计划完结的时间进度；落后于时间进度时剩余时间段红色告警
 		this.renderPlanBar(model);
-		// v0.4.21+「今日待办」横条＝视图顶部（不是可折叠区块；v0.4.23+ 起上方可再有「写作周期」条）＝一进仪表盘先看到「今天该干嘛」；10 秒码字刷新会拿新 typing 重算（今天进度在走）
+		// v0.4.21+「今日待办」横条＝视图顶部（不是可折叠区块；v0.4.23+ 起上方可再有「写作周期」条）；
+		// **v0.4.24+ 应要求搬进头部「仪表盘」那一行（标题行右侧、底对齐，CSS＝`.aw-db-view-head .aw-db-todo`）**＝一进仪表盘先看到「今天该干嘛」；10 秒码字刷新会拿新 typing 重算（今天进度在走）
 		this.todoCtx = { m: model, h: health, gaps };
-		this.todoEl = this.bodyEl.createDiv({ cls: "aw-db-todo" });
+		this.todoEl = (this.headEl ?? this.bodyEl).createDiv({ cls: "aw-db-todo" });
 		this.fillTodo();
-		this.dailyTarget = model.dailyTargetWords; // 10 秒定时重绘「码字统计」块时「今日额度」行要用（额度不随 typing 变＝缓存即可）
+		this.dailyTarget = model.dailyTargetWords; // 柱图及格线与待办引导要用（额度不随 typing 变＝缓存即可）
 		this.renderCurrent(model, health);
 		this.renderChecks(model, gaps, health); // v0.4.21+「体检」＝章节体量点名＋三层文档缺项（缺什么一目了然，点行直达对应面板）
-		this.renderVolumes(model); // v0.4.19+ 卷状态在当前状态之后（v0.4.21+ 中间插了「体检」块）
 		this.renderTypingBlock(model); // v0.4.21+ 「写作进度」整块（两枚环）已删＝全书进度在数字卡、本章进度在体量条下面
 		this.renderAtlas(); // v0.4.19+ 事件 / 场景 / 关系三块只读缩略图
 		this.renderForeshadows(model); // v0.4.21+ 「伏笔台账」放最后一块＝《伏笔.md》全部条目按阅读序（只读；点条目打开埋设章）
@@ -490,7 +527,7 @@ export class DashboardView extends ItemView {
 		const caret = head.createSpan({ cls: "aw-db-sec-caret", text: collapsed ? "▸" : "▾" });
 		const icon = head.createSpan({ cls: "aw-db-sec-icon" });
 		setIcon(icon, iconName);
-		head.createSpan({ text: title });
+		head.createSpan({ text: title, cls: "aw-db-sec-title" }); // v0.4.24+ 挂类＝「码字统计」标题行里的节奏块靠它 margin-right:auto 推到行尾
 		sec.toggleClass("is-collapsed", collapsed);
 		head.addEventListener("click", () => {
 			const next = !this.collapsedSections.has(key);
@@ -502,29 +539,36 @@ export class DashboardView extends ItemView {
 		return sec.createDiv({ cls: "aw-db-sec-body" });
 	}
 
-	/** v0.4.21+「当前状态」＝图形化：徽章行＋**全书体量条（第一行）＋本章进度横条**＋数字卡＋当前位置（旧版是 7 行 kv 文字，`kv()` 已删） */
+	/** v0.4.21+「小说状态」（**v0.4.24+ 应要求由「当前状态」改名**）＝图形化：徽章行＋**全书体量条（第一行）＋本章进度横条**＋数字卡＋当前位置（旧版是 7 行 kv 文字，`kv()` 已删） */
 	private renderCurrent(m: DashboardModel, health: DashboardChapterHealth): void {
-		const body = this.section("当前状态", "book-open");
+		const body = this.section("小说状态", "book-open");
 
-		// 标题行＝书名＋题材/编写类型徽章＋右端更新时间（徽章＝可扫的元数据，不再占两行 kv）
-		const head = body.createDiv({ cls: "aw-db-cur-head" });
-		head.createSpan({ text: storyDisplayName(m.title, m.storyName), cls: "aw-db-cur-title" });
-		const chips = head.createDiv({ cls: "aw-db-chips" });
-		if (m.genre) chips.createSpan({ text: m.genre, cls: "aw-db-chip" });
-		if (m.writingStyle) chips.createSpan({ text: m.writingStyle, cls: "aw-db-chip is-alt" });
-		head.createSpan({ text: `更新于 ${m.updatedAt ? formatLocalDateTime(m.updatedAt, true) : "-"}`, cls: "aw-db-cur-updated" });
+		// v0.4.24+ 应要求＝书名行搬进区块标题行、紧跟「小说状态」标题（与「码字统计」的节奏行同一套路数）：
+		// 宿主＝标题 h2（section() 的 DOM＝h2＋body div）；h2 挂 has-cur＝撤标题 span 的推挤 auto margin（书名紧跟标题不推去右端）；
+		// 徽章/更新时间在标题行里整体缩小一档（CSS `.aw-db-sec-head .aw-db-cur-*`）；行内无可点条目＝不拦点击、空白处照样折叠
+		const secHead = body.previousElementSibling;
+		if (secHead && secHead.instanceOf(HTMLElement)) {
+			secHead.classList.add("has-cur");
+			const head = secHead.createDiv({ cls: "aw-db-cur-head" });
+			// v0.4.24+ 宿主**不挂 stopPropagation**（应要求＝标题行的空白部分也要能点折叠）：行内只剩徽章与更新时间、没有可点条目，
+			// 点击（含占满剩余宽的空白区）一律冒泡给 h2＝正常折叠/展开
+			const chips = head.createDiv({ cls: "aw-db-chips" });
+			if (m.genre) chips.createSpan({ text: m.genre, cls: "aw-db-chip" });
+			if (m.writingStyle) chips.createSpan({ text: m.writingStyle, cls: "aw-db-chip is-alt" });
+			head.createSpan({ text: `更新于 ${m.updatedAt ? formatLocalDateTime(m.updatedAt, true) : "-"}`, cls: "aw-db-cur-updated" });
+		}
 
-		// v0.4.21+ 应要求＝全书体量条提到「当前状态」的第一行（书名行下面第一块）＋本章进度横条仍紧跟其后＝两根条不拆开
+		// v0.4.21+ 应要求＝全书体量条提到「小说状态」的第一行（书名行下面第一块）＋本章进度横条仍紧跟其后＝两根条不拆开
 		this.renderStructureBar(body, m);
 		this.renderChapterBar(body, m); // v0.4.21+ 体量条下面＝本章进度横条（「写作进度」环块已删）
 
 		// 数字卡＝四枚大数字（v0.4.22+ 顺序＝全书进度 / 章节数 / 今日码字 / 总字数），窄屏自动换行
 		const rhythm = buildDashboardRhythm(this.typing, Date.now()); // v0.4.21+ 写作节奏＋完成度预测（都只吃《码字记录.md》的按天聚合＝零额外读盘）
-		// v0.4.23+ 用户要求＝四枚卡片做成**圆环进度**（替代 v0.4.22 的横条）：口径全在纯函数 `buildDashboardCardMeters`，
-		// 「总字数」卡新分母＝含标点字数（环＝不含标点 ÷ 含标点＝纯文字占比）；分母不成立（无目标/无额度/含标点未同步）＝只画槽环
+		// v0.4.23+ 四枚卡片带进度图形（替代 v0.4.22 的横条）；**v0.4.24+ 用户选定方案 A＝「一义一形」**（点阵/水位计/半圆表盘，全书进度那枚应要求保留圆环）：口径全在纯函数 `buildDashboardCardMeters`，
+		// 「总字数」卡分母＝含标点字数（表盘填充弧＝不含标点 ÷ 含标点＝纯文字占比）；分母不成立（无目标/无额度/含标点未同步）＝只画空槽
 		const meters = buildDashboardCardMeters(m, health);
 		const tiles = body.createDiv({ cls: "aw-db-tiles" });
-		// v0.4.22+ 用户要求＝「总字数」挪到四枚卡的最后面，其余三枚依次前挪＝顺序＝全书进度 → 章节数 → 今日码字 → 总字数
+		// v0.4.22+ 用户要求＝「总字数」挪到最后；**v0.4.24+ 应要求再挪＝「总字数」放到第二位、其余依次后移**＝顺序＝全书进度 → 总字数 → 章节数 → 今日码字
 		// （「全书进度」的百分比不封顶（与「本章进度」横条同一口径＝不撒谎）；副标题挂目标字数＋「按近期日均还要多少天」（F））
 		const pct = `${String(Math.round(m.bookProgress * 100))}%`;
 		const pSub = this.progressSub(m, rhythm);
@@ -535,8 +579,18 @@ export class DashboardView extends ItemView {
 					: "圆环＝总字数 ÷ 全书目标（章数 × 每章目标），超过 100% 填满"
 				: "没设计划总字数、也没有每章目标＝算不出全书目标，这张卡不画进度环（命令「设置全书计划总字数」可设）"),
 			meters.progress,
-			// v0.4.23+ 用户要求＝仪表盘上给计划总字数一个配置位＝整卡可点（与「今日额度」行、「写作周期」条同一套「可点＝重新设置」模式）
+			// v0.4.23+ 用户要求＝仪表盘上给计划总字数一个配置位＝整卡可点（与「今日码字」卡、「写作周期」条同一套「可点＝重新设置」模式）
 			this.src.setBookWords ? () => this.src.setBookWords?.() : undefined);
+		// v0.4.23+「总字数」卡（用户要求＝显示「含标点字数」和「不含标点字数」的比值）＝填充分母用含标点字数：
+		// v0.4.24+ 形状＝半圆表盘：填充弧＝不含标点 ÷ 含标点＝纯文字占比（两者差额＝标点/符号数）；副行把两个数都报出来；含标点字数未同步（旧状态文档）＝只画空弧
+		const totalSub = m.totalChars != null
+			? `不含标点 ${m.totalWords.toLocaleString()} · 含标点 ${m.totalChars.toLocaleString()} 字`
+			: "含标点字数待同步";
+		this.tile(tiles, "总字数", m.totalWords.toLocaleString(), totalSub, "chars",
+			this.tileTip("总字数", m.totalWords.toLocaleString(), totalSub, meters.total
+				? "半圆表盘＝不含标点字数 ÷ 含标点字数（纯文字占比；两数之差＝标点/符号数）\n大数字＝不含标点字数"
+				: "含标点字数还没同步（插件启动后的字数漂移自检会自动补扫，保存一次正文也会刷新）＝这张卡暂不画填充弧"),
+			meters.total);
 		// v0.4.21+ 副行改报「达标 / 未达标章数」＝直接回答「这些章里有几章够字数」；没设每章目标才退回卷数／未归卷口径
 		const countSub = health.metCount != null && health.unmetCount != null
 			? `达标 ${String(health.metCount)} 章 · 未达标 ${String(health.unmetCount)} 章`
@@ -545,24 +599,19 @@ export class DashboardView extends ItemView {
 				: "无卷模式";
 		this.tile(tiles, "章节数", `${String(m.chapterCount)} 章`, countSub, "count",
 			[health.metCount != null ? this.countTip(m, health) : "", meters.count
-				? `圆环＝达标章数 ÷ 估算总章数 ${String(plannedChapterTotal(m.bookTargetWords, m.chapterTargetWords))} 章（达标＝字数 ≥ word_range 下限；估算总章数＝全书目标 ÷ 每章目标中值，设了「全书计划总字数」就按它估）`
-				: "没有每章目标＝谈不上达标，这张卡不画进度环"].filter(Boolean).join("\n"),
+				? `点阵＝达标率（达标章数 ÷ 估算总章数 ${String(plannedChapterTotal(m.bookTargetWords, m.chapterTargetWords))} 章，点亮格数按比例；达标＝字数 ≥ word_range 下限；估算总章数＝全书目标 ÷ 每章目标中值，设了「全书计划总字数」就按它估）`
+				: "没有每章目标＝谈不上达标，这张卡点阵全暗"].filter(Boolean).join("\n"),
 			meters.count);
 		const todaySub = m.today ? `码字 ${durText(m.today.activeMs)}${m.today.live ? "（进行中）" : ""}` : "今天还没有记录";
+		// v0.4.24+ 应要求＝日更额度的设置入口搬到这里（原「码字统计」的「每日额度」横条已删）＝整卡可点弹设置（与「全书进度」卡同一套模式）；
+		// 水位计分母＝日更及格线（与柱图橙虚线同源）＝这根管就是额度的可视化，设置口放它身上最顺
 		this.tile(tiles, "今日码字", m.today ? m.today.chars.toLocaleString() : "0", todaySub, "today",
 			this.tileTip("今日码字", m.today ? m.today.chars.toLocaleString() : "0", todaySub,
-				`圆环＝今日码字 ÷ 日更及格线 ${resolveDailyPassWords(m.dailyTargetWords).toLocaleString()} 字（与柱状图橙色虚线同源：设了日更额度取 daily_words、没设默认 ${String(DEFAULT_DAILY_WORDS)}；点「码字统计」块的「今日额度」行可改额度）`),
-			meters.today);
-		// v0.4.23+「总字数」卡（用户要求＝显示「含标点字数」和「不含标点字数」的比值）＝圆环填充分母改用含标点字数：
-		// 环＝不含标点 ÷ 含标点＝纯文字占比（两者差额＝标点/符号数）；副行把两个数都报出来；含标点字数未同步（旧状态文档）＝只画槽环
-		const totalSub = m.totalChars != null
-			? `不含标点 ${m.totalWords.toLocaleString()} · 含标点 ${m.totalChars.toLocaleString()} 字`
-			: "含标点字数待同步";
-		this.tile(tiles, "总字数", m.totalWords.toLocaleString(), totalSub, "chars",
-			this.tileTip("总字数", m.totalWords.toLocaleString(), totalSub, meters.total
-				? "圆环＝不含标点字数 ÷ 含标点字数（纯文字占比；两数之差＝标点/符号数）\n大数字＝不含标点字数"
-				: "含标点字数还没同步（插件启动后的字数漂移自检会自动补扫，保存一次正文也会刷新）＝这张卡暂不画进度环"),
-			meters.total);
+				m.dailyTargetWords > 0
+					? `水位计＝今日码字 ÷ 日更及格线 ${resolveDailyPassWords(m.dailyTargetWords).toLocaleString()} 字（管口橙虚线＝及格线，与柱状图橙色虚线同源：设了日更额度取 daily_words）`
+					: `还没设日更额度＝水位计按默认及格线 ${String(DEFAULT_DAILY_WORDS)} 字画（单击这张卡设一个，如 4000）`),
+			meters.today,
+			this.src.setDailyTarget ? () => this.src.setDailyTarget?.() : undefined);
 		// v0.4.21+ 全局美化＝删掉独立的「当前位置」一行：章名与「字数/目标」在上面的「本章进度」行里已经写过一遍（同一屏出现两遍＝噪音），卷名并进本章进度那行
 	}
 
@@ -590,7 +639,7 @@ export class DashboardView extends ItemView {
 		return lines.join("\n");
 	}
 
-	/** v0.4.21+「写作节奏」一行＝连续写作天数 / 近 14 天日均 / 距上次动笔 / 有字天数（没有任何码字记录＝整行不画）。**渲染位置＝「码字统计」块顶部**（应要求从「当前状态」搬来＝跟柱状图同数据源，10 秒定时刷新一起重绘） */
+	/** v0.4.21+「写作节奏」一行＝连续写作天数 / 近 14 天日均 / 距上次动笔 / 有字天数（没有任何码字记录＝整行不画）。**渲染位置＝「码字统计」区块标题行末端**（v0.4.24+ 应要求从块顶部再上搬＝与标题同一行、放不下自动换行回左缘；数据跟柱状图同源，10 秒定时刷新一起重绘） */
 	private renderRhythm(parent: HTMLElement, rhythm: DashboardRhythm | null): void {
 		if (!rhythm) return;
 		const row = parent.createDiv({ cls: "aw-db-rhythm" });
@@ -609,12 +658,49 @@ export class DashboardView extends ItemView {
 		setTooltip(row, `连续写作＝从今天往前数连续有字的天数（今天还没写不算断）；日均按自然日计（没写的天算 0）；有字天数＝《码字记录.md》里有净增字数的天数合计`);
 	}
 
-	/** v0.4.21+「体检」＝章节体量点名（最短/最长／未达目标／写薄了）＋三层文档缺项清单（缺哪几处、点行直达对应面板）；gaps 由 renderBody 一处算 */
+	/** v0.4.21+「体检」＝章节体量点名（最短/最长／未达目标／写薄了）＋三层文档缺项清单（缺哪几处、点行直达对应面板）；gaps 由 renderBody 一处算。
+	 *  v0.4.24+ 应要求＝「章节体量／文档缺项」两项用 tab 展示（分段选择器＝与柱状图日/周/月按钮同一套路数）：
+	 *  选中项会话内记住（`checkTab`）、「文档缺项」tab 带缺项数小徽标（0＝不带）；两 pane 常建、隐的那个挂 `is-hidden` */
 	private renderChecks(m: DashboardModel, gaps: DashboardGap[], h: DashboardChapterHealth): void {
 		const body = this.section("体检", "clipboard-check");
 
 		const chap = body.createDiv({ cls: "aw-db-check-group" });
-		chap.createDiv({ cls: "aw-db-check-cap", text: "章节体量" });
+		chap.toggleClass("is-hidden", this.checkTab !== "volume");
+		this.renderCheckVolume(chap, m, h);
+		const doc = body.createDiv({ cls: "aw-db-check-group" });
+		doc.toggleClass("is-hidden", this.checkTab !== "gaps");
+		this.renderCheckGaps(doc, gaps);
+
+		// v0.4.24+ 应要求＝tab 搬进「体检」区块标题行（与「小说状态」标题行的徽章同一套路数）：
+		// 宿主＝标题 h2、挂 has-cur 类＝徽章紧跟标题不推去右端；两枚 chip＝「玄幻仙侠」同款描边徽章（选中＝强调色描边、未选＝弱化描边 is-alt），点击切换；
+		// 容器 click stopPropagation＝点 chip 不误触折叠；标题行拿不到（异常路径）＝回落挂 body 顶部
+		const secHead = body.previousElementSibling;
+		const tabs = secHead && secHead.instanceOf(HTMLElement)
+			? (secHead.classList.add("has-cur"), secHead.createDiv({ cls: "aw-db-check-tabs" }))
+			: body.createDiv({ cls: "aw-db-check-tabs" });
+		tabs.addEventListener("click", (ev) => ev.stopPropagation());
+		const entries: Array<{ key: "volume" | "gaps"; btn: HTMLElement; pane: HTMLElement }> = [];
+		const addTab = (key: "volume" | "gaps", label: string, badge: number): void => {
+			const btn = tabs.createSpan({ cls: `aw-db-chip is-tab${this.checkTab === key ? "" : " is-alt"}` });
+			btn.setText(label);
+			if (badge > 0) btn.createSpan({ text: ` ${String(badge)}`, cls: "aw-db-check-tab-n" });
+			btn.addEventListener("click", () => {
+				if (this.checkTab === key) return;
+				this.checkTab = key;
+				for (const e of entries) {
+					e.btn.toggleClass("is-alt", e.key !== key);
+					e.pane.toggleClass("is-hidden", e.key !== key);
+				}
+			});
+			entries.push({ key, btn, pane: key === "volume" ? chap : doc });
+		};
+		addTab("volume", "章节体量", 0);
+		addTab("gaps", "文档缺项", gaps.length);
+		if (tabs.parentElement === body) body.prepend(tabs); // 回落路径＝挂回 body 最前
+	}
+
+	/** 「章节体量」pane＝最短/最长点名行＋药丸组（原「体检」上半段的原样拆出） */
+	private renderCheckVolume(chap: HTMLElement, m: DashboardModel, h: DashboardChapterHealth): void {
 		const line = chap.createDiv({ cls: "aw-db-check-line" });
 		if (!m.chapterCount) {
 			line.createSpan({ text: "还没有章节", cls: "aw-db-check-part" }); // 新书＝不摆一串 0，也不给「各章都达到目标」这种空话
@@ -639,9 +725,10 @@ export class DashboardView extends ItemView {
 			if (h.emptyCount) chip(`${String(h.emptyCount)} 章还没有正文`, "bad");
 			if (!chips.children.length) chip("各章都达到目标", "ok");
 		}
+	}
 
-		const doc = body.createDiv({ cls: "aw-db-check-group" });
-		doc.createDiv({ cls: "aw-db-check-cap", text: "文档缺项" });
+	/** 「文档缺项」pane＝三层缺项清单（原「体检」下半段的原样拆出；齐备＝绿色一行带 ✓） */
+	private renderCheckGaps(doc: HTMLElement, gaps: DashboardGap[]): void {
 		if (!gaps.length) {
 			// v0.4.21+ 全局美化＝「齐备」不再用虚线框（虚线在本视图＝缺数据的语义）＝改绿色一行带 ✓
 			const ok = doc.createDiv({ cls: "aw-db-check-ok is-good" });
@@ -710,28 +797,16 @@ export class DashboardView extends ItemView {
 		row.addEventListener("click", () => this.src.openPanel?.(panel));
 	}
 
-	/** 数字卡：小标签（前置色点）＋**圆环进度（大数字居中在环里）**＋可选小字说明（四枚共用同一结构＝flex 平分/换行，`tone` 只换色点与数字强调色） */
+	/** 数字卡：小标签（前置色点）＋**形状区（v0.4.24+「一义一形」＝按 tone 分派专属形状，见 `renderTileShape`）**＋可选小字说明（四枚共用同一结构＝flex 平分/换行，`tone` 换色点/数字强调色并决定形状） */
 	private tile(parent: HTMLElement, k: string, v: string, sub: string, tone: "chars" | "count" | "today" | "progress", tip?: string, meter?: DashboardProgress | null, edit?: () => void): void {
 		const t = parent.createDiv({ cls: `aw-db-tile is-tone-${tone}` });
 		const lab = t.createDiv({ cls: "aw-db-tile-k" });
 		lab.createSpan({ cls: "aw-db-tile-dot" });
 		lab.appendText(k);
-		// v0.4.23+ 圆环进度（用户要求＝四枚卡片做成圆环进度；替代 v0.4.22 的横条）：SVG 槽环＋填充弧，`pathLength="100"` 归一化＝dashoffset 直接按百分比算（沿用 v0.4.21 前「写作进度」环块的已验收几何）；
-		// 配色沿用「四根条一个颜色」口径＝填充段 `--aw-db-bar-fill`（「总字数」tone）、槽 `--aw-db-bar-rest`（本章进度条浅色）；`meter` 为 null（分母不成立）＝只画槽环不画填充弧
-		const ring = t.createDiv({ cls: "aw-db-tile-ring" });
-		const svg = ring.createSvg("svg", { cls: "aw-db-tile-ring-svg", attr: { viewBox: "0 0 120 120", "aria-hidden": "true" } });
-		svg.createSvg("circle", { cls: "aw-db-tile-ring-track", attr: { cx: "60", cy: "60", r: "52" } });
-		if (meter) {
-			svg.createSvg("circle", {
-				cls: "aw-db-tile-ring-fill",
-				attr: { cx: "60", cy: "60", r: "52", pathLength: "100", "stroke-dasharray": "100", "stroke-dashoffset": (100 - meter.fill * 100).toFixed(2) },
-			});
-		}
-		// 大数字在环中心＝按读数长度分档缩字号（「1,234,567」九字符也要放进环里不破圆）
-		const vCls = v.length >= 9 ? "aw-db-tile-v is-len-xl" : v.length >= 7 ? "aw-db-tile-v is-len-l" : "aw-db-tile-v";
-		ring.createDiv({ text: v, cls: vCls });
+		// v0.4.24+ 形状区＝「一义一形」（用户选定方案 A；**全书进度那枚用户要求改回 v0.4.23 圆环**）：按 tone 分派＝全书进度圆环/章节数点阵/今日码字水位计/总字数半圆表盘
+		this.renderTileShape(t, tone, v, meter ?? null);
 		if (sub) t.createDiv({ text: sub, cls: "aw-db-tile-sub" });
-		// v0.4.23+ 可编辑入口（用户要求＝在仪表盘上给计划总字数一个配置位）＝整卡可点＋标签行尾「改」小徽标（与「今日额度」行、「写作周期」条同一套模式）
+		// v0.4.23+ 可编辑入口（用户要求＝在仪表盘上给计划总字数一个配置位）＝整卡可点＋标签行尾「改」小徽标（与「今日码字」卡、「写作周期」条同一套模式）
 		let fullTip = tip ?? (sub ? `${k} ${v}\n${sub}` : `${k} ${v}`);
 		if (edit) {
 			t.addClass("is-clickable");
@@ -743,45 +818,146 @@ export class DashboardView extends ItemView {
 		if (fullTip) setTooltip(t, fullTip);
 	}
 
+	/** v0.4.24+ 数字卡形状分派＝「一义一形」（用户选定方案 A＝美化四枚圆环、分别用其它形状展示；
+	 *  **全书进度那枚用户要求改回 v0.4.23 圆环**、其余三枚换新形状）：章节数＝点阵格 · 今日码字＝水位计 · 总字数＝半圆表盘。
+	 *  配色沿用旧环口径：填充＝本卡自己的 tone（`--aw-db-tile-tone`，与大数字同色；圆环那枚仍走 `--aw-db-bar-fill` 统一色）、槽＝`--aw-db-bar-rest`（本章进度条浅色）；
+	 *  `meter` 为 null（分母不成立）＝只画空槽（空环/全暗点阵/空管/空弧），数字与副行照旧 */
+	private renderTileShape(t: HTMLElement, tone: "chars" | "count" | "today" | "progress", v: string, meter: DashboardProgress | null): void {
+		switch (tone) {
+			case "progress":
+				this.tileRingShape(t, v, meter);
+				break;
+			case "count":
+				this.tileMatrixShape(t, v, meter);
+				break;
+			case "today":
+				this.tileTubeShape(t, v, meter);
+				break;
+			case "chars":
+				this.tileDialShape(t, v, meter);
+				break;
+		}
+	}
+
+	/** 大数字字号按读数长度分档＝「1,234,567」九字符也塞得进各自形状（环没了、分档规则沿用） */
+	private tileVClass(v: string): string {
+		return v.length >= 9 ? "aw-db-tile-v is-len-xl" : v.length >= 7 ? "aw-db-tile-v is-len-l" : "aw-db-tile-v";
+	}
+
+	/** v0.4.24+ ①「全书进度」＝保留 v0.4.23 圆环进度（用户要求＝改回去；其余三枚换新形状）。
+	 *  SVG 槽环＋填充弧，`pathLength="100"` 归一化＝dashoffset 直接按百分比算（沿用已验收几何）；大数字居中在环里、按读数长度分档缩字号 */
+	private tileRingShape(t: HTMLElement, v: string, meter: DashboardProgress | null): void {
+		const shape = t.createDiv({ cls: "aw-db-tile-shape is-ring" });
+		const ring = shape.createDiv({ cls: "aw-db-tile-ring" });
+		const svg = ring.createSvg("svg", { cls: "aw-db-tile-ring-svg", attr: { viewBox: "0 0 120 120", "aria-hidden": "true" } });
+		svg.createSvg("circle", { cls: "aw-db-tile-ring-track", attr: { cx: "60", cy: "60", r: "52" } });
+		if (meter) {
+			svg.createSvg("circle", {
+				cls: "aw-db-tile-ring-fill",
+				attr: { cx: "60", cy: "60", r: "52", pathLength: "100", "stroke-dasharray": "100", "stroke-dashoffset": (100 - meter.fill * 100).toFixed(2) },
+			});
+		}
+		ring.createDiv({ text: v, cls: this.tileVClass(v) });
+	}
+
+	/** v0.4.24+ ②「章节数」＝点阵格（10×3＝30 枚小圆角方块）：章是离散计数＝「点亮几格」表达达标率（达标章÷估算总章数），
+	 *  越接近计划灯越亮；meter=null（没有每章目标）＝全暗＝空态 */
+	private tileMatrixShape(t: HTMLElement, v: string, meter: DashboardProgress | null): void {
+		const shape = t.createDiv({ cls: "aw-db-tile-shape is-matrix" });
+		shape.createDiv({ text: v, cls: this.tileVClass(v) });
+		const grid = shape.createDiv({ cls: "aw-db-matrix" });
+		const lit = meter ? Math.round(meter.fill * TILE_MATRIX_CELLS) : 0;
+		for (let i = 0; i < TILE_MATRIX_CELLS; i++) {
+			grid.createDiv({ cls: i < lit ? "aw-db-matrix-cell is-lit" : "aw-db-matrix-cell" });
+		}
+	}
+
+	/** v0.4.24+ ③「今日码字」＝竖立「水位计」：今日任务＝把水加满；管口一条橙色虚线＝日更及格线
+	 *  （与柱状图橙虚线同源同色 `--aw-db-color-pass`）；水位漫过及格线＝管口亮光环（is-reached）；右侧小字报及格线值＝一眼知道「还差多少到顶」 */
+	private tileTubeShape(t: HTMLElement, v: string, meter: DashboardProgress | null): void {
+		const shape = t.createDiv({ cls: "aw-db-tile-shape is-tube" });
+		const tube = shape.createDiv({ cls: "aw-db-tube" });
+		if (meter?.reached) tube.addClass("is-reached");
+		tube.createDiv({ cls: "aw-db-tube-cap" });
+		if (meter) {
+			tube.createDiv({ cls: "aw-db-tube-fill", attr: { style: `height: ${(meter.fill * 100).toFixed(2)}%` } });
+		}
+		const side = shape.createDiv({ cls: "aw-db-tube-side" });
+		side.createDiv({ text: v, cls: this.tileVClass(v) });
+		if (meter) side.createDiv({ text: `及格线 ${meter.target.toLocaleString()} 字`, cls: "aw-db-tube-note" });
+	}
+
+	/** v0.4.24+ ④「总字数」＝半圆仪表盘（gauge）：占比＝表盘读数；填充弧＝纯文字占比（不含标点 ÷ 含标点），
+	 *  `pathLength="100"` 归一化＝dashoffset 直接按百分比算（沿用旧环已验收几何）；大数字坐在弧心底部居中 */
+	private tileDialShape(t: HTMLElement, v: string, meter: DashboardProgress | null): void {
+		const shape = t.createDiv({ cls: "aw-db-tile-shape is-dial" });
+		const svg = shape.createSvg("svg", { cls: "aw-db-dial-svg", attr: { viewBox: "0 0 120 66", "aria-hidden": "true" } });
+		svg.createSvg("path", { cls: "aw-db-dial-track", attr: { d: DIAL_ARC_PATH } });
+		if (meter) {
+			svg.createSvg("path", {
+				cls: "aw-db-dial-fill",
+				attr: { d: DIAL_ARC_PATH, pathLength: "100", "stroke-dasharray": "100", "stroke-dashoffset": (100 - meter.fill * 100).toFixed(2) },
+			});
+		}
+		shape.createDiv({ text: v, cls: this.tileVClass(v) });
+	}
+
 	/**
 	 * v0.4.21+「全书体量」条（B＋C）＝一根横条看全书结构：
 	 * 段＝卷（宽＝该卷字数占比、当前卷描边、未归卷段单独着色）／格＝章（宽＝该章字数占比、深浅＝字数 vs 每章目标）／
 	 * 段内小三角＝当前章位置；上方一行同名标签按同一占比排布＝段名可读又能截断。几何全在 `buildDashboardStructure`（有单测）。
+	 * **v0.4.24+ 应要求＝「卷状态」区块并入本条**：有卷时每卷加一圈带边框的「卷格子」包住章格子（`is-frame`，悬停边框＝卷名/章数/字数/占全书%），
+	 * 最窄卷格＝与条同高的方形（CSS `min-width: var(--aw-db-struct-h)`）；`renderVolumes`/`volumeRow` 已删。
 	 */
 	private renderStructureBar(parent: HTMLElement, m: DashboardModel): void {
 		const st = buildDashboardStructure(m);
 		if (!st.segments.length) return; // 新书一章都没有＝不画条（数字卡已说明状态）
 		const wrap = parent.createDiv({ cls: "aw-db-struct" });
-		// 格子极窄时（几百章）每格 1px 内描边＝整条变梳齿＝密集模式撤掉格间细线（段间 3px 缝仍在＝卷的边界照样读得出）
+		// 格子极窄时（几百章）每格 1px 内描边＝整条变梳齿＝密集模式撤掉格间细线（段间 6px 缝仍在＝卷的边界照样读得出）
 		wrap.toggleClass("is-dense", m.chapterCount > 48);
-		// v0.4.21+ 全局美化＝说明文字拆「标题＋一句短提示」并限一行，完整口径挪进 tip（原来两行灰字压在条上面＝头重）
+		// v0.4.24+ 稀疏模式：章少＝章格等宽且横向铺满全条（见 STRUCT_SPARSE_CELLS 注释）；与 is-dense 互斥（≤20 vs >48）
+		const sparse = m.chapterCount > 0 && m.chapterCount <= STRUCT_SPARSE_CELLS;
+		wrap.toggleClass("is-sparse", sparse); // 等宽均分写在 CSS（`.is-sparse .aw-db-struct-cell`＝no-static-styles-assignment 不许内联静态 flex）
+		// v0.4.21+ 全局美化＝说明文字拆「标题＋一句短提示」并限一行，完整口径挪进 tip；
+		// v0.4.24+ 应要求再改＝「段＝卷 · 格＝章…」那句删掉（完整口径 tip 里都有），四档颜色图例从条底下上搬进标题行、紧跟「全书体量」
 		const cap = wrap.createDiv({ cls: "aw-db-struct-cap" });
 		cap.createSpan({ text: "全书体量", cls: "aw-db-struct-cap-k" });
-		cap.createSpan({
-			text: `段＝卷 · 格＝章 · 深浅＝字数对比每章目标${st.chapterTargetWords > 0 ? `（${st.chapterTargetWords.toLocaleString()} 字）` : ""} · ▾＝当前章${this.src.openChapter ? " · 单击格子＝打开该章" : ""}`,
-			cls: "aw-db-struct-hint",
-		});
-		setTooltip(cap, "全书体量条：一段＝一卷（段宽＝该卷字数占全书的比例）、段内每格＝一章（格宽＝该章字数占比）、格子深浅＝本章字数对比每章目标（未写／未达目标／达标／超两倍四档）、小三角＝当前章位置。未归卷章节排最前、画成灰段。");
+		const legend = cap.createDiv({ cls: "aw-db-struct-legend" });
+		for (const [cls, text] of [["is-empty", "未写"], ["is-short", "未达目标"], ["is-done", "达标"], ["is-over", "超两倍"]] as [string, string][]) {
+			const item = legend.createSpan({ cls: "aw-db-struct-leg-item" });
+			item.createSpan({ cls: `aw-db-struct-leg-swatch ${cls}` });
+			item.appendText(text);
+		}
+		setTooltip(cap, "全书体量条：一段＝一卷、段宽＝该卷字数占全书的比例；有卷时每卷一圈带边框的「卷格子」包住里面的章格子（鼠标放在边框上＝该卷的卷名／章数／字数／占全书比例，原「卷状态」区块已并入这里）、最窄的卷格也与高度同宽。段内每格＝一章（格宽＝该章字数占比；章很少时＝等宽方格，字数状态看颜色）、格子深浅＝本章字数对比每章目标（未写／未达目标／达标／超两倍四档）、小三角＝当前章位置。未归卷章节排最前、画成灰段；空卷也画＝没有格子的方形空格子（宽＝条高），悬停边框看卷信息。");
 		// 只有一段（无卷模式／只有一卷）＝标签行写的就是条本身的意思（「全书」），撤掉一行
 		const showLabels = st.segments.length > 1;
 		const labels = showLabels ? wrap.createDiv({ cls: "aw-db-struct-labels" }) : null;
 		const bar = wrap.createDiv({ cls: "aw-db-struct-bar" });
 		for (const seg of st.segments) {
 			const grow = (seg.share * 1000).toFixed(3);
-			const tip = `${seg.label} · ${String(seg.chapterCount)} 章 · ${seg.words.toLocaleString()} 字`; // 标签与色块共用同一份 tip
+			// v0.4.24+ 卷格子＝有卷时每卷一圈边框包住章格子（无卷模式的 flat 段与未归卷灰段不加框）；
+			// tip 增补「占全书%·当前卷」＝原「卷状态」区块的信息并入悬停（用户要求＝合并进格子）
+			const framed = seg.kind === "volume";
+			const tip = `${seg.label} · ${String(seg.chapterCount)} 章 · ${seg.words.toLocaleString()} 字 · 占全书 ${String(Math.round(seg.share * 100))}%${framed && seg.active ? " · 当前卷" : ""}`; // 标签与色块共用同一份 tip
+			// 稀疏模式＝段/标签按章数分宽（卷格长度按里面内容算、横向铺满全条）；章多＝按字数占比
+			const segGrow = sparse ? String(Math.max(seg.chapterCount, 1)) : grow;
 			const lb = labels ? labels.createDiv({ cls: `aw-db-struct-label${seg.active ? " is-current" : ""}` }) : null;
 			if (lb) {
-				lb.style.flexGrow = grow;
+				lb.style.flexGrow = segGrow;
 				// 段太窄就不写段名（写进去＝省略号只剩一个残字符、看着像乱码）；条上的色块＋悬停 tip 仍然认得出来
 				if (seg.share >= STRUCT_LABEL_MIN_SHARE) lb.setText(seg.label);
 				setTooltip(lb, tip);
 			}
-			const s = bar.createDiv({ cls: `aw-db-struct-seg${seg.kind === "ungrouped" ? " is-ungrouped" : ""}${seg.active ? " is-current" : ""}` });
-			s.style.flexGrow = grow;
+			const s = bar.createDiv({ cls: `aw-db-struct-seg${framed ? " is-frame" : ""}${seg.kind === "ungrouped" ? " is-ungrouped" : ""}${seg.active ? " is-current" : ""}` });
+			s.style.flexGrow = segGrow;
 			setTooltip(s, tip);
 			for (const cell of seg.cells) {
 				const c = s.createDiv({ cls: `aw-db-struct-cell is-${cell.heat}${cell.active ? " is-current" : ""}` });
-				c.style.flexGrow = (cell.share * 1000).toFixed(3);
+				// v0.4.24+ 稀疏模式＝**等宽方格**（整改：格宽＝字数占比的旧语义在章少时翻车——5 字的章占比 0.1%＝
+				// 150px 段里只剩 0.1px 的隐形细丝、「5 章」只露 3 块）：等宽＝点阵格语言，字数状态由颜色深浅＋tip 承担；
+				// 三轮整改＝`.is-sparse` 下 CSS `flex:1 1 0` 均分卷格全宽（原封顶 30px 靠左＝右侧留空，用户要求格子横向占满）；
+				// 章多＝维持字数占比宽（宽＝体量语义）
+				if (!sparse) c.style.flexGrow = (cell.share * 1000).toFixed(3);
 				const info = `第${String(cell.num)}章 ${cell.title || "未命名"} · ${cell.words.toLocaleString()} 字${st.chapterTargetWords > 0 ? `（目标 ${st.chapterTargetWords.toLocaleString()}）` : ""}`;
 				if (this.src.openChapter) this.bindChapterOpen(c, cell.key, `${info} · 单击打开该章正文`); // v0.4.21+ 格子＝可点（悬停给章节名＋字数，单击开正文）
 				else setTooltip(c, info);
@@ -790,12 +966,6 @@ export class DashboardView extends ItemView {
 				const mk = s.createDiv({ cls: "aw-db-struct-marker" });
 				mk.style.left = `${(seg.marker * 100).toFixed(3)}%`;
 			}
-		}
-		const legend = wrap.createDiv({ cls: "aw-db-struct-legend" });
-		for (const [cls, text] of [["is-empty", "未写"], ["is-short", "未达目标"], ["is-done", "达标"], ["is-over", "超两倍"]] as [string, string][]) {
-			const item = legend.createSpan({ cls: "aw-db-struct-leg-item" });
-			item.createSpan({ cls: `aw-db-struct-leg-swatch ${cls}` });
-			item.appendText(text);
 		}
 	}
 
@@ -833,26 +1003,34 @@ export class DashboardView extends ItemView {
 		const body = m ? this.section("码字统计", "feather") : this.typingEl;
 		if (!body) return;
 		this.typingEl = body;
+		if (m) {
+			// v0.4.24+ 应要求＝「写作节奏」行搬进区块标题行：宿主＝标题 h2 的末端挂位（section() 的 DOM＝h2＋body div＝body 的前一个兄弟即 h2）；
+			//  标题行整行可点＝折叠，节奏块上 stopPropagation＝点它不误触折叠
+			const head = body.previousElementSibling;
+			this.rhythmHostEl = head && head.instanceOf(HTMLElement) ? head.createDiv({ cls: "aw-db-sec-rhythm" }) : null;
+			this.rhythmHostEl?.addEventListener("click", (ev) => ev.stopPropagation());
+		}
 		// 定时刷新/换粒度重绘前先记住图表横向位置，重绘后还原（换粒度/切书由 chartScrollLeft=null 接管）
 		if (this.chartScrollEl && this.chartScrollEl.isConnected) this.chartScrollLeft = this.chartScrollEl.scrollLeft;
 		this.chartScrollEl = null;
 		body.empty();
 		const t = this.typing;
+		// v0.4.24+ 节奏行在标题行里、不随 body.empty() 消失＝每轮先清空再画（无记录/读取失败时标题行不留旧数）
+		this.rhythmHostEl?.empty();
+		if (this.rhythmHostEl && t) this.renderRhythm(this.rhythmHostEl, buildDashboardRhythm(t, Date.now()));
 		if (!t) {
 			body.createDiv({ text: "无法读取码字统计：尚未激活小说或《码字记录.md》读取失败。", cls: "aw-db-empty" });
 			return;
 		}
-		// v0.4.21+「写作节奏」一行搬进本块（原来在「当前状态」里）＝跟柱状图同源同口径，10 秒定时刷新时一起重绘
-		this.renderRhythm(body, buildDashboardRhythm(t, Date.now()));
-		// v0.4.21+ 今日额度进度条＝吃《码字记录.md》按天聚合＝放本块顶部跟节奏行一起 10 秒重绘（近 30 天热力条已删＝及格线进了柱图）
-		this.renderDailyBar(body, t);
+		// v0.4.24+ 应要求＝「每日额度」横条整条删除：额度设置入口改挂「小说状态」的「今日码字」卡（整卡可点＝弹设置）；
+		// 及格线读数本来就在水位计（分母＝日更及格线）与柱图橙虚线里＝这块不再重复画一根条
 		this.renderChart(body); // v0.4.19+：码字统计只保留柱状图，不再显示文字读数
 	}
 
 	/**
-	 * 码字柱状图（v0.4.19+）：三项指标同图不同色；x＝时间（书创建日→今天），y＝该粒度综合值。
+	 * 码字柱状图（v0.4.19+）：三项指标同图不同色；x＝时间（书创建日→今天→未来等长空桶，v0.4.24+ 起），y＝该粒度综合值。
 	 * 左轴＝字数（只给“码字”柱），右轴＝分钟（码字时长/摸鱼时长共用）；周/月粒度＝桶内逐天求和。
-	 * 横向滚动；默认滚到最近 20 个时间桶（日粒度即最近 20 天），定时刷新保留滚动位置。
+	 * 横向滚动；**v0.4.24+ 默认今天居中**（横轴含未来等长空桶＝当前日期在中间，应要求），定时刷新保留滚动位置。
 	 */
 	private renderChart(parent: HTMLElement): void {
 		if (!this.typing) return;
@@ -951,7 +1129,13 @@ export class DashboardView extends ItemView {
 			el.setCssStyles({ width: `${String(slot)}px` });
 		}
 		this.chartAxis(main, maxMin, false);
-		const target = this.chartScrollLeft ?? Math.max(0, scroll.scrollWidth - slot * 20);
+		// v0.4.24+ 应要求＝默认定位「今天居中」（横轴含未来空桶＝今天本就是全轴正中那桶；原来默认定位最近 20 天＝轴尾）
+		const nowMs = Date.now();
+		let todayIdx = 0;
+		for (let i = 0; i < buckets.length; i++) if (buckets[i].startMs <= nowMs) todayIdx = i;
+		const viewport = scroll.clientWidth || scroll.offsetWidth || 640;
+		const centered = todayIdx * slot + slot / 2 - viewport / 2;
+		const target = this.chartScrollLeft ?? Math.max(0, centered);
 		this.chartScrollLeft = target;
 		scroll.scrollLeft = target;
 		window.requestAnimationFrame(() => { if (scroll.isConnected) scroll.scrollLeft = target; }); // 首帧宽度未定兜底
@@ -973,7 +1157,7 @@ export class DashboardView extends ItemView {
 			item,
 			this.dailyTarget > 0
 				? `横线＝本书日更额度（《故事状态.md》daily_words）· 命令「设置日更额度」可改`
-				: `横线＝默认及格线 ${pass.toLocaleString()} 字（本书还没设日更额度）· 点「今日额度」行或命令「设置日更额度」可改`,
+				: `横线＝默认及格线 ${pass.toLocaleString()} 字（本书还没设日更额度）· 点「今日码字」卡或命令「设置日更额度」可改`,
 		);
 	}
 
@@ -995,32 +1179,6 @@ export class DashboardView extends ItemView {
 		const h = pct <= 0 ? 0 : Math.max(1.5, Math.min(100, pct));
 		bar.setCssStyles({ height: `${h.toFixed(2)}%` });
 		if (background) bar.setCssStyles({ background });
-	}
-
-	private renderVolumes(m: DashboardModel): void {
-		if (!m.useVolumes) return; // v0.4.19+ 无卷模式（纯「书籍 → 章节」扁平结构）＝整块不显示
-		const body = this.section("卷状态", "layers");
-		if (!m.volumes.length) {
-			body.createDiv({ text: "还没有卷：可在写字台「书籍列表」标题右键「新建卷…」创建。", cls: "aw-db-empty" });
-			return;
-		}
-		const list = body.createDiv({ cls: "aw-db-list" });
-		for (const v of m.volumes) this.volumeRow(list, v);
-		if (m.unassignedChapters) {
-			body.createDiv({ text: `另有 ${String(m.unassignedChapters)} 章未归卷 · ${m.unassignedWords.toLocaleString()} 字`, cls: "aw-db-note" });
-		}
-	}
-
-	private volumeRow(parent: HTMLElement, v: DashboardModel["volumes"][number]): void {
-		const row = parent.createDiv({ cls: `aw-db-row${v.active ? " is-current" : ""}` });
-		const top = row.createDiv({ cls: "aw-db-row-top" });
-		const pct = Math.max(0, Math.min(1, v.share));
-		top.createSpan({ text: v.name, cls: "aw-db-row-main" });
-		// 每卷的占比只在「全书体量」条上画一次（段的宽度）＝这里把数字并进副行，不再重复一根条。
-		// 用户口径（v0.4.21+）：这根占比条只在无卷模式才画；无卷模式整块不显示（renderVolumes 提前 return）＝实际不画。
-		top.createSpan({ text: `${String(v.chapters)} 章 · ${v.words.toLocaleString()} 字 · 占 ${String(Math.round(pct * 100))}%`, cls: "aw-db-row-meta" });
-		if (v.active) top.createSpan({ text: "当前", cls: "aw-db-badge" });
-		setTooltip(row, `${v.name} · ${String(v.chapters)} 章 · ${v.words.toLocaleString()} 字 · 占全书 ${String(Math.round(pct * 100))}%`);
 	}
 
 	/** v0.4.21+「伏笔台账」＝《伏笔.md》全部条目按阅读序：先报总数/待回收/已回收，再逐条列「章节 · 角色 · 事由」；点条目＝打开埋设章、行尾按钮＝改回收状态 */
@@ -1051,7 +1209,19 @@ export class DashboardView extends ItemView {
 		const pending = rows.filter((r) => !r.done).length;
 		const doneCount = rows.length - pending;
 		if (pending === 0) this.fsPendingOnly = false; // 没有待回收条目时清掉筛选态＝否则切书后会把整列表藏空
-		const head = body.createDiv({ cls: "aw-db-fs-meta" });
+		// v0.4.24+ 应要求＝「共 N 条 · 待回收…」这行搬进「伏笔台账」区块标题行、紧跟标题（与「小说状态」徽章行同一套路数）：
+		// 宿主＝标题 h2（has-cur 类撤标题推挤 auto margin）；容器 stopPropagation＝点筛选/打开链接不误触折叠；
+		// 回收后就地重绘走 redrawForeshadows（只 empty body）＝meta 挂 h2 里不随 body.empty() 消失、每轮先摘旧的再画
+		if (!this.fsMetaEl || !this.fsMetaEl.isConnected) {
+			const secHead = body.previousElementSibling;
+			if (secHead && secHead.instanceOf(HTMLElement)) {
+				secHead.classList.add("has-cur");
+				this.fsMetaEl = secHead.createDiv({ cls: "aw-db-fs-meta" });
+			} else this.fsMetaEl = body.createDiv({ cls: "aw-db-fs-meta" }); // 异常路径＝回落画在 body 顶部
+			this.fsMetaEl.addEventListener("click", (ev) => ev.stopPropagation());
+		}
+		this.fsMetaEl.empty();
+		const head = this.fsMetaEl;
 		head.createSpan({ text: `共 ${String(rows.length)} 条 · 待回收 ${String(pending)} · 已回收 ${String(doneCount)}`, cls: "aw-db-fs-count" });
 		let list: HTMLElement | null = null; // 筛选 chip 在列表之前创建＝点击时闭包取到下面赋值的列表
 		if (pending > 0 && doneCount > 0) {
@@ -1155,11 +1325,13 @@ export class DashboardView extends ItemView {
 		this.atlasSceneCard(grid, sceneRows, ah);
 	}
 
-	/** 缩略图卡片骨架：标题＋计数副标题＋图形区（三张卡宽高口径一致，靠 CSS flex 平分/换行）；双击＝打开对应常驻面板 */
+	/** 缩略图卡片骨架：标题＋计数副标题＋图形区（三张卡宽高口径一致，靠 CSS flex 平分/换行）；
+	 *  **v0.4.24+ 应要求＝单击打开对应常驻面板**（原双击＝用户反馈操作不一致：事件/人物关系的行都是单击定位，
+	 *  场景卡空着时只剩卡片可点、就得双击才开得动——统一成单击；行的单击定位不受影响＝行上 stopPropagation） */
 	private atlasCard(parent: HTMLElement, kind: DashboardPanelKind, title: string, sub: string): HTMLElement {
 		const card = parent.createDiv({ cls: "aw-db-atlas-card" });
-		setTooltip(card, `双击打开${PANEL_LABEL[kind]}面板`);
-		card.addEventListener("dblclick", () => this.src.openPanel?.(kind));
+		setTooltip(card, `单击打开${PANEL_LABEL[kind]}面板`);
+		card.addEventListener("click", () => this.src.openPanel?.(kind));
 		const head = card.createDiv({ cls: "aw-db-atlas-head" });
 		const ico = head.createSpan({ cls: "aw-db-atlas-icon" });
 		setIcon(ico, PANEL_ICON[kind]);
@@ -1170,7 +1342,7 @@ export class DashboardView extends ItemView {
 
 	/**
 	 * v0.4.21+「人物关系」缩略图＝**列表**（原来是力导向小关系网＝看不清也点不中人，应要求改成跟「事件」同一形态）：
-	 * 一行一个人物＝色点＋关系对象数＋名字，按对象数从多到少（枢纽在前）；
+	 * 一行一个人物＝色点＋关系对象数＋**度条形（v0.4.24+ 美化＝条数÷最大条数的迷你横条，枢纽满格最深、孤点空槽）**＋名字，按对象数从多到少（枢纽在前）；
 	 * **单击一行＝打开人物关系面板并定位到那个人物**（`DashboardSource.openRelationshipChar` → main → `RelationshipView.revealCharacter`）。
 	 * 副标题的「N 人未挂钩」＝只在《人物.md》登记、从没进过任何一条关系的人物＝他们**不在列表里**（面板里既无节点也无卡片＝跳过去也找不到）。
 	 */
@@ -1184,19 +1356,28 @@ export class DashboardView extends ItemView {
 			return;
 		}
 		const list = box.createDiv({ cls: "aw-db-atlas-events" }); // 与事件列表同一套容器/行样式＝两块形态一致（代码重用）
+		// v0.4.24+ 美化（方案 A「一卡一形」第二块＝人物关系·度条形）：「N 条」标签后垫一根迷你横条＝条数÷最大条数
+		//  （buildDashboardCharRows 已按条数降序＝首行枢纽必满格）；填充不透明度随比例走（枢纽最深、末位最浅）；孤点（0 条）＝槽空灰不画填充
+		const maxDeg = chars[0]?.degree ?? 0;
 		for (const c of chars.slice(0, ATLAS_LIST_LIMIT)) {
 			const row = list.createDiv({ cls: "aw-db-atlas-ev" });
 			const dot = row.createSpan({ cls: "aw-db-atlas-evdot" });
 			dot.setCssStyles({ background: c.degree ? "var(--interactive-accent)" : "var(--text-faint)" });
 			row.createSpan({ text: c.degree ? `${String(c.degree)} 条` : "孤点", cls: "aw-db-atlas-evtime" });
 			row.createSpan({ text: c.name, cls: "aw-db-atlas-evname" });
+			// v0.4.24+ 度条形（美化方案 A 第二块＋整改＝原来夹在数字和名字中间把行切成三段、名字被挤）：
+			// 移到行尾右对齐（CSS margin-left:auto）＝名字左靠获得最大空间、所有条形右缘对齐成一列＝长短对比一眼扫完
+			const bar = row.createSpan({ cls: "aw-db-atlas-relbar" });
+			if (c.degree && maxDeg > 0) {
+				const ratio = c.degree / maxDeg;
+				bar.createSpan().setCssStyles({ width: `${(ratio * 100).toFixed(1)}%`, opacity: (0.45 + 0.55 * ratio).toFixed(2) });
+			}
 			setTooltip(row, c.degree ? `单击在人物关系面板中定位「${c.name}」` : `「${c.name}」只出现在「单角色」条目里＝还没有对手人物（关系图里是虚线孤点），单击仍可定位`);
 			row.addEventListener("click", (ev) => {
 				ev.stopPropagation(); // 卡片本身没有单击动作＝这里拦下，语义清晰
 				if (this.src.openRelationshipChar) this.src.openRelationshipChar(c.name);
 				else this.src.openPanel?.("relationship");
 			});
-			row.addEventListener("dblclick", (ev) => ev.stopPropagation()); // 连点两下＝只做两次定位，不触发卡片的「双击打开面板」（那会刷新面板、把定位高亮洗掉）
 		}
 		if (chars.length > ATLAS_LIST_LIMIT) box.createDiv({ text: `仅列前 ${String(ATLAS_LIST_LIMIT)} 人（共 ${String(chars.length)} 人）。`, cls: "aw-db-note" });
 	}
@@ -1236,12 +1417,13 @@ export class DashboardView extends ItemView {
 				if (this.src.openScene) this.src.openScene(s.id, s.name);
 				else this.src.openPanel?.("scene");
 			});
-			row.addEventListener("dblclick", (ev) => ev.stopPropagation()); // 连点两下＝只做两次定位，不触发卡片的「双击打开面板」（那会刷新面板、把定位高亮洗掉）
 		}
 		if (scenes.length > ATLAS_LIST_LIMIT) box.createDiv({ text: `仅列前 ${String(ATLAS_LIST_LIMIT)} 个（共 ${String(scenes.length)} 个）。`, cls: "aw-db-note" });
 	}
 
-	/** 事件缩略图：按时间点（年→月→日）升序的极简纵向列表，色点走时间线面板的泳道配色 */
+	/** 事件缩略图：按时间点（年→月→日）升序的极简纵向列表，色点走时间线面板的泳道配色；
+	 *  **v0.4.24+ 美化（方案 A「一卡一形」第一块＝事件）＝时间轴主干**：列表容器挂 `.aw-db-atlas-tl` 变体类，
+	 *  CSS 在每行色点 x 位置画竖线段、相邻行连成一根脊（首行只画下半、末行只画上半＝脊严格介于首末色点圆心之间） */
 	private atlasTlCard(parent: HTMLElement, src: TlRow[], ah: DashboardAtlasHealth): void {
 		const rows = src.slice();
 		const sub = rows.length ? `${String(rows.length)} 条${ah.tlCoarseTime ? ` · ${String(ah.tlCoarseTime)} 条只写到年` : ""}` : "";
@@ -1251,22 +1433,29 @@ export class DashboardView extends ItemView {
 			return;
 		}
 		rows.sort((a, b) => timelinePointEpochMs(a) - timelinePointEpochMs(b));
-		const list = box.createDiv({ cls: "aw-db-atlas-events" });
+		const list = box.createDiv({ cls: "aw-db-atlas-events aw-db-atlas-tl" }); // 基类＝三块共用行样式；`-tl`＝事件块专属时间轴主干（见方法注释）
+		// v0.4.24+ 时间列缩略（美化整改＝「2139-03-12」10 个字符吃掉半张卡、事件名全被截断）：
+		//  日常态只显示「MM-DD」；跨年书只在每年第一条前缀年份（「2139·03-12」）＝年份信息不丢；只有月/年的粗时间点不加前缀（缩略文本本身就是年/月）；完整日期挂悬停 tip
+		let lastYear = Number.NaN;
 		for (const r of rows.slice(0, ATLAS_LIST_LIMIT)) {
 			const name = tlRowName(r) || "未命名事件";
 			const row = list.createDiv({ cls: "aw-db-atlas-ev" });
 			const dot = row.createSpan({ cls: "aw-db-atlas-evdot" });
 			dot.setCssStyles({ background: tlLaneStyle(r.laneIndex).color });
-			row.createSpan({ text: timelineTimeText(r), cls: "aw-db-atlas-evtime" });
+			const year = Math.trunc(r.time);
+			const yearChanged = year !== lastYear;
+			lastYear = year;
+			const timeText = r.month == null ? String(r.time) : yearChanged ? `${String(r.time)}·${timelineTimeTextShort(r)}` : timelineTimeTextShort(r);
+			row.createSpan({ text: timeText, cls: "aw-db-atlas-evtime" });
 			row.createSpan({ text: name, cls: "aw-db-atlas-evname" });
 			// v0.4.21+ 单条事件＝单击跳到时间线面板里的那一条（与场景面板「🕐」区同一入口；无名条目按详情首行匹配）
-			setTooltip(row, "单击在时间线面板中定位该事件");
+			// v0.4.24+ 应要求＝tip 换成「完整日期＋事件名」（原来那句点击提示人人皆知、占位没信息量；行本身悬停已有强调色反馈）
+			setTooltip(row, `${timelineTimeText(r)} ${name}`);
 			row.addEventListener("click", (ev) => {
 				ev.stopPropagation(); // 卡片本身没有单击动作＝这里拦下，语义清晰（将来卡片加单击也不串味）
 				if (this.src.openTimelineEvent) this.src.openTimelineEvent(name);
 				else this.src.openPanel?.("timeline");
 			});
-			row.addEventListener("dblclick", (ev) => ev.stopPropagation()); // 连点两下＝只做两次上面的定位，不触发卡片的「双击打开面板」（那会刷新面板、把定位高亮洗掉）
 		}
 		if (rows.length > ATLAS_LIST_LIMIT) box.createDiv({ text: `仅列前 ${String(ATLAS_LIST_LIMIT)} 条（共 ${String(rows.length)} 条）。`, cls: "aw-db-note" });
 	}
