@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { EDIT_MAX_EDITS, EDIT_MAX_FIND_CHARS, appendMdDoc, applyLiteralEdits, chatEditBackupDir, chatEditBlockReason, editOutcomeSummary, listH2Headings, renderEditDiff, updateMdSection } from "./doc_edit";
+import { EDIT_MAX_EDITS, EDIT_MAX_FIND_CHARS, appendMdDoc, applyLiteralEdits, chatEditBackupDir, chatEditBlockReason, editOutcomeSummary, listSectionHeadings, renderEditDiff, updateMdSection } from "./doc_edit";
 
 void test("applyLiteralEdits：唯一命中的字面替换成功并回报行号", () => {
 	const text = "# 世界观\n\n她转身离开。\n\n下一段。\n";
@@ -63,7 +63,7 @@ void test("updateMdSection：replace 换整节正文、append 只追加、标题
 	assert.ok(loose.ok && loose.heading === "力量体系" && loose.newText.includes("水。"));
 });
 
-void test("updateMdSection：merge_bullets 复用条目合并（既有正文一字不动）、无 H2/找不到小节回候选", () => {
+void test("updateMdSection：merge_bullets 只增不删（既有正文一字不动）、无 H2/找不到小节回候选", () => {
 	const doc = "## 规则\n- 已有A\n- 已有B\n\n## 其他\n正文\n";
 	const merged = updateMdSection(doc, "规则", "merge_bullets", "- 新增C\n多余说明行");
 	assert.ok(merged.ok, merged.error);
@@ -74,7 +74,33 @@ void test("updateMdSection：merge_bullets 复用条目合并（既有正文一�
 	assert.ok(noHead.error?.includes("H2"));
 	const miss = updateMdSection(doc, "不存在的小节名", "append", "x");
 	assert.ok(miss.error?.includes("规则") && miss.error?.includes("其他"));
-	assert.deepEqual(listH2Headings(doc), ["规则", "其他"]);
+	assert.deepEqual(listSectionHeadings(doc), ["规则", "其他"]);
+});
+
+void test("updateMdSection（v0.4.24+）：level=3 认 ### 子小节（#### 不算）、delete 整节删除、replace 空 body＝清空正文", () => {
+	const doc = "## 上卷\n\n### 甲节\n甲正文。\n\n### 乙节\n乙正文。\n\n#### 太深\n不算 H3。\n\n## 下卷\n尾。\n";
+	const r3 = updateMdSection(doc, "甲节", "replace", "新甲。", 3);
+	assert.ok(r3.ok, r3.error);
+	assert.ok(r3.heading === "甲节" && r3.newText.includes("### 甲节\n新甲。"));
+	assert.ok(r3.newText.includes("### 乙节\n乙正文。") && r3.newText.includes("## 下卷"));
+	assert.ok(updateMdSection(doc, "太深", "replace", "x", 3).ok === false, "#### 不是 level=3 的小节");
+	// delete：整节连标题删除，后邻 ### 乙节 顶上来；其余内容一字不动
+	const del = updateMdSection(doc, "甲节", "delete", "", 3);
+	assert.ok(del.ok, del.error);
+	assert.ok(!del.newText.includes("甲节") && !del.newText.includes("甲正文。"));
+	assert.ok(del.newText.includes("## 上卷") && del.newText.includes("### 乙节") && del.newText.includes("## 下卷"));
+	assert.equal(del.sectionPreview, "### 甲节\n甲正文。");
+	// replace 空 body＝清空该节正文、保留标题行（旧版要求写「（空）」字面量＝bug 已修）
+	const empty = updateMdSection(doc, "甲节", "replace", "");
+	assert.ok(!empty.ok, "level 默认 2：文档里没有 ## 甲节");
+	const empty3 = updateMdSection(doc, "甲节", "replace", "", 3);
+	assert.ok(empty3.ok, empty3.error);
+	assert.ok(empty3.newText.includes("### 甲节") && !empty3.newText.includes("甲正文。"));
+	assert.ok(empty3.newText.includes("### 乙节"), "只清空该节、别的节不受影响");
+	assert.equal(empty3.sectionPreview, "### 甲节");
+	// delete 默认 level=2：删 ## 节
+	const del2 = updateMdSection("## A\n甲\n\n## B\n乙\n", "A", "delete", "无视body");
+	assert.ok(del2.ok && !del2.newText.includes("## A") && del2.newText.includes("## B"));
 });
 
 void test("appendMdDoc：既有内容原样后置追加、空文档按正文起底", () => {

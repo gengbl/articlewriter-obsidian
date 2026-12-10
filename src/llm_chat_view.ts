@@ -2,7 +2,7 @@ import { ItemView, Notice, TFile, TFolder, WorkspaceLeaf } from "obsidian";
 import { filterEnabledLlmConfigs, type LlmConfigDoc, type PluginConfig, PLUGIN_LABEL, resolveChatToolsMode, selectEnabledLlmName } from "./plugin_config";
 import { chatStream, describeLlmError, normalizeBaseURL } from "./llm_client";
 import type { ChatToolCall, Message } from "./llm_client";
-import { CHAT_GENERATION_TOOLS, CHAT_TOOLS_PAYLOAD, CHAT_WRITING_TOOLS, MAX_TOOL_ROUNDS, MAX_TRUNCATION_CONTINUES, TOOL_RESULT_MAX_CHARS } from "./chat_tools";
+import { CHAT_DOC_EDIT_TOOLS, CHAT_GENERATION_TOOLS, CHAT_TOOLS_PAYLOAD, CHAT_WRITING_TOOLS, MAX_TOOL_ROUNDS, MAX_TRUNCATION_CONTINUES, TOOL_RESULT_MAX_CHARS } from "./chat_tools";
 import { isPureChatter } from "./chat_intent";
 import { pt, ptT } from "./prompts"; // v0.4.14+ 对话面板固定消息文案走 TASK_PROMPTS（SKILLS/系统提示词/对话面板/ 盘上可编辑）
 import { errMsg } from "./err";
@@ -613,8 +613,9 @@ export class LlmChatView extends ItemView {
 				messages.push({ role: "assistant", content: full || null, tool_calls: calls });
 				for (const c of calls) {
 					// v0.4.7+ 闲聊闸门：用户这条消息只是问候/寒暄（hi、你好、谢谢、你是谁…）时，写作与生成类命令一律不执行——
-					// 本地弱模型常把「hi」当指令、擅自启动「连续编写」这类改稿件/跑长流程的重命令；这里不跑执行器，回一段说明让模型转为询问意图
-					if ((CHAT_WRITING_TOOLS.includes(c.function.name) || CHAT_GENERATION_TOOLS.includes(c.function.name)) && isPureChatter(text)) {
+					// 本地弱模型常把「hi」当指令、擅自启动「连续编写」这类改稿件/跑长流程的重命令；这里不跑执行器，回一段说明让模型转为询问意图。
+					// v0.4.24+ 扩围：改文档类工具（edit_file/update_section/append_doc/四壳/undo）同样纳入闸门——确认框只是兜底，闸门在发起前就拦
+					if ((CHAT_WRITING_TOOLS.includes(c.function.name) || CHAT_GENERATION_TOOLS.includes(c.function.name) || CHAT_DOC_EDIT_TOOLS.includes(c.function.name)) && isPureChatter(text)) {
 						this.setStatus(`⛔ 已拦下工具 ${c.function.name}：这条消息只是问候/闲聊，没有执行指令`, true);
 						messages.push({
 							role: "tool",
@@ -929,7 +930,7 @@ export class LlmChatView extends ItemView {
 		return !!this.execTool && resolveChatToolsMode(this.getConf(), this.cfgs[this.activeIdx]) !== "off";
 	}
 
-	/** v0.4.18+ 会话状态行的工具调用状态标签：面板里直接看得到本轮会不会带 29 个工具定义
+	/** v0.4.18+ 会话状态行的工具调用状态标签：面板里直接看得到本轮会不会带全部工具定义
 	 *  （全局关／该模型覆盖关分开写明，省得为确认开关去翻设置页） */
 	private chatToolsLabel(): string {
 		if (!this.execTool) return "工具：不可用";

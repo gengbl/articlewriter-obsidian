@@ -194,6 +194,18 @@ void test("buildDashboardStructure：格宽＝段内字数占比；三角＝当�
 	assert.deepEqual(zero.segments[1].cells.map((c) => Number(c.share.toFixed(4))), [1]);
 });
 
+void test("buildDashboardStructure：格子着色达标线＝word_range 下限（v0.4.24+ 应要求＝与「章节数」卡达标判定同口径；缺下限回落中值）", () => {
+	const st = buildDashboardStructure(buildDashboardModel(detail({ chapterMinWords: 150 }), null));
+	assert.equal(st.metLineWords, 150);
+	const heatOf = (id: string): Array<[string, string]> => st.segments.find((s) => s.id === id)!.cells.map((c) => [c.key, c.heat]);
+	assert.deepEqual(heatOf("v1"), [["v1:1", "done"], ["v1:2", "short"]]); // 200 ≥ 150＝达标；50 < 150＝未达线（旧中值口径 200<4500 会全 short）
+	assert.deepEqual(heatOf("v2"), [["v2:1", "done"], ["v2:2", "short"]]);
+	// 下限缺失＝回落中值＝旧口径不变
+	const bare = buildDashboardStructure(buildDashboardModel(detail(), null));
+	assert.equal(bare.metLineWords, 4500);
+	assert.equal(bare.segments.find((s) => s.id === "v1")!.cells[0].heat, "short");
+});
+
 void test("dashboardCellHeat＝章节着色口径：0 字/不足目标/1~2 倍/超两倍；无目标不比", () => {
 	assert.equal(dashboardCellHeat(0, 4500), "empty");
 	assert.equal(dashboardCellHeat(4499, 4500), "short");

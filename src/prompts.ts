@@ -1896,10 +1896,16 @@ export function ptT(name: string, vars?: Record<string, string | number>): strin
 }
 
 // 对话面板【工具调用规则】＝前四条（身份/行动纪律）＋末条（工具名与读文件口径）两段拼一条：
-// 末条随工具表演进换代（V1 说「不存在 read_file」；v0.4.18+ 起 read_file 是真名＝换 V2），
+// 末条随工具表演进换代（V1 说「不存在 read_file」；v0.4.18+ 起 read_file 是真名＝换 V2；v0.4.24+ 起⑥换 V4＝delete/level/undo 口径），
 // 两段分开是为了给盘上已播种的旧文案做一次性换代（main.ts upgradeChatToolRulesSkill：只替换逐字未改的旧句）。
-const CHAT_TOOL_RULES_HEAD =
+
+/** 旧 HEAD（v0.4.7–v0.4.23 内置文案）：①只约束写作/生成类命令——只作盘上一次性换代的逐字锚点，不再进任何提示词 */
+export const CHAT_TOOL_RULES_HEAD_V1 =
 	"【工具调用规则】①用户这条消息若只是问候/寒暄/闲聊/能力询问（例如「hi」「你好」「谢谢」「你是谁」「你能做什么」），**不得调用任何写作类或生成类命令**（审阅本章、续写当前章、重写本章、按大纲创作章节、润色整章、去 AI 味、连续编写、生成世界观/策划指南/时间线/书籍大纲/卷大纲、从卷大纲生成章节都算）；只简短回应并问清用户想做什么，意图含糊就先问一句、不要先动手。②用户已明确下达动作指令时，需要查看稿件内容或执行写作/生成命令的，必须在本次回复中直接发起工具调用（tool_calls）完成，绝不能只输出「我先看看…」「接下来我将…」之类的意图文字就结束。③违反①的调用会被插件拦下并回一条拒绝结果，别反复重试。④若确实无法调用工具，请如实告知用户当前模型/服务不支持工具调用，并基于已有上下文作答。";
+
+/** 现用 HEAD（v0.4.24+）：①扩到改文档类工具（闲聊闸门同步扩围，见 chat_tools.CHAT_DOC_EDIT_TOOLS） */
+export const CHAT_TOOL_RULES_HEAD =
+	"【工具调用规则】①用户这条消息若只是问候/寒暄/闲聊/能力询问（例如「hi」「你好」「谢谢」「你是谁」「你能做什么」），**不得调用任何写作类、生成类或改文档类工具**（审阅本章、续写当前章、重写本章、按大纲创作章节、润色整章、去 AI 味、连续编写、生成世界观/策划指南/时间线/书籍大纲/卷大纲、从卷大纲生成章节，以及 edit_file／update_section／append_doc／delete_file／move_file／upsert_character／upsert_scene／upsert_timeline_entry／set_relationship 改文档、undo_last_doc_edit／restore_backup 撤销恢复都算）；只简短回应并问清用户想做什么，意图含糊就先问一句、不要先动手。②用户已明确下达动作指令时，需要查看稿件内容或执行写作/生成命令的，必须在本次回复中直接发起工具调用（tool_calls）完成，绝不能只输出「我先看看…」「接下来我将…」之类的意图文字就结束。③违反①的调用会被插件拦下并回一条拒绝结果，别反复重试。④若确实无法调用工具，请如实告知用户当前模型/服务不支持工具调用，并基于已有上下文作答。";
 
 /** 旧末条（v0.4.14–0.4.17 内置文案）：只用于盘上一次性换代时的逐字锚点，不再进任何提示词 */
 export const CHAT_TOOL_RULES_CLAUSE_V1 =
@@ -1909,9 +1915,14 @@ export const CHAT_TOOL_RULES_CLAUSE_V1 =
 export const CHAT_TOOL_RULES_CLAUSE_V2 =
 	"⑤**只能调用 tools 清单里列出的工具名**。读文件一律调 read_file(path=…)：书根相对路径（如 AI提示词/创作章节-write.md）、库内全路径、纯文件名都认，长文件会分段回你并说明「共 N 行、下一段从第 M 行起」，要后续内容就带 start_line 再调一次；读《世界观.md》《大纲.md》《人物关系.md》《时间线.md》《策划指南.md》《故事状态.md》这类内置文档也可用 read_doc(doc_name=…)。不存在 list_files / grep / write_file / open 这类通用 agent 工具名（调了会被拦下并回一条候选提示）。";
 
-/** v0.4.18+ 改文档工具上线新增的第⑥条（紧跟⑤）：先读后改、走最小范围编辑工具，禁止整篇覆盖 */
+/** v0.4.18+ 改文档工具上线新增的第⑥条（紧跟⑤）：先读后改、走最小范围编辑工具，禁止整篇覆盖。
+ *  v0.4.24+ 起只作盘上存量文件换代的逐字锚点（→V4），不再进新提示词 */
 export const CHAT_TOOL_RULES_CLAUSE_V3 =
 	"⑥要改文档的**一部分**（补一条设定、改一段、修个错字）：先 read_file 读到原文，再调 edit_file(path, edits=[{find,replace}])——find 必须是你刚读到的原文**逐字片段**且在全文唯一命中，命中 0 处或多处会被整批拒绝并回候选行号，这时补更多上下文重试而不是换写法；按小节改写用 update_section(path, heading, mode, body)（mode＝append／replace／merge_bullets），只往文末加内容用 append_doc；《人物.md》《场景.md》《时间线.md》《人物关系.md》优先用 upsert_character／upsert_scene／upsert_timeline_entry／set_relationship（锚点＝条目名，只改你给出的字段）。**这些改动插件都会弹确认框给用户看 ± 预览、用户点「应用改动」才落盘**，所以不用先在文字里问「我可以改吗」——直接发起调用，预览交给用户确认；不要用 save_content_to_file 去整篇覆盖既有文档（那会丢掉用户写过的内容），《故事状态.md》也不由这些工具改。";
+
+/** 现用第⑥条（v0.4.24+）：补 delete 模式／level=3 子小节／undo 撤销／delete_file 口径（与 CHAT_TOOLS 的工具定义同步） */
+export const CHAT_TOOL_RULES_CLAUSE_V4 =
+	"⑥要改文档的**一部分**（补一条设定、改一段、修个错字）：先 read_file 读到原文，再调 edit_file(path, edits=[{find,replace}])——find 必须是你刚读到的原文**逐字片段**且在全文唯一命中，命中 0 处或多处会被整批拒绝并回候选行号，这时补更多上下文重试而不是换写法；按小节改写用 update_section(path, heading, mode, body)（mode＝append／replace／merge_bullets／delete；level＝3 时锚 ### 子小节；replace 空 body＝清空该节正文、delete＝整节连标题删除）；只往文末加内容用 append_doc；要删掉**整个文件**用 delete_file(path)（＝先备份到 _backup/对话删除_ 再移除、可撤销，只支持书根内文件）；要给文件改名或挪位置用 move_file(path, dest)（《书稿/》下章节文件一律拒动、目标已存在拒绝覆盖）；不知道书里有什么文件先 list_files，管理备份用 list_backups／restore_backup(backup_id)（恢复指定的某一笔，不依赖最近一笔）；《人物.md》《场景.md》《时间线.md》《人物关系.md》优先用 upsert_character／upsert_scene／upsert_timeline_entry／set_relationship（锚点＝条目名，只改你给出的字段）；发现改错或删错就调 undo_last_doc_edit 恢复最近一笔改动（改稿恢复原文、删除把文件移回原位；更早的笔用 restore_backup）。**这些改动插件都会弹确认框给用户看 ± 预览、用户点「应用改动」才落盘**，所以不用先在文字里问「我可以改吗」——直接发起调用，预览交给用户确认；不要用 save_content_to_file 去整篇覆盖既有文档（那会丢掉用户写过的内容），《故事状态.md》也不由这些工具改。";
 
 // v0.4.18+ 时间线层级纠错注记两代文本（V1＝盘上存量文件逐字、只作迁移锚点；V2＝内置现值）。
 // 换代原因：①旧文案说「补 1–4 条」与用户技能的「3–4 条」不一致；②旧文案没提「### 后必须有空格、事件不能写进代码块」——
@@ -2112,11 +2123,11 @@ export const TASK_PROMPTS: Record<string, string> = {
 		"你是长对话的历史压缩器。把给定的对话历史压缩成要点式中文摘要，必须保留：①用户的目标与尚未完成的请求；②已确认的事实、决定与约束；③提到的文件路径、章节号与数字；④关键创意设定与人物信息；⑤助手给出的重要建议与结论。删除寒暄、重复与过程性内容。只输出摘要正文本身，不要评论或前后缀。",
 	"对话面板/上下文压缩-输出指令":
 		"请输出合并后的新摘要。",
-	"对话面板/工具调用规则": CHAT_TOOL_RULES_HEAD + CHAT_TOOL_RULES_CLAUSE_V2 + CHAT_TOOL_RULES_CLAUSE_V3,
+	"对话面板/工具调用规则": CHAT_TOOL_RULES_HEAD + CHAT_TOOL_RULES_CLAUSE_V2 + CHAT_TOOL_RULES_CLAUSE_V4,
 	"对话面板/截断续写":
 		"上一条回复因输出长度上限被截断。请紧接着中断处继续输出剩余内容：不要重复已输出部分、不要重新开头、不要加解释或前后缀。",
 	"对话面板/工具催办":
 		"请继续：直接调用工具完成你刚才说要做的查看/执行（不要只描述计划）。如当前模型/服务确实发不出工具调用，请说明并基于已有信息直接作答。",
 	"对话面板/问候拦截回执":
-		"「{{tool_name}}」已被拦下：这条消息只是问候/闲聊，没有下达执行指令——不要执行任何写作与生成类命令（改稿件、跑长流程）。简短回应用户，问清他想做什么，等他明确下指令后再调用工具。",
+		"「{{tool_name}}」已被拦下：这条消息只是问候/闲聊，没有下达执行指令——不要执行任何写作、生成或改文档类命令（改稿件、跑长流程、改文档）。简短回应用户，问清他想做什么，等他明确下指令后再调用工具。",
 };

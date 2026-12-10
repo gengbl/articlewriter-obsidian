@@ -928,7 +928,7 @@ export class DashboardView extends ItemView {
 			item.createSpan({ cls: `aw-db-struct-leg-swatch ${cls}` });
 			item.appendText(text);
 		}
-		setTooltip(cap, "全书体量条：一段＝一卷、段宽＝该卷字数占全书的比例；有卷时每卷一圈带边框的「卷格子」包住里面的章格子（鼠标放在边框上＝该卷的卷名／章数／字数／占全书比例，原「卷状态」区块已并入这里）、最窄的卷格也与高度同宽。段内每格＝一章（格宽＝该章字数占比；章很少时＝等宽方格，字数状态看颜色）、格子深浅＝本章字数对比每章目标（未写／未达目标／达标／超两倍四档）、小三角＝当前章位置。未归卷章节排最前、画成灰段；空卷也画＝没有格子的方形空格子（宽＝条高），悬停边框看卷信息。");
+		setTooltip(cap, "全书体量条：一段＝一卷、段宽＝该卷字数占全书的比例；有卷时每卷一圈带边框的「卷格子」包住里面的章格子（鼠标放在边框上＝该卷的卷名／章数／字数／占全书比例，原「卷状态」区块已并入这里）、最窄的卷格也与高度同宽。段内每格＝一章（格宽＝该章字数占比；章很少时＝等宽方格，字数状态看颜色）、格子深浅＝本章字数对比每章达标线（**word_range 下限**、与「章节数」卡达标判定同一口径；未写／未达线／达标／超两倍四档）、小三角＝当前章位置。未归卷章节排最前、画成灰段；空卷也画＝没有格子的方形空格子（宽＝条高），悬停边框看卷信息。");
 		// 只有一段（无卷模式／只有一卷）＝标签行写的就是条本身的意思（「全书」），撤掉一行
 		const showLabels = st.segments.length > 1;
 		const labels = showLabels ? wrap.createDiv({ cls: "aw-db-struct-labels" }) : null;
@@ -958,7 +958,7 @@ export class DashboardView extends ItemView {
 				// 三轮整改＝`.is-sparse` 下 CSS `flex:1 1 0` 均分卷格全宽（原封顶 30px 靠左＝右侧留空，用户要求格子横向占满）；
 				// 章多＝维持字数占比宽（宽＝体量语义）
 				if (!sparse) c.style.flexGrow = (cell.share * 1000).toFixed(3);
-				const info = `第${String(cell.num)}章 ${cell.title || "未命名"} · ${cell.words.toLocaleString()} 字${st.chapterTargetWords > 0 ? `（目标 ${st.chapterTargetWords.toLocaleString()}）` : ""}`;
+				const info = `第${String(cell.num)}章 ${cell.title || "未命名"} · ${cell.words.toLocaleString()} 字${st.metLineWords > 0 ? `（达标线 ${st.metLineWords.toLocaleString()}）` : ""}`;
 				if (this.src.openChapter) this.bindChapterOpen(c, cell.key, `${info} · 单击打开该章正文`); // v0.4.21+ 格子＝可点（悬停给章节名＋字数，单击开正文）
 				else setTooltip(c, info);
 			}

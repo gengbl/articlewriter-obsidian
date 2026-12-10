@@ -16,8 +16,13 @@ const instrParam = { type: "string", description: "补充要求/要点（可留�
 export const CHAT_TOOLS: ChatToolDef[] = [
 	{
 		name: "read_chapter",
-		description: "读取小说某章正文全文。chapter_num 为章节号；同书多卷时默认取当前卷/最先出现的同号章。",
-		parameters: { type: "object", properties: { chapter_num: numParam }, required: ["chapter_num"] },
+		description:
+			"读取小说某章正文全文。chapter_num 为章节号；同书多卷时默认取当前卷/最先出现的同号章。长章按行分段：结果头部带文件路径与行号（「第X–Y行 / 共 N 行」），尾部说明「下一段从第 M 行起」——要继续读就带 start_line=M 再调一次（或改用 read_file(path=…)）。",
+		parameters: {
+			type: "object",
+			properties: { chapter_num: numParam, start_line: { type: "number", description: "起始行（从 1 起，可省＝从头读）" }, end_line: { type: "number", description: "结束行（可省＝读到单次上限为止）" } },
+			required: ["chapter_num"],
+		},
 	},
 	{
 		name: "read_doc",
@@ -46,6 +51,15 @@ export const CHAT_TOOLS: ChatToolDef[] = [
 		name: "list_chapters",
 		description: "列出当前小说全部章节（章节号、标题、字数、所属卷）。",
 		parameters: { type: "object", properties: {} },
+	},
+	{
+		name: "list_files",
+		description:
+			"列出书目录下某个目录里的文件与子目录（v0.4.24+）：path 省＝书根；给书根相对路径（如「案头资料」「书稿」）或库内全路径。返回按目录在前、文件在后排序的清单（文件带相对书根的路径与字数），最多 150 条、超出如实说明——找文件不再靠 search_vault 碰运气。",
+		parameters: {
+			type: "object",
+			properties: { path: { type: "string", description: "目录路径（省＝书根；书根相对／库内全路径都认）" } },
+		},
 	},
 	{
 		name: "search_vault",
@@ -139,16 +153,18 @@ export const CHAT_TOOLS: ChatToolDef[] = [
 	},
 	{
 		name: "update_section",
-		description: "改 Markdown 里某个 H2（## ）小节，锚点＝小节标题（不必逐字复述原文）。mode＝replace 整节正文换成 body／append 在节末追加 body／merge_bullets 只把 body 里以「- 」开头的条目并进该节（既有正文一字不动、已有条目不重复加）。mode 省略＝append。找不到小节会回现有小节清单。同样弹确认框。",
+		description:
+			"改 Markdown 里某级小节，锚点＝小节标题（不必逐字复述原文）。level＝2（默认，认 ## 小节）／3（认 ### 子小节）。mode＝replace 整节正文换成 body（body 留空＝清空该节正文、保留标题行）／append 在节末追加 body／merge_bullets 只把 body 里以「- 」开头的条目并进该节（既有正文一字不动、已有条目不重复加）／delete 整节删除（标题行＋正文一并移除，不需要 body）。找不到小节会回现有小节清单。同样弹确认框。",
 		parameters: {
 			type: "object",
 			properties: {
 				path: { type: "string", description: "文件路径（同 read_file 三写法）" },
-				heading: { type: "string", description: "小节标题（不含 ##）" },
-				mode: { type: "string", enum: ["append", "replace", "merge_bullets"], description: "可省＝append" },
-				body: { type: "string", description: "新内容（merge_bullets 时每行以「- 」开头）" },
+				heading: { type: "string", description: "小节标题（不含 #）" },
+				level: { type: "number", description: "标题层级：2＝## 小节（默认）／3＝### 子小节" },
+				mode: { type: "string", enum: ["append", "replace", "merge_bullets", "delete"], description: "可省＝append" },
+				body: { type: "string", description: "新内容（merge_bullets 时每行以「- 」开头；replace 留空＝清空该节；delete 不需要）" },
 			},
-			required: ["path", "heading", "body"],
+			required: ["path", "heading"],
 		},
 	},
 	{
@@ -161,6 +177,16 @@ export const CHAT_TOOLS: ChatToolDef[] = [
 				text: { type: "string", description: "要追加的 Markdown 文本" },
 			},
 			required: ["path", "text"],
+		},
+	},
+	{
+		name: "delete_file",
+		description:
+			"删除书内的一个文档文件（v0.4.24+）。**不是硬删除**：文件先整体移动到 书根/_backup/对话删除_<时间戳>/ 再从原位置移除，随时可用 undo_last_doc_edit 撤销恢复。删除前弹确认框由用户把关；只支持书根内的文件，《故事状态.md》/《使用说明.md》/资源与备份目录等黑名单文件一律拒删。",
+		parameters: {
+			type: "object",
+			properties: { path: { type: "string", description: "要删除的文件路径（同 read_file 三写法；必须在当前小说书根内）" } },
+			required: ["path"],
 		},
 	},
 	{
@@ -244,6 +270,41 @@ export const CHAT_TOOLS: ChatToolDef[] = [
 		},
 	},
 	{
+		name: "undo_last_doc_edit",
+		description:
+			"撤销最近一次对话改稿或删除：书根 _backup/ 下按时间戳取最近一笔——是「对话改稿_」就把它备份的改前原文恢复回原文件，是「对话删除_」就把被删的文件移回原位置。恢复前会先把当前状态备份到 _backup/对话撤销_<时间戳>/，并弹确认框看预览，用户确认才落盘；用过的备份目录随后标记为「已撤销」（同一笔不会重复撤）。要恢复更早的某一笔用 list_backups＋restore_backup。无参数。",
+		parameters: { type: "object", properties: {} },
+	},
+	{
+		name: "list_backups",
+		description:
+			"列出当前小说 书根/_backup/ 下的全部备份目录（v0.4.24+）：每行＝目录名 · 类型（对话改稿／对话删除／对话撤销／已撤销／其他）· 文件数 · 内含文件（前 8 个）。配合 restore_backup(backup_id) 恢复指定的某一笔（不依赖「最近一笔」）。无参数。",
+		parameters: { type: "object", properties: {} },
+	},
+	{
+		name: "restore_backup",
+		description:
+			"恢复 _backup/ 下指定的某一笔备份（v0.4.24+）：backup_id＝目录名（如「对话删除_20261209_153000」，可只给唯一能匹配的后缀）。对话改稿/对话撤销＝把备份内容写回原文件（目标必须现存）；对话删除＝把被删文件移回原位置（原位已有同名文件＝拒绝覆盖）。恢复前弹确认框、当前状态先另备份，用户确认才落盘；恢复后该备份目录改名「已撤销_…」。",
+		parameters: {
+			type: "object",
+			properties: { backup_id: { type: "string", description: "备份目录名（list_backups 里第一列；支持唯一后缀匹配）" } },
+			required: ["backup_id"],
+		},
+	},
+	{
+		name: "move_file",
+		description:
+			"给书内文件改名或移动（v0.4.24+）：dest＝新文件名（同目录改名）或书根内新相对路径（如「案头资料/新名.md」＝移动＋改名）。**《书稿/》下的章节文件一律拒动**（文件名与《故事状态.md》映射耦合，改名/移动请走章节命令）；目标已存在＝拒绝覆盖；只支持书根内文件。弹确认框，用户确认才执行。",
+		parameters: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "原文件路径（同 read_file 三写法）" },
+				dest: { type: "string", description: "新文件名或书根内新相对路径（键名也认 new_path/to/new_name）" },
+			},
+			required: ["path", "dest"],
+		},
+	},
+	{
 		name: "generate_worldview",
 		description: "调用「生成世界观」命令：以一句话设定为种子 AI 生成书级《世界观.md》（结果进生成过程面板，用户确认保存）。premise 给一句话设定（主角是谁/为何行动/阻碍来自什么）；留空则弹输入框由用户提供。",
 		parameters: { type: "object", properties: { premise: { type: "string", description: "一句话设定（生成种子）" } } },
@@ -285,6 +346,10 @@ export const CHAT_WRITING_TOOLS = ["review_chapter", "continue_writing", "rewrit
 
 /** 书级生成类命令工具（main.ts runChatGenerationTool：弹窗交互默认留给用户，仅 worldview 可预答一句话设定） */
 export const CHAT_GENERATION_TOOLS = ["generate_worldview", "generate_planning_guide", "generate_timeline", "generate_book_outline", "generate_vol_outline", "outline_to_chapters", "write_chapters_consecutive"];
+
+/** 改文档类工具名单（v0.4.24+）：通用三件套＋delete_file＋move_file＋结构化四壳＋撤销/备份恢复。**闲聊闸门按它拦「用户只是打招呼就调工具改文档」**——
+ *  与写作/生成名单同口径（确认框只是最后一道兜底，闸门在发起前就拦下） */
+export const CHAT_DOC_EDIT_TOOLS = ["edit_file", "update_section", "append_doc", "delete_file", "move_file", "upsert_character", "upsert_scene", "upsert_timeline_entry", "set_relationship", "undo_last_doc_edit", "restore_backup"];
 
 /** 发给端点的 tools 参数形状（OpenAI function calling：每项 {type:"function", function:{…}}；CHAT_TOOLS 是平铺登记表） */
 export const CHAT_TOOLS_PAYLOAD = CHAT_TOOLS.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: t.parameters } }));
@@ -347,16 +412,20 @@ export function parseToolArgs(raw: string): Record<string, unknown> {
 /** ---------- v0.4.7+ 工具名与参数容错（模型训练语料里通用 agent 都叫 read_file/grep/write_file，容易串名） ---------- */
 
 /** 常见幻觉工具名 → 本插件真实工具名。命中＝改派（参数由各工具自己宽松接收）。
- *  **只映射无破坏性后果的**：删除/移动类幻觉名一律不改派，走 unknownToolHint 让模型自己改名重试。
- *  v0.4.18+ 起 `read_file` 已是真名（走上面的原名分支、不再出现在此表）；其余读文件类幻觉名一律改派到它。 */
+ *  **删除类幻觉名仍不改派**（delete_file 是真工具、模型写对名字即可，模糊的「delete」不值得赌）；
+ *  v0.4.18+ 起 `read_file` 已是真名（走上面的原名分支、不再出现在此表）；其余读文件类幻觉名一律改派到它。
+ *  v0.4.24+：`list_files` 升真名（原「list_files→list_chapters」条目删除）、rename 类近名改派到 `move_file`。 */
 export const TOOL_NAME_ALIASES: Record<string, string> = {
 	read: "read_file",
 	view_file: "read_file",
 	open_file: "read_file",
 	cat: "read_file",
 	show_file: "read_file",
-	list_files: "list_chapters",
 	list_documents: "list_chapters",
+	// v0.4.24+：list_files 升真名；目录列举的近名改派到它
+	ls: "list_files",
+	list_dir: "list_files",
+	list_directory: "list_files",
 	grep: "search_vault",
 	glob: "search_vault",
 	find: "search_vault",
@@ -377,6 +446,14 @@ export const TOOL_NAME_ALIASES: Record<string, string> = {
 	add_timeline_entry: "upsert_timeline_entry",
 	add_event: "upsert_timeline_entry",
 	set_character_relationship: "set_relationship",
+	// v0.4.24+：撤销工具的近名（模型爱写 undo/revert/rollback）
+	undo: "undo_last_doc_edit",
+	revert: "undo_last_doc_edit",
+	rollback: "undo_last_doc_edit",
+	// v0.4.24+：move_file 的近名（改名/移动是一家）
+	rename: "move_file",
+	rename_file: "move_file",
+	move: "move_file",
 };
 
 /** 工具名解析：真名原样返回；命中别名→改派（mapped=true，供状态行标注）；未知→原样返回（调用方走 unknownToolHint） */

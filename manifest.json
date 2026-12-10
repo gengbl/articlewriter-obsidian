@@ -1,7 +1,7 @@
 {
 	"id": "articlewriter",
 	"name": "ArticleWriter",
-	"version": "0.4.23",
+	"version": "0.4.24",
 	"minAppVersion": "1.13.0",
 	"description": "构文（ArticleWriter）：AI 小说创作工具——建书/建章/建卷、打开文档、保存章节、字数统计、命令行与 LLM 写作命令，全部基于 Vault Markdown 文档约定。AI novel writing companion for your vault.",
 	"author": "fosky",

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CHAT_TOOLS, CHAT_TOOLS_PAYLOAD, CHAPTER_NUM_ARG_KEYS, type ChatToolDef, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_END_ARG_KEYS, LINE_START_ARG_KEYS, MAX_TOOL_ROUNDS, READ_FILE_PAGE_CHARS, normalizeDocName, normalizeFilePath, nearestToolNames, paginateFileText, parseToolArgs, pickLiteralEdits, pickNumberArg, pickStringArg, pickStringArrayArg, resolveToolName, TOOL_NAME_ALIASES, TOOL_RESULT_MAX_CHARS, unknownToolHint } from "./chat_tools";
+import { CHAT_DOC_EDIT_TOOLS, CHAT_TOOLS, CHAT_TOOLS_PAYLOAD, CHAT_WRITING_TOOLS, CHAPTER_NUM_ARG_KEYS, type ChatToolDef, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_END_ARG_KEYS, LINE_START_ARG_KEYS, MAX_TOOL_ROUNDS, READ_FILE_PAGE_CHARS, normalizeDocName, normalizeFilePath, nearestToolNames, paginateFileText, parseToolArgs, pickLiteralEdits, pickNumberArg, pickStringArg, pickStringArrayArg, resolveToolName, TOOL_NAME_ALIASES, TOOL_RESULT_MAX_CHARS, unknownToolHint } from "./chat_tools";
 
 void test("parseToolArgs：合法 JSON/空串/非法 JSON/数组与非对象均安全", () => {
 	assert.deepEqual(parseToolArgs('{"chapter_num": 3}'), { chapter_num: 3 });
@@ -21,7 +21,7 @@ void test("工具清单：名字唯一、均带 object 参数模式与描述（f
 	}
 	assert.deepEqual(
 		names,
-		["read_chapter", "read_doc", "read_file", "list_chapters", "search_vault", "review_chapter", "continue_writing", "rewrite_chapter", "write_chapter", "polish_chapter", "deai_chapter", "read_chapter_outline", "read_volume_outline", "set_current_chapter", "save_content_to_file", "edit_file", "update_section", "append_doc", "upsert_character", "upsert_scene", "upsert_timeline_entry", "set_relationship", "generate_worldview", "generate_planning_guide", "generate_timeline", "generate_book_outline", "generate_vol_outline", "outline_to_chapters", "write_chapters_consecutive"]
+		["read_chapter", "read_doc", "read_file", "list_chapters", "list_files", "search_vault", "review_chapter", "continue_writing", "rewrite_chapter", "write_chapter", "polish_chapter", "deai_chapter", "read_chapter_outline", "read_volume_outline", "set_current_chapter", "save_content_to_file", "edit_file", "update_section", "append_doc", "delete_file", "upsert_character", "upsert_scene", "upsert_timeline_entry", "set_relationship", "undo_last_doc_edit", "list_backups", "restore_backup", "move_file", "generate_worldview", "generate_planning_guide", "generate_timeline", "generate_book_outline", "generate_vol_outline", "outline_to_chapters", "write_chapters_consecutive"]
 	);
 });
 
@@ -45,6 +45,16 @@ void test("TOOL_NAME_ALIASES（v0.4.7+ 工具名容错）：别名一律指向�
 	for (const [from, to] of Object.entries(TOOL_NAME_ALIASES)) {
 		assert.ok(real.has(to), `别名「${from}」指向不存在的工具「${to}」`);
 		assert.ok(!real.has(from), `别名「${from}」本身就是真工具名（应删该条）`);
+	}
+});
+
+void test("CHAT_DOC_EDIT_TOOLS（v0.4.24+ 闲聊闸门名单）：全部是真工具、与写作/生成名单不重叠", () => {
+	const real = new Set(CHAT_TOOLS.map((d) => d.name));
+	for (const n of CHAT_DOC_EDIT_TOOLS) assert.ok(real.has(n), `「${n}」不在 CHAT_TOOLS 登记表里`);
+	const overlap = [...CHAT_DOC_EDIT_TOOLS, ...CHAT_WRITING_TOOLS, "generate_worldview"];
+	assert.equal(new Set(overlap).size, overlap.length, "改文档/写作/生成名单互斥（闸门按名单拦，重叠＝口径漂移）");
+	for (const n of ["edit_file", "update_section", "append_doc", "delete_file", "move_file", "upsert_character", "upsert_scene", "upsert_timeline_entry", "set_relationship", "undo_last_doc_edit", "restore_backup"]) {
+		assert.ok(CHAT_DOC_EDIT_TOOLS.includes(n), `改文档工具「${n}」必须在名单里`);
 	}
 });
 
@@ -154,7 +164,10 @@ void test("v0.4.18+ 改文档工具登记表：六个新工具齐备、必填参
 	};
 	const expected: Record<string, string[]> = {
 		edit_file: ["path", "edits"],
-		update_section: ["path", "heading", "body"],
+		update_section: ["path", "heading"], // v0.4.24+：body 不再必填（delete 不需要、replace 空 body＝清空该节）
+		delete_file: ["path"], // v0.4.24+：删除文件＝移入 _backup/对话删除_<ts>/（可撤销）
+		move_file: ["path", "dest"], // v0.4.24+：改名/移动（书稿章节文件拒动、目标已存在拒覆盖）
+		restore_backup: ["backup_id"], // v0.4.24+：恢复指定某笔备份
 		append_doc: ["path", "text"],
 		upsert_character: ["name"],
 		upsert_scene: ["scene_id"],
@@ -174,5 +187,5 @@ void test("v0.4.18+ 改文档工具登记表：六个新工具齐备、必填参
 	}
 	const sec = byName("update_section");
 	assert.ok(sec);
-	if (sec) assert.deepEqual(enumOf(sec, "mode"), ["append", "replace", "merge_bullets"]);
+	if (sec) assert.deepEqual(enumOf(sec, "mode"), ["append", "replace", "merge_bullets", "delete"]); // v0.4.24+：delete＝整节删除
 });

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SKILLS } from "./skills_default";
 import { TIMELINE_HIERARCHY_BULLET_HARD, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2 } from "./skills_default";
 import { hardTimelineHierarchyText, stripPromptBlock, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2 } from "./prompts";
-import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, TASK_PROMPTS } from "./prompts";
+import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, TASK_PROMPTS } from "./prompts";
 
 void test("default seeded skills preserve every opt-in skill extracted from hardcoded prompts", () => {
 	assert.ok(DEFAULT_SKILLS["编写类型与格式规则"], "story type skill must be seeded by default");
@@ -538,12 +538,16 @@ void test("buildContinuePrompt honors tailChars for the continuity window (defau
 	assert.ok(wide.includes("甲".repeat(3000)) && !wide.includes("甲".repeat(3001)), "注入末尾 3000 字");
 });
 
-void test("「对话面板/工具调用规则」文案换代锚点（v0.4.18+）：内置＝①–④＋新⑤＋⑥，V1 只留作盘上迁移锚点", () => {
+void test("「对话面板/工具调用规则」文案换代锚点（v0.4.24+）：内置＝新HEAD①–④＋⑤＋⑥V4，V1/旧HEAD/V3 只留作盘上迁移锚点", () => {
 	const cur = TASK_PROMPTS["对话面板/工具调用规则"] ?? "";
 	assert.ok(cur.length > 100);
-	assert.ok(cur.includes(CHAT_TOOL_RULES_CLAUSE_V2) && cur.includes(CHAT_TOOL_RULES_CLAUSE_V3), "⑤已是 read_file 版、⑥改文档条款已在位");
-	assert.ok(!cur.includes(CHAT_TOOL_RULES_CLAUSE_V1), "旧⑤（写着「不存在 read_file」）不得再进任何提示词");
+	assert.ok(cur.includes(CHAT_TOOL_RULES_HEAD), "HEAD ① 已扩到改文档类工具");
+	assert.ok(cur.includes(CHAT_TOOL_RULES_CLAUSE_V2) && cur.includes(CHAT_TOOL_RULES_CLAUSE_V4), "⑤是 read_file 版、⑥是 delete/level/undo 版");
+	assert.ok(!cur.includes(CHAT_TOOL_RULES_CLAUSE_V1) && !cur.includes(CHAT_TOOL_RULES_HEAD_V1) && !cur.includes(CHAT_TOOL_RULES_CLAUSE_V3), "旧版条款不得再进任何提示词");
 	assert.ok(CHAT_TOOL_RULES_CLAUSE_V1.includes("不存在 read_file"), "V1 逐字锚点是 upgradeChatToolRulesSkill 的比对依据，改动它＝存量文件不再换代");
+	assert.ok(CHAT_TOOL_RULES_HEAD_V1.includes("写作类或生成类命令"), "旧 HEAD 逐字锚点同上");
+	assert.ok(CHAT_TOOL_RULES_CLAUSE_V4.includes("delete") && CHAT_TOOL_RULES_CLAUSE_V4.includes("undo_last_doc_edit"), "V4 覆盖新能力");
+	assert.ok(!CHAT_TOOL_RULES_CLAUSE_V3.includes("merge_bullets/delete") && !CHAT_TOOL_RULES_CLAUSE_V4.includes("merge_bullets）"), "V3 与 V4 不得互为子串（换代 replace 才不会错配）");
 	assert.match(cur, /edit_file[\s\S]*?update_section[\s\S]*?append_doc/);
 	assert.match(cur, /点「应用改动」才落盘/);
 });

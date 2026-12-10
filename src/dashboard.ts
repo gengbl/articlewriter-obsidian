@@ -138,7 +138,7 @@ export function buildDashboardModel(detail: StatusDetail, typing: StatusTyping |
  * **段＝卷（宽度∝该卷字数）**、**段内每格＝一章（宽度∝该章字数）**、**格子颜色深浅＝本章字数 vs 每章目标（C）**、
  * **段描边＝当前卷**、**段内小三角＝当前章位置**。纯计算、无 DOM＝可单测；渲染只在 `dashboard_view`。
  * 口径：段序＝阅读序（未归卷在最前，其后按《卷.md》order）；字数全为 0（新书）＝按段数/章数等分，不留空白条；
- * 零字数的卷不画段（宽度 0＝看不见，还会挤掉别人的宽度），其章节数在「卷状态」列表里照旧可见。
+ * 空卷（0 章）也画段＝方形空格子（v0.4.24+）；格子「达标」档的判定线＝word_range 下限（v0.4.24+ 应要求，与「章节数」卡同口径）。
  */
 export type DashboardCellHeat = "empty" | "short" | "done" | "over";
 
@@ -181,11 +181,12 @@ export interface DashboardStructureSegment {
 export interface DashboardStructure {
 	segments: DashboardStructureSegment[];
 	totalWords: number;
-	chapterTargetWords: number;
+	/** 格子着色的达标线＝`chapterMinWords`（v0.4.24+ 应要求＝达标判定改用 word_range **下限**，与「章节数」卡 metCount 同一口径；不再用中值） */
+	metLineWords: number;
 }
 
 export function buildDashboardStructure(m: DashboardModel): DashboardStructure {
-	const target = m.chapterTargetWords;
+	const target = m.chapterMinWords; // v0.4.24+ 应要求＝格子「达标」档＝字数 ≥ word_range 下限（原中值）；「超两倍」＝下限的 2 倍，同口径联动
 	const groups: { id: string; kind: "ungrouped" | "volume" | "flat"; label: string; active: boolean; items: DashboardChapterRow[] }[] = [];
 	const ungrouped = m.useVolumes ? m.chapters.filter((c) => !c.volumeId) : m.chapters.slice(); // 无卷模式＝整本书一段（不按 volumeId 拆）
 	// 无卷模式（扁平「书 → 章」）＝这一组是全书本身，不是「漏挂卷」＝kind:flat（走热度着色）；有卷模式下才叫未归卷＝灰段
@@ -222,7 +223,7 @@ export function buildDashboardStructure(m: DashboardModel): DashboardStructure {
 			marker: activeIndex >= 0 ? (activeIndex + 0.5) / g.items.length : null,
 		};
 	});
-	return { segments, totalWords, chapterTargetWords: target };
+	return { segments, totalWords, metLineWords: target };
 }
 
 /** 码字柱状图时间粒度：日/周/月（周＝周一起，与码字日历同口径） */

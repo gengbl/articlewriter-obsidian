@@ -31,7 +31,7 @@ import { applySensitiveMarks, findSensitiveHits, groupSensitiveHits, renderSensi
 import { DEAI_LEDGER_DOC_NAME, ledgerCounts, parseDeaiLedgerDoc, renderDeaiLedger, type DeaiLedger, type DeaiLedgerEntry } from "./deai_ledger"; // v0.4.3+ 连续编写的 AI 味登记表（写章后只登记、整轮写完后统一清洗；未洗完的章由「补做去AI味」按清单续做）
 import { LEGACY_SKILL_BANNED_AVOID, LEGACY_SKILL_BANNED_LIST } from "./banned_words_legacy";
 import { BANNED_LIST_SKILL_HEAD, DEFAULT_SKILLS, GENRE_FLAT_SKILL_SOURCES, GENRE_SKILL_FOLDER, LEGACY_SKILL_AUTHOR_IDENTITY, SKILL_BAK_FOLDER, SKILL_CONTENT_TEMPLATE, SKILL_IDENTITY_FOLDER, SYSTEM_PROMPT_SKILL_FOLDER, TENSION_TOOLBOX_TAIL, PLOT_TIMELINE_RULE_LINES_V1, PLOT_TIMELINE_RULE_LINES_V2, TIMELINE_EXAMPLE_HEADING, TIMELINE_EXAMPLE_BLOCK_V1, TIMELINE_EXAMPLE_BLOCK_V2, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2, TIMELINE_SKELETON_BLOCK_V1, TIMELINE_SKELETON_BLOCK_V2, TIMELINE_TEMPLATE_CONTENT_BULLETS, TIMELINE_TEMPLATE_CONTENT_SECTION, WRITING_STYLE_SKILL_FOLDER, WRITING_TASK_FIXED_COMMENT } from "./skills_default";
-import { appendOutlineInstruction, applyTypoMarks, applyWordRangeVars, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, BOOK_OUTLINE_GEN_SYSTEM_PROMPT, bookInfoText, BookOutlineGenInput, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildChapterRefFixPrompt, buildChapterSummaryPrompt, buildContinuePrompt, buildDeaiPrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildPolishPrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildTypoScanPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildVolRebuildPrompt, buildWorldviewGenPrompt, buildWritingContext, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_SUMMARY_SYSTEM_PROMPT, ChapterRefFixReport, checkOutlineCoverage, cleanAiText, cleanRelationshipsDoc, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, formatRetryNote, parseChapterWithSummary, parseTypoScan, PLANNING_GUIDE_SECTIONS, PlanningGuideInput, planningGuideMissingSections, pt, ptT, setTaskPromptOverrides, stripHeading, timelineHierarchyRuleSignal, TASK_PROMPTS, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2, TIMELINE_GEN_SYSTEM_PROMPT, hardTimelineHierarchyText, TimelineGenInput, type StableSink, TYPO_SCAN_SYSTEM_PROMPT, validateStoryTypeFormat, VOL_OUTLINE_GEN_SYSTEM_PROMPT, VOL_SUMMARY_SYSTEM_PROMPT, VolOutlineGenInput, volumeListText, withSharedContextPrefix, wordTargetHint, WorldviewGenInput } from "./prompts";
+import { appendOutlineInstruction, applyTypoMarks, applyWordRangeVars, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, BOOK_OUTLINE_GEN_SYSTEM_PROMPT, bookInfoText, BookOutlineGenInput, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildChapterRefFixPrompt, buildChapterSummaryPrompt, buildContinuePrompt, buildDeaiPrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildPolishPrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildTypoScanPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildVolRebuildPrompt, buildWorldviewGenPrompt, buildWritingContext, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_SUMMARY_SYSTEM_PROMPT, ChapterRefFixReport, checkOutlineCoverage, cleanAiText, cleanRelationshipsDoc, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, formatRetryNote, parseChapterWithSummary, parseTypoScan, PLANNING_GUIDE_SECTIONS, PlanningGuideInput, planningGuideMissingSections, pt, ptT, setTaskPromptOverrides, stripHeading, timelineHierarchyRuleSignal, TASK_PROMPTS, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2, TIMELINE_GEN_SYSTEM_PROMPT, hardTimelineHierarchyText, TimelineGenInput, type StableSink, TYPO_SCAN_SYSTEM_PROMPT, validateStoryTypeFormat, VOL_OUTLINE_GEN_SYSTEM_PROMPT, VOL_SUMMARY_SYSTEM_PROMPT, VolOutlineGenInput, volumeListText, withSharedContextPrefix, wordTargetHint, WorldviewGenInput } from "./prompts";
 
 /** v0.4.18+ 时间线生成闸门：失败原因 → 纠错注记（TASK_PROMPTS 条目，盘上 `SKILLS/系统提示词/<名>.md` 可编辑）与人话标签（Notice 文案） */
 const TIMELINE_GEN_NOTE_KEYS: Record<TimelineGenIssue, string> = {
@@ -47,7 +47,7 @@ const TIMELINE_GEN_ISSUE_LABELS: Record<TimelineGenIssue, string> = {
 import { requirementsFor, stagesFrom, type StageId, type StageRequirement } from "./pipeline";
 import { assemblePromptFiles, type AssembledPrompt, type PromptFileReader, type PromptSpec } from "./prompt_files";
 import { detectChatAutoRefs } from "./chat_refs";
-import { parseToolArgs, TOOL_RESULT_MAX_CHARS, READ_FILE_PAGE_CHARS, CHAT_WRITING_TOOLS, CHAT_GENERATION_TOOLS, resolveToolName, unknownToolHint, pickStringArg, pickNumberArg, pickStringArrayArg, pickLiteralEdits, normalizeDocName, normalizeFilePath, paginateFileText, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_START_ARG_KEYS, LINE_END_ARG_KEYS, SEARCH_KEYWORD_ARG_KEYS, SCOPE_ARG_KEYS, CHAPTER_NUM_ARG_KEYS, VOL_NAME_ARG_KEYS } from "./chat_tools";
+import { CHAT_TOOLS, parseToolArgs, TOOL_RESULT_MAX_CHARS, READ_FILE_PAGE_CHARS, CHAT_WRITING_TOOLS, CHAT_GENERATION_TOOLS, resolveToolName, unknownToolHint, pickStringArg, pickNumberArg, pickStringArrayArg, pickLiteralEdits, normalizeDocName, normalizeFilePath, paginateFileText, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_START_ARG_KEYS, LINE_END_ARG_KEYS, SEARCH_KEYWORD_ARG_KEYS, SCOPE_ARG_KEYS, CHAPTER_NUM_ARG_KEYS, VOL_NAME_ARG_KEYS } from "./chat_tools";
 import { appendMdDoc, applyLiteralEdits, chatEditBackupDir, chatEditBlockReason, renderEditDiff, updateMdSection, type SectionMode } from "./doc_edit";
 import { applyCharacterMerge, cnToNum, deleteRelationshipBlock, deleteSceneBlock, DOC_SCOPE_WORDS, docLocationLabel, docRelPath, extractPlannedChapterCount, formatCharacterBlock, formatRelationshipBlock, formatTimelineBlock, insertSceneBlock, insertTimelineBlock, maxDeclaredVolumeNum, mergeBulletsIntoSection, mergeVolOutlineChapters, parseChapterSelection, parseCharacters, parseRelationships, parseScenes, parseTimelines, parseVolumeDeclarations, renameSceneBlock, renameSceneRefs, rewriteScenePosition, sliceVolOutlineChapters, splitList, splitOutlineByStructure, splitVolOutlineByChapter, stripComments, stripForeshadowMarks, timelineGenIssues, type TimelineGenIssue, timelineTimeText, updateRelationshipBlock, updateSceneBlock, updateTimelineBlock, upsertCharacterBlock, type CharacterMergeSource, type OutlineSplitBasis, type SceneBlockInput, type TimelineEntry, type VolumeDeclaration, type VolumeInfo } from "./md_docs";
 import type { CharacterDoc, RelationshipEntry, SceneBlockEdit, TimelineEntryInput, ForeshadowItem } from "./md_docs";
@@ -491,11 +491,8 @@ export default class ArticleWriterPlugin extends Plugin {
 			this.schedulePanelRefresh();
 		};
 		this.registerEvent(this.app.vault.on("rename", watchRename));
-		// v0.4.19+：任何方式切到写字台（左栏 tab 点击／命令／ribbon，含重载插件后恢复布局）都把仪表盘显示出来——
-		// 只在「仪表盘没开」时新开一个，已开不重复读盘/抢焦点；布局未就绪时 ensureDashboardVisible 自行跳过
-		this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-			if (leaf?.view instanceof StatusView) void this.ensureDashboardVisible();
-		}));
+		// v0.4.24+ 应要求：切到写字台**不再自动弹仪表盘**（v0.4.19+ 的 active-leaf-change 顺带展示已撤）——
+		// 仪表盘只在「书名真的变了」的显式切书（applyStorySwitch）或手动入口（dashboard 命令／双击书名行／右键）出现。
 		// v0.4.5+ 打字（码字）统计：编辑器内容变化 → 只统计当前小说目录内 .md 的有效键入，按段长（设置项「码字记录段长」，缺省 10 分钟）分桶；
 		// 段边界被下一次键入跨过、或空闲由定时器兜底 → flush 一行到书级《案头资料/码字记录.md》（tick 取 15s：短段长下边界也能及时结算）
 		this.registerEvent(this.app.workspace.on("editor-change", (editor, info) => this.onTypingEdit(editor, info)));
@@ -530,8 +527,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		// v0.2.20 启动即把写字台放进左栏切换列表（移动端抽屉可见可选）：等布局就绪后补位，不抢焦点、不展开抽屉
 		this.app.workspace.onLayoutReady(() => {
 			void this.ensureStatusInLeftSidebar();
-			// v0.4.19+ 重载插件会关掉自定义视图标签（仪表盘随之消失）：布局就绪后补一次（已设工作目录才开；已有仪表盘则不动）
-			void this.ensureDashboardVisible();
+			// v0.4.24+ 应要求：重载插件后**不再自动补开仪表盘**（书名没变不让它出现）；要看得手动开（dashboard 命令／双击书名行／右键）
 			this.closeLlmChatLeaves(); // v0.4.20+「启用AI」关闭时，旧工作区存档恢复出来的对话窗一律收起（面板入口与 LLM 调用已硬关）
 			void this.wordsDriftCheck((this.settings.lastStory || "").trim()); // v0.4.23+ 启动后台字数漂移自检（存量书补扫/视野外改动补扫）
 		});
@@ -2733,8 +2729,9 @@ await this.promptCreateVolumesIfEmpty(story); // 零卷 → 先弹建卷框（�
 		if (!story || !(await this.ensureVolumeLayout(story))) return;
 		const picked = await this.pickChapterAction("选择要重命名的章节");
 		if (!picked) return;
-		const t = await this.prompt(`重命名 ${this.chapterLabel(picked.num)}`, `新标题（当前：${picked.title}）`);
-		if (!t?.trim()) return;
+		// v0.4.24+ 应要求：旧标题预填进编辑框（直接改字即可；原样提交＝未变化直接跳过）
+		const t = await this.prompt(`重命名 ${this.chapterLabel(picked.num)}`, "新标题", undefined, picked.title);
+		if (!t?.trim() || t.trim() === (picked.title || "").trim()) return;
 		try {
 			const newTitle = await this.manager.renameChapter(story, picked.key, t.trim()); // v0.0.15：复合键
 			new Notice(`已改名为 ${this.chapterLabel(picked.num, newTitle)}，目录与文档引用已同步`, 6000);
@@ -2779,8 +2776,9 @@ async cmdRenameChapterFile(): Promise<void> {
     if (idx == null) return;
     const chapter = chapters[idx];
     if (!chapter) return;
-    const newTitle = await this.prompt("新章节标题", "输入新的章节标题（留空保持不变）", chapter.title);
-    if (newTitle == null) return;
+    // v0.4.24+ 应要求：旧标题预填进编辑框（原先误放在输入框上方的 hint 行）；原样提交＝未变化直接跳过
+    const newTitle = await this.prompt("新章节标题", "输入新的章节标题", undefined, chapter.title);
+    if (newTitle == null || !newTitle.trim() || newTitle.trim() === chapter.title) return;
     const newSafe = safeFilename(newTitle.trim());
     try {
         const complexKey = chapter.vol ? chapter.vol + ":" + String(chapter.num) : String(chapter.num);
@@ -3356,11 +3354,15 @@ async cmdRenameChapterFile(): Promise<void> {
 	}
 
 	/** v0.4.18+ 新增对话工具 read_file／改文档工具：存量 `SKILLS/系统提示词/对话面板/工具调用规则.md` 的第⑤条还写着「不存在 read_file」，且缺第⑥条（改文档口径）——
-	 *  只在旧句**逐字未改**（＝用户没定制过）时整句换新文案／在⑤后补⑥，改写过的一律不动；已是最新文案则跳过（幂等）。写盘失败下次启动再试。 */
+	 *  只在旧句**逐字未改**（＝用户没定制过）时整句换新文案／在⑤后补⑥，改写过的一律不动；已是最新文案则跳过（幂等）。写盘失败下次启动再试。
+	 *  v0.4.24+ 追加两对换代：HEAD ①扩到改文档类工具（旧 HEAD 逐字锚点换新）；第⑥条 V3→V4（delete／level=3／undo 口径）。
+	 *  顺序要紧：V3→V4 必须在 V2→V2+V4 之前，否则存量带⑥的文件会被先插一份 V4、旧 V3 又留在尾部。 */
 	private async upgradeChatToolRulesSkill(): Promise<void> {
 		await this.applySkillTextUpgrades(this.sysPromptSkillPath("对话面板/工具调用规则"), [
+			[CHAT_TOOL_RULES_HEAD_V1, CHAT_TOOL_RULES_HEAD],
 			[CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2],
-			[CHAT_TOOL_RULES_CLAUSE_V2, `${CHAT_TOOL_RULES_CLAUSE_V2}${CHAT_TOOL_RULES_CLAUSE_V3}`],
+			[CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4],
+			[CHAT_TOOL_RULES_CLAUSE_V2, `${CHAT_TOOL_RULES_CLAUSE_V2}${CHAT_TOOL_RULES_CLAUSE_V4}`],
 		]);
 	}
 
@@ -4501,15 +4503,11 @@ async cmdRenameChapterFile(): Promise<void> {
 				const leaf = this.app.workspace.getLeftLeaf(false) ?? this.app.workspace.getLeftLeaf(true) ?? this.app.workspace.getLeaf("split");
 				await leaf.setViewState({ type: StatusView.VIEW_TYPE, active: true });
 			}
-			// v0.4.19+：点写字台按钮（ribbon／命令）第一次激活时也把仪表盘显示出来——未打开则新开、已打开只刷新（不抢焦点）
-			await this.ensureDashboardVisible();
+			// v0.4.24+ 应要求：打开写字台不再顺带弹仪表盘（书名没变不让它出现）
 		} catch (e) {
 			this.notifyError("打开写字台失败", e);
 		}
 	}
-
-	/** v0.4.19+ 仪表盘「正在新开」去重标志（写字台激活/切书等连续触发时避免开出两个标签） */
-	private dashboardOpening = false;
 
 	/** v0.4.19+ 仪表盘「本章进度」横条单击＝打开当前章正文准备写作（指针已是当前章、不写盘；正文缺失给引导提示） */
 	private async openCurrentChapterForWriting(): Promise<void> {
@@ -4549,33 +4547,19 @@ async cmdRenameChapterFile(): Promise<void> {
 		return null;
 	}
 
-	/** v0.4.19+ 打开仪表盘（文档区自绘视图）：已打开就激活并刷新，不另开重复标签；数据与写字台同源、只读。activate=false＝只显示不抢焦点（写字台顺带展示时用） */
-	private async openDashboard(activate = true): Promise<void> {
+	/** v0.4.19+ 打开仪表盘（文档区自绘视图）：已打开就激活并刷新，不另开重复标签；数据与写字台同源、只读。
+	 *  v0.4.24+ 应要求：只在显式切书（书名真的变了）或手动入口调用；写字台激活/插件重载不再自动弹（ensureDashboardVisible 已撤）。 */
+	private async openDashboard(): Promise<void> {
 		if (!(await this.ensureWorkDir())) return;
 		const existing = this.app.workspace.getLeavesOfType(DashboardView.VIEW_TYPE);
 		if (existing.length) {
-			if (activate) this.app.workspace.setActiveLeaf(existing[0]);
+			this.app.workspace.setActiveLeaf(existing[0]);
 			const view = existing[0].view;
 			if (view instanceof DashboardView) await view.refresh();
 			return;
 		}
 		const leaf = this.app.workspace.getLeaf(true); // 文档区新标签（root split），不落在左侧写字台栏
-		await leaf.setViewState({ type: DashboardView.VIEW_TYPE, active: activate });
-	}
-
-	/** v0.4.19+ 写字台激活时确保仪表盘可见（用户要求：点写字台按钮第一次激活也显示仪表盘）：
-	 *  只看「有没有开」，没开才新开一个（不抢焦点）；已开＝直接返回（切书/切章另有广播刷新，这里不重复读盘）。
-	 *  布局未就绪（启动早期）＝跳过，等 active-leaf-change 的后续触发。 */
-	private async ensureDashboardVisible(): Promise<void> {
-		if (!this.app.workspace.layoutReady || this.dashboardOpening) return; // dashboardOpening＝并发去重（连续 active-leaf-change 不重复开标签）
-		if (!(this.settings.workDir || "").trim()) return;
-		if (this.app.workspace.getLeavesOfType(DashboardView.VIEW_TYPE).length) return;
-		this.dashboardOpening = true;
-		try {
-			await this.openDashboard(false);
-		} finally {
-			this.dashboardOpening = false;
-		}
+		await leaf.setViewState({ type: DashboardView.VIEW_TYPE, active: true });
 	}
 
 	/** v0.4.19+ 刷新所有已打开的仪表盘视图（切书/切章/状态变更后由 main 广播） */
@@ -6562,8 +6546,9 @@ async cmdRenameChapterFile(): Promise<void> {
 				if (!(await this.ensureVolumeLayout(a.story))) return; // 平面残留 → 先引导按卷整理
 				const curNum = parseChKey(a.key).num;
 				const cur = (await this.manager.loadState(a.story))?.chapters[a.key]?.title ?? "";
-				const t = await this.prompt(`重命名 ${this.chapterLabel(curNum, cur)}`, `新标题（当前：${cur || "无"}）`);
-				if (!t?.trim()) return;
+				// v0.4.24+ 应要求：旧标题预填进编辑框（直接改字即可；原样提交＝未变化直接跳过）
+				const t = await this.prompt(`重命名 ${this.chapterLabel(curNum, cur)}`, "新标题", undefined, cur);
+				if (!t?.trim() || t.trim() === cur.trim()) return;
 				const newTitle = await this.manager.renameChapter(a.story, a.key, t.trim()); // 重命名目录并同步各文档中的旧标题引用
 				new Notice(`已改名为 ${this.chapterLabel(curNum, newTitle)}，目录与文档引用已同步`, 6000);
 				return;
@@ -6976,6 +6961,8 @@ async cmdRenameChapterFile(): Promise<void> {
 					return await this.chatToolSetCurrentChapter(story, args);
 				case "list_chapters":
 					return await this.chatToolListChapters(story);
+				case "list_files":
+					return await this.chatToolListFiles(story, args); // v0.4.24+ 列目录（只读）
 				case "search_vault":
 					return await this.chatToolSearch(story, args);
 				case "edit_file":
@@ -6984,6 +6971,10 @@ async cmdRenameChapterFile(): Promise<void> {
 					return await this.chatToolUpdateSection(story, args);
 				case "append_doc":
 					return await this.chatToolAppendDoc(story, args);
+				case "delete_file":
+					return await this.chatToolDeleteFile(story, args); // v0.4.24+ 删除文档＝移入 _backup/对话删除_<ts>/（可撤销恢复）
+				case "move_file":
+					return await this.chatToolMoveFile(story, args); // v0.4.24+ 改名/移动（书稿章节文件拒动）
 				case "upsert_character":
 					return await this.chatToolUpsertCharacter(story, args);
 				case "upsert_scene":
@@ -6992,6 +6983,12 @@ async cmdRenameChapterFile(): Promise<void> {
 					return await this.chatToolUpsertTimeline(story, args);
 				case "set_relationship":
 					return await this.chatToolSetRelationship(story, args);
+				case "undo_last_doc_edit":
+					return await this.chatToolUndoLastEdit(story); // v0.4.24+ 撤销最近一次对话改稿
+				case "list_backups":
+					return await this.chatToolListBackups(story); // v0.4.24+ 列 _backup/ 全部备份
+				case "restore_backup":
+					return await this.chatToolRestoreBackup(story, args); // v0.4.24+ 恢复指定某笔备份
 				default:
 					return unknownToolHint(name); // 纠正型结果：列候选＋全量名单，模型下一轮自己改对
 			}
@@ -7017,7 +7014,18 @@ async cmdRenameChapterFile(): Promise<void> {
 		const f = await this.manager.chapterBodyFile(story, key);
 		if (!f) return `第${String(num)}章正文文件未定位（可能尚未写作）。`;
 		const meta = state.chapters?.[key];
-		return this.clipToolResult(`【${this.keyLabel(key, await this.volNameMap(story).catch(() => ({})), meta?.title)} 正文】\n${await this.app.vault.cachedRead(f)}`);
+		const text = await this.app.vault.cachedRead(f);
+		if (!text.trim()) return `第${String(num)}章《${meta?.title || "无题"}》正文为空（尚未写作）。`;
+		// v0.4.24+ 按行分段（与 read_file 同口径）：整章直读会超 TOOL_RESULT_MAX_CHARS 被截断、且原先不回文件路径＝超长章读不完也没法翻页；
+		// 现在单段上限 READ_FILE_PAGE_CHARS（低于截断上限）、头部带路径与行号、尾部说明下一段怎么续
+		const sl = pickNumberArg(args, LINE_START_ARG_KEYS);
+		const el = pickNumberArg(args, LINE_END_ARG_KEYS);
+		const page = paginateFileText(text, Number.isFinite(sl) ? sl : null, Number.isFinite(el) ? el : null, READ_FILE_PAGE_CHARS);
+		const head = `【${this.keyLabel(key, await this.volNameMap(story).catch(() => ({})), meta?.title)} 正文 · ${f.path}（第${String(page.start)}–${String(page.end)}行 / 共 ${String(page.total)} 行）】`;
+		const tail = page.hasMore
+			? `\n（以上是第${String(page.start)}–${String(page.end)}行；后面还有 ${String(page.total - page.end)} 行，要读下一段就再调一次 read_chapter(chapter_num=${String(num)}, start_line=${String(page.end + 1)})，或 read_file(path="${f.path}", start_line=${String(page.end + 1)})）`
+			: "";
+		return this.clipToolResult(`${head}\n${page.body}${tail}`);
 	}
 
 	private async chatToolReadDoc(story: string, args: Record<string, unknown>): Promise<string> {
@@ -7179,13 +7187,31 @@ async cmdRenameChapterFile(): Promise<void> {
 		const blocked = chatEditBlockReason(f.path);
 		if (blocked) return blocked;
 		const modeRaw = (pickStringArg(args, ["mode", "op", "action"]) || "append").toLowerCase().replace(/[-\s]/g, "_");
-		const mode: SectionMode = modeRaw === "replace" || modeRaw.startsWith("merge") ? (modeRaw.startsWith("merge") ? "merge_bullets" : "replace") : "append";
+		// v0.4.24+：delete 模式（整节删除）＋中文 mode 容错；「清空/clear/empty」＝replace 换空 body（清空该节正文）
+		let mode: SectionMode;
+		let bodyArg = pickStringArg(args, ["body", "content", "text", "new_text"]);
+		if (modeRaw === "replace" || modeRaw === "clear" || modeRaw === "empty" || modeRaw === "清空") {
+			mode = "replace";
+			if (modeRaw !== "replace") bodyArg = "";
+		} else if (modeRaw === "delete" || modeRaw === "remove" || modeRaw === "del" || modeRaw === "删除") mode = "delete";
+		else if (modeRaw.startsWith("merge")) mode = "merge_bullets";
+		else mode = "append";
+		const levelRaw = pickNumberArg(args, ["level", "heading_level", "h_level", "h"]);
+		const level = levelRaw === 3 ? 3 : 2; // v0.4.24+：2＝## 小节（默认）／3＝### 子小节
 		const original = await this.app.vault.read(f);
-		const res = updateMdSection(original, pickStringArg(args, ["heading", "section", "section_title", "section_name"]), mode, pickStringArg(args, ["body", "content", "text", "new_text"]));
+		const res = updateMdSection(original, pickStringArg(args, ["heading", "section", "section_title", "section_name"]), mode, bodyArg, level);
 		if (!res.ok) return res.error ?? "小节改动未执行。";
-		const head2 = mode === "merge_bullets" ? "并入以下条目（该节既有正文一字不动）" : mode === "replace" ? "该节正文整段换成下面内容" : "该节末尾追加下面内容（其余一字不动）";
-		const diff = `【1】小节「${res.heading}」· ${mode}\n${head2}\n${(res.sectionPreview ?? "").split(/\r?\n/).slice(0, 40).join("\n")}`;
-		return await this.commitChatDocEdit(story, f.path, original, res.newText, diff, 1, `小节${mode}`);
+		const marks = "#".repeat(level);
+		let head2: string;
+		if (mode === "merge_bullets") head2 = "并入以下条目（该节既有正文一字不动、只增不删）";
+		else if (mode === "delete") head2 = "整节删除（标题行与正文一并移除）";
+		else if (mode === "replace" && (res.sectionPreview ?? "").replace(/\s+$/, "") === `${marks} ${res.heading}`) head2 = "清空该节正文（保留标题行）";
+		else if (mode === "replace") head2 = "该节正文整段换成下面内容";
+		else head2 = "该节末尾追加下面内容（其余一字不动）";
+		const sign = mode === "delete" ? "−" : "+"; // 删除＝减号预览（展示被移除的整节），其余＝加号（新内容）
+		const diff = `【1】小节「${res.heading}」（H${String(level)}）· ${mode}\n${head2}\n${sign}${(res.sectionPreview ?? "").split(/\r?\n/).slice(0, 40).join("\n")}`;
+		const label = mode === "delete" ? `删除小节「${res.heading}」` : `小节${mode}「${res.heading}」`;
+		return await this.commitChatDocEdit(story, f.path, original, res.newText, diff, 1, label);
 	}
 
 	private async chatToolAppendDoc(story: string, args: Record<string, unknown>): Promise<string> {
@@ -7214,6 +7240,64 @@ async cmdRenameChapterFile(): Promise<void> {
 		const res = appendMdDoc(original, body);
 		if (!res.ok) return res.error ?? "追加未执行。";
 		return await this.commitChatDocEdit(story, path, original, res.newText, `【1】文末追加（既有内容一字不动）\n+${body.split(/\r?\n/).slice(0, 40).join("\n")}`, 1, "文末追加");
+	}
+
+	/** v0.4.24+ 删除文档文件：**不做硬删除**——原文先整体备份到 `书根/_backup/对话删除_<ts>/<书内相对路径>`、确认框把关后再 `vault.delete` 移除原文件；
+	 *  恢复走 undo_last_doc_edit（把备份移回原位置）。只支持书根内的文件（书外文件备份后丢失原目录信息、移回会落错位＝直接拒）；
+	 *  黑名单（故事状态/使用说明/资源/备份目录/非 md）与其余改文档工具同口径（chatEditBlockReason 已含 _backup/ 段＝不能借它删备份）。 */
+	private async chatToolDeleteFile(story: string, args: Record<string, unknown>): Promise<string> {
+		const raw = pickStringArg(args, FILE_PATH_ARG_KEYS);
+		if (!raw) return "参数 path 无效：给要删除的文件路径（口径同 read_file）。";
+		const found = await this.findChatReadableFile(story, raw);
+		if (!found.file) return found.hint;
+		const f = found.file;
+		const blocked = chatEditBlockReason(f.path);
+		if (blocked) return blocked;
+		const storyRoot = this.manager.storyPath(story);
+		if (!f.path.startsWith(`${storyRoot}/`)) return `delete_file 只支持当前小说书根（${storyRoot}/）内的文件；「${f.path}」在书外，请手动处理（防备份后移回错位）。`;
+		const rel = f.path.slice(storyRoot.length + 1);
+		const backupDir = `${storyRoot}/_backup/${chatEditBackupDir("对话删除")}`;
+		const confirmed = await new Promise<boolean>((resolve) => {
+			new DocEditConfirmModal(this.app, f.path, 1, `【1】删除整个文件\n文件将从原位移除，先整体备份到 ${backupDir}/${rel}（可随时用 undo_last_doc_edit 恢复）`, `${story}/_backup/对话删除_<时间戳>/`, () => resolve(true), () => resolve(false)).open();
+		});
+		if (!confirmed) return `${f.path}：用户取消了删除确认框，文件未动。`;
+		const original = await this.app.vault.read(f);
+		await this.manager.writeDoc(`${backupDir}/${rel}`, original); // 备份失败（writeDoc 抛错）就不删＝文件保持原样
+		await this.app.fileManager.trashFile(f); // 官方口径：走 FileManager 尊重用户的文件删除偏好（回收站/.trash 由 Obsidian 设置决定；恢复不依赖回收站＝从 _backup 写回）
+		this.notifyContextChanged();
+		return `已删除「${f.path}」（整体备份在 ${backupDir}/${rel}；说「撤销删除」或调 undo_last_doc_edit 可恢复）。`;
+	}
+
+	/** v0.4.24+ 改名/移动（书根内）：dest＝新文件名（同目录改名）或书根内相对路径（移动±改名）。
+	 *  **《书稿/》下一律拒动**＝章节正文/大纲文件名与《故事状态.md》映射耦合（章节移动/改名有专门命令管），对话随手改会把当前章定位打断；
+	 *  目标已存在＝拒绝覆盖；走 fileManager.renameFile（Obsidian 官方改名口径，链接随用户设置更新）。 */
+	private async chatToolMoveFile(story: string, args: Record<string, unknown>): Promise<string> {
+		const raw = pickStringArg(args, FILE_PATH_ARG_KEYS);
+		if (!raw) return "参数 path 无效：给原文件路径（口径同 read_file）。";
+		const destRaw = (pickStringArg(args, ["dest", "new_path", "newPath", "to", "target", "new_name", "newName", "new_filename"]) ?? "").trim();
+		if (!destRaw) return "参数 dest 无效：给新文件名（同目录改名）或书根内新相对路径（如「案头资料/新名.md」）。";
+		const found = await this.findChatReadableFile(story, raw);
+		if (!found.file) return found.hint;
+		const f = found.file;
+		const blocked = chatEditBlockReason(f.path);
+		if (blocked) return blocked;
+		const storyRoot = this.manager.storyPath(story);
+		if (!f.path.startsWith(`${storyRoot}/`)) return `move_file 只支持当前小说书根（${storyRoot}/）内的文件；「${f.path}」在书外，请手动处理。`;
+		if (f.path.startsWith(`${this.manager.manuscriptPath(story)}/`)) return `「${f.path}」在《书稿/》下＝章节文件（正文/大纲的文件名与《故事状态.md》映射耦合），不能用对话工具改名/移动——请用章节相关命令（移动章节/改标题），否则当前章定位会断。`;
+		const destPath = destRaw.includes("/") ? `${storyRoot}/${destRaw.replace(/^\/+/, "")}` : `${f.path.slice(0, f.path.lastIndexOf("/") + 1)}${destRaw}`;
+		if (!destPath.startsWith(`${storyRoot}/`)) return `目标路径越出书根（${storyRoot}/），拒绝。`;
+		if (destPath === f.path) return "目标与原路径相同，无需移动。";
+		if (this.app.vault.getAbstractFileByPath(destPath)) return `目标「${destPath}」已存在，拒绝覆盖——换个名字或先处理掉旧文件。`;
+		const destBlocked = chatEditBlockReason(destPath);
+		if (destBlocked) return destBlocked;
+		const confirmed = await new Promise<boolean>((resolve) => {
+			new DocEditConfirmModal(this.app, `改名/移动 · ${f.path}`, 1, `【1】${f.path}\n→ ${destPath}\n（内容不变，只改位置/名字；文件在书内移动，Obsidian 会按你的设置同步更新引用链接）`, "", () => resolve(true), () => resolve(false)).open();
+		});
+		if (!confirmed) return `用户取消了「${f.path} → ${destPath}」确认框，文件未动。`;
+		await ensureParentFolders(this.app, destPath);
+		await this.app.fileManager.renameFile(f, destPath);
+		this.notifyContextChanged();
+		return `已${destPath.slice(0, destPath.lastIndexOf("/")) === f.path.slice(0, f.path.lastIndexOf("/")) ? "改名" : "移动"}：${f.path} → ${destPath}。`;
 	}
 
 	private async chatToolUpsertCharacter(story: string, args: Record<string, unknown>): Promise<string> {
@@ -7319,6 +7403,130 @@ async cmdRenameChapterFile(): Promise<void> {
 		return await this.commitChatDocEdit(story, doc.path, original, next, `【1】关系「${a} - ${b}」新增\n+${formatRelationshipBlock(created).replace(/\s+$/, "")}`, 1, `新增关系「${a} - ${b}」`);
 	}
 
+	/** 撤销＝对 `_backup/` 下 **对话改稿_／对话删除_** 两类目录按时间戳取最新一笔，交给共用恢复核心 `restoreChatBackupDir` */
+	private async chatToolUndoLastEdit(story: string): Promise<string> {
+		const listed = await this.listChatBackupDirs(story);
+		if (typeof listed === "string") return listed;
+		const dirs = listed.dirs.filter((n) => /^(对话改稿|对话删除)_\d{8}_\d{6}$/.test(n));
+		if (!dirs.length) return "没有可撤销的对话改稿或删除（_backup/ 下没有 对话改稿_<时间戳> / 对话删除_<时间戳> 目录；更早的笔用 list_backups＋restore_backup 恢复）。";
+		return await this.restoreChatBackupDir(story, dirs[dirs.length - 1]);
+	}
+
+	/** 列 `书根/_backup/` 下的备份目录名（含时间戳的按字典序＝时间序）；读不到目录返回错误文本 */
+	private async listChatBackupDirs(story: string): Promise<{ dirs: string[] } | string> {
+		const backupRoot = `${this.manager.storyPath(story)}/_backup`;
+		try {
+			const folders = (await this.app.vault.adapter.list(backupRoot)).folders;
+			return { dirs: folders.map((p) => p.slice(p.lastIndexOf("/") + 1)).sort() }; // 时间戳定宽＝字典序即时间序
+		} catch {
+			return `读不到备份目录 ${backupRoot}：这本书还没有任何备份。`;
+		}
+	}
+
+	/** v0.4.24+ 备份恢复共用核心（undo_last_doc_edit 与 restore_backup 共用）：按目录名前缀分两支——
+	 *  「对话删除_」＝把备份文件写回原位置（原位已有同名文件＝拒绝覆盖并跳过；不另做恢复前备份＝原件就在备份目录里）；
+	 *  「对话改稿_／对话撤销_」＝把备份内容写回现存原文件（对不上现存文件的条目跳过并如实报告，绝不无中生有新建；写回前先把当前版本备份到 `对话撤销_<ts>/`）。
+	 *  两支都经 DocEditConfirmModal 人证、成功后把用过的备份目录改名 `已撤销_…`＝一次性消耗（同一笔不会重复恢复）。 */
+	private async restoreChatBackupDir(story: string, dirName: string): Promise<string> {
+		const storyRoot = this.manager.storyPath(story);
+		const backupRoot = `${storyRoot}/_backup`;
+		const isDelete = dirName.startsWith("对话删除");
+		const kind = isDelete ? "删除" : "改稿";
+		const backupDir = `${backupRoot}/${dirName}`;
+		const prefix = `${backupDir}/`;
+		const backed = this.app.vault.getFiles().filter((f) => f.path.startsWith(prefix)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+		if (!backed.length) return `备份 ${backupDir} 里没有可恢复的文件。`;
+		const clip = (s: string): string => {
+			const ls = s.replace(/\r\n?/g, "\n").replace(/\s+$/, "").split("\n");
+			return (ls.length > 14 ? [...ls.slice(0, 14), `…（共 ${String(ls.length)} 行）`] : ls).join("\n");
+		};
+		if (isDelete) {
+			// 删除恢复＝把备份文件写回原位置；原位已有同名文件（用户重建/改名撞上）＝跳过绝不覆盖
+			const items: Array<{ targetPath: string; content: string }> = [];
+			const skipped: string[] = [];
+			for (const f of backed) {
+				const rel = f.path.slice(prefix.length);
+				const targetPath = `${storyRoot}/${rel}`;
+				if (this.app.vault.getAbstractFileByPath(targetPath)) skipped.push(rel);
+				else items.push({ targetPath, content: await this.app.vault.read(f) });
+			}
+			if (!items.length) return `删除备份 ${backupDir} 里的文件（${skipped.join("、")}）在原位置已有同名文件（可能已重建或改名），拒绝覆盖，无法恢复。`;
+			const diff = items.map((it, i) => `【${String(i + 1)}】${it.targetPath}\n恢复被删除的文件（从备份移回 ${String(it.content.length)} 字；恢复后本备份目录改名「已撤销_…」，内容仍在盘上可再手动取回）`).join("\n\n");
+			const confirmed = await new Promise<boolean>((resolve) => {
+				new DocEditConfirmModal(this.app, `恢复删除备份 · ${dirName}`, items.length, diff, `${story}/_backup/`, () => resolve(true), () => resolve(false)).open();
+			});
+			if (!confirmed) return "用户取消了恢复确认框，未改动任何文件。";
+			for (const it of items) await this.manager.writeDoc(it.targetPath, it.content);
+			try { await this.app.vault.adapter.rename(backupDir, `${backupRoot}/已撤销_${dirName}`); } catch { /* 改名失败不影响恢复结果；只是这笔可能再被提供一次 */ }
+			this.notifyContextChanged();
+			return `已恢复删除备份：${items.map((it) => it.targetPath).join("、")} 已回到原位置${skipped.length ? `（跳过：${skipped.join("、")}——原位已有同名文件）` : ""}；备份目录已改名 ${backupRoot}/已撤销_${dirName}/。`;
+		}
+		const items: Array<{ backed: TFile; target: TFile; original: string }> = [];
+		const skipped: string[] = [];
+		for (const f of backed) {
+			const rel = f.path.slice(prefix.length);
+			const target = this.app.vault.getAbstractFileByPath(`${storyRoot}/${rel}`);
+			if (target instanceof TFile) items.push({ backed: f, target, original: await this.app.vault.read(f) });
+			else skipped.push(rel);
+		}
+		if (!items.length) return `${kind}备份 ${backupDir} 里的文件（${skipped.join("、")}）对不上书内现存文件（可能已被删除或改名），无法恢复。`;
+		const undoDir = chatEditBackupDir("对话撤销");
+		const diff = items
+			.map((it, i) => `【${String(i + 1)}】${it.target.path}\n恢复为${kind}备份里的原文（备份 ${String(it.original.length)} 字；当前版本会先备份到 ${backupRoot}/${undoDir}/）\n+${clip(it.original)}`)
+			.join("\n\n");
+		const confirmed = await new Promise<boolean>((resolve) => {
+			new DocEditConfirmModal(this.app, `恢复${kind}备份 · ${dirName}`, items.length, diff, `${story}/_backup/${undoDir}/`, () => resolve(true), () => resolve(false)).open();
+		});
+		if (!confirmed) return "用户取消了恢复确认框，未改动任何文件。";
+		for (const it of items) {
+			const cur = await this.app.vault.read(it.target);
+			if (cur.trim()) await this.manager.writeDoc(`${backupRoot}/${undoDir}/${it.target.path.slice(storyRoot.length + 1)}`, cur); // 恢复前备份当前版本（尽力而为，与 commitChatDocEdit 同口径）
+			await this.app.vault.modify(it.target, it.original);
+		}
+		try { await this.app.vault.adapter.rename(backupDir, `${backupRoot}/已撤销_${dirName}`); } catch { /* 改名失败不影响恢复结果；只是这笔可能再被提供一次 */ }
+		this.notifyContextChanged();
+		const paths = items.map((it) => it.target.path).join("、");
+		return `已恢复${kind}备份：${paths} 恢复为 ${backupDir} 里的原文${skipped.length ? `（跳过：${skipped.join("、")}——对不上现存文件）` : ""}；恢复前的当前版本已备份到 ${backupRoot}/${undoDir}/。`;
+	}
+
+	/** v0.4.24+ 列 `书根/_backup/` 全部备份目录：类型标注＋文件数＋内含文件（前 8 个），供 restore_backup 指名恢复 */
+	private async chatToolListBackups(story: string): Promise<string> {
+		const storyRoot = this.manager.storyPath(story);
+		const listed = await this.listChatBackupDirs(story);
+		if (typeof listed === "string") return listed;
+		if (!listed.dirs.length) return `_backup/ 下没有任何备份目录。`;
+		const typeOf = (n: string): string => {
+			if (/^对话改稿_\d{8}_\d{6}$/.test(n)) return "改稿备份（可恢复改前原文）";
+			if (/^对话删除_\d{8}_\d{6}$/.test(n)) return "删除备份（可移回被删文件）";
+			if (/^对话撤销_\d{8}_\d{6}$/.test(n)) return "撤销前备份（恢复＝把当时改掉的版本写回）";
+			if (n.startsWith("已撤销_")) return "已消耗（恢复过）";
+			return "其他备份";
+		};
+		const rows: string[] = [];
+		for (const name of [...listed.dirs].reverse()) { // 展示新→旧（最好用的排最前）
+			const prefix = `${storyRoot}/_backup/${name}/`;
+			const files = this.app.vault.getFiles().filter((f) => f.path.startsWith(prefix));
+			const rels = files.slice(0, 8).map((f) => f.path.slice(prefix.length)).join("、");
+			rows.push(`【${name}】${typeOf(name)} · ${String(files.length)} 个文件${rels ? `：${rels}${files.length > 8 ? `…（共 ${String(files.length)} 个）` : ""}` : ""}`);
+		}
+		return `共 ${String(listed.dirs.length)} 个备份目录（新→旧；用 restore_backup(backup_id=目录名) 恢复指定一笔）：\n${rows.join("\n")}`;
+	}
+
+	/** v0.4.24+ 恢复指定某笔备份：backup_id＝目录名（精确优先、再唯一后缀匹配）；只认 改稿/删除/撤销 三类，已消耗/未知类型拒恢复 */
+	private async chatToolRestoreBackup(story: string, args: Record<string, unknown>): Promise<string> {
+		const id = (pickStringArg(args, ["backup_id", "backupId", "backup", "id"]) ?? "").trim();
+		if (!id) return "参数 backup_id 无效：给备份目录名（先 list_backups 看有哪些）。";
+		const listed = await this.listChatBackupDirs(story);
+		if (typeof listed === "string") return listed;
+		const exact = listed.dirs.find((n) => n === id);
+		const loose = listed.dirs.filter((n) => n.endsWith(id));
+		const dirName = exact ?? (loose.length === 1 ? loose[0] : null);
+		if (!dirName) return loose.length > 1 ? `「${id}」匹配到多个备份目录：${loose.join("、")}——请给完整目录名。` : `没有名为「${id}」（或以其结尾）的备份目录；先 list_backups 看现有备份。`;
+		if (dirName.startsWith("已撤销_")) return `「${dirName}」是已消耗（恢复过）的备份；如需再恢复请从文件系统手动取回。`;
+		if (!/^(对话改稿|对话删除|对话撤销)_\d{8}_\d{6}$/.test(dirName)) return `「${dirName}」不是可恢复的对话备份（对话改稿/对话删除/对话撤销三类之外不代恢复）。`;
+		return await this.restoreChatBackupDir(story, dirName);
+	}
+
 	private async chatToolListChapters(story: string): Promise<string> {
 		const state = await this.loadToolState(story);
 		if (!state) return "状态文档缺失。";
@@ -7328,6 +7536,41 @@ async cmdRenameChapterFile(): Promise<void> {
 			.sort(([a], [b]) => (volMap[parseChKey(a).vol ?? ""]?.order ?? 0) - (volMap[parseChKey(b).vol ?? ""]?.order ?? 0) || parseChKey(a).num - parseChKey(b).num)
 			.map(([k, m]) => `第${String(parseChKey(k).num)}章《${m.title || "无题"}》${parseChKey(k).vol ? `（${volMap[parseChKey(k).vol ?? ""]?.name ?? parseChKey(k).vol}）` : ""}${m.words ? ` ${String(m.words)}字` : ""}${k === state.current_chapter ? " ←当前章" : ""}`);
 		return rows.length ? `共 ${String(rows.length)} 章：\n${rows.join("\n")}` : "尚无任何章节。";
+	}
+
+	/** v0.4.24+ 列目录（只读）：path 省＝书根；书根相对／库内全路径都认。目录在前文件在后、文件带相对书根路径与字数，最多 150 条 */
+	private async chatToolListFiles(story: string, args: Record<string, unknown>): Promise<string> {
+		const storyRoot = this.manager.storyPath(story);
+		const raw = (pickStringArg(args, ["path", "dir", "folder", "directory"]) ?? "").trim().replace(/\/+$/, "");
+		let dirPath = storyRoot;
+		if (raw) {
+			const workDir = this.settings.workDir?.trim() ?? "";
+			const candidates = raw.startsWith(`${storyRoot}/`) || raw === storyRoot ? [raw] : [`${storyRoot}/${raw}`, raw, ...(workDir ? [`${workDir}/${raw}`] : [])];
+			dirPath = candidates.find((c) => {
+				const node = this.app.vault.getAbstractFileByPath(c);
+				return node !== null && !(node instanceof TFile);
+			}) ?? "";
+			if (!dirPath) return `找不到目录「${raw}」（书根相对／库内全路径都试过了）；先不带 path 调一次看书根有什么。`;
+		}
+		let listed: { folders: string[]; files: string[] };
+		try {
+			listed = await this.app.vault.adapter.list(dirPath);
+		} catch {
+			return `读不到目录 ${dirPath}。`;
+		}
+		const relOf = (p: string): string => (p.startsWith(`${storyRoot}/`) ? p.slice(storyRoot.length + 1) : p);
+		const lines: string[] = [`【${dirPath === storyRoot ? "书根" : relOf(dirPath)} · ${dirPath}】`];
+		for (const d of [...listed.folders].sort()) lines.push(`〔目录〕${relOf(d)}/`);
+		const fileRows: string[] = [];
+		for (const p of [...listed.files].sort()) {
+			const f = this.app.vault.getAbstractFileByPath(p);
+			const size = f instanceof TFile ? f.stat.size : 0;
+			fileRows.push(`〔文件〕${relOf(p)}（${String(size)} 字节）`);
+		}
+		const CAP = 150;
+		const total = listed.folders.length + listed.files.length;
+		const shown = [...lines.slice(1), ...fileRows].slice(0, CAP);
+		return `${lines[0]} 共 ${String(listed.folders.length)} 个目录、${String(listed.files.length)} 个文件：\n${shown.join("\n")}${total > CAP ? `\n…（共 ${String(total)} 项，只列前 ${String(CAP)} 项；要更细的清单给更具体的子目录）` : ""}`;
 	}
 
 	private async chatToolSearch(story: string, args: Record<string, unknown>): Promise<string> {
@@ -12309,7 +12552,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 			save();
 		});
 		this.hintSpan(ratioRow, "占模型上下文窗口的比例超过此值就先自动压缩早期轮次；0＝关闭", "发送前估算提示词 token（系统提示词＋历史＋本轮内容＋工具开销＋回复预留），占该模型上下文窗口（模型配置里的「上下文窗口 context_window」，留空按模型名 -128k 类后缀推断，再推不出按缺省 8192）的比例超过此值时，先把早期轮次压成摘要再发送（一次压到阈值下 10 个点，避免每句都压）。\n留空＝默认 75；0＝关闭自动压缩（对话面板里的「压缩上下文」按钮仍可手动压）。\n对话面板底部状态行会常显当前估算与阈值。"); // 改对话框模型 → 已打开的 LLM 对话框下拉同步跟随
-		// v0.4.18+ 对话工具调用**全局开关**（原只在模型配置详情页有，用户找不到）：留空＝启用（发送带 29 个工具定义、系统提示词带【工具调用规则】条款）；
+		// v0.4.18+ 对话工具调用**全局开关**（原只在模型配置详情页有，用户找不到）：留空＝启用（发送带全部工具定义、系统提示词带【工具调用规则】条款）；
 		// off＝一律不带。单模型可在该配置详情页覆盖（off＝该模型不带／on＝该模型始终带）。只影响对话窗口——写作命令／摘要／全自动写书本来就不带工具
 		const toolsRow = container.createDiv({ cls: "aw-llm-row" });
 		toolsRow.createSpan({ cls: "aw-llm-label", text: "对话工具调用 chat_tools" });
@@ -12324,7 +12567,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 			save();
 			this.plugin.syncChatToolMode(); // 已打开的对话框立刻改状态行（工具标签＋估算开销）
 		});
-		this.hintSpan(toolsRow, "留空＝带工具（29 个，约 4800 token）；off＝不带；只作用于对话窗口", "仅 LLM 对话窗口生效。\n留空（启用）＝每轮请求带 29 个工具定义（约 4800 token），并在系统提示词末尾附【工具调用规则】条款。\noff＝两者都不带（对话退化为纯聊天）。\n个别模型不适合带工具（本地小模型在工具语法约束下正文半句即停、越问越短甚至空白）时，去「模型配置」详情页把该模型的这一项设为 off＝只有它不带；设 on＝无论全局怎么设它都带。\n关掉后对话面板底部状态行显示「工具：关（全局）」，且不再为工具预留上下文预算。\n写作命令、章节摘要、全自动写书不使用工具调用，本来就不带，不受此项影响。");
+		this.hintSpan(toolsRow, `留空＝带工具（${String(CHAT_TOOLS.length)} 个，约 4800 token）；off＝不带；只作用于对话窗口`, `仅 LLM 对话窗口生效。\n留空（启用）＝每轮请求带 ${String(CHAT_TOOLS.length)} 个工具定义（约 4800 token），并在系统提示词末尾附【工具调用规则】条款。\noff＝两者都不带（对话退化为纯聊天）。\n个别模型不适合带工具（本地小模型在工具语法约束下正文半句即停、越问越短甚至空白）时，去「模型配置」详情页把该模型的这一项设为 off＝只有它不带；设 on＝无论全局怎么设它都带。\n关掉后对话面板底部状态行显示「工具：关（全局）」，且不再为工具预留上下文预算。\n写作命令、章节摘要、全自动写书不使用工具调用，本来就不带，不受此项影响。`);
 		// v0.4.3+：原「写作系统提示词 system_prompt」文本框已废弃删除（系统提示词不再使用）——原位改为对话窗口引用文档/技能配置（机制同写作阶段 ref_docs）
 		container.createDiv({ cls: "aw-llm-row" }).createSpan({ cls: "aw-llm-label", text: "对话窗口引用文档 / 技能" });
 		this.renderChatRefDocs(container.createDiv({ cls: "aw-refdocs" }));
@@ -12486,7 +12729,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 				rerender(); // 生效态文案随所选值更新
 			});
 			const effTools = resolveChatToolsMode(this.conf(), cfg);
-			this.hintSpan(chatToolsRow, `当前生效＝${effTools === "off" ? "不带工具" : "带工具"}；留空＝跟随全局，off/on＝只改这一条配置`, `这里是单模型覆盖，开关本体在「全局设置」tab 的「对话工具调用」。\n跟随全局（留空）＝按全局设置走，当前全局＝${(this.conf().chat_tools ?? "").trim().toLowerCase() === "off" ? "off（不带工具）" : "启用（带工具）"}。\noff＝这一条模型不带工具定义、也不附【工具调用规则】条款（本地小模型带工具语法约束时常见输出崩溃：正文半句即停/越问越短/空白）。\non＝这条模型始终带工具，覆盖全局 off。\n当前生效＝${effTools === "off" ? "不带工具" : "带工具（29 个，约 4800 token）"}；改完对话面板底部状态行当场更新（「工具：开 / 关（全局）/ 关（该模型）」）。只影响 LLM 对话窗口，写作命令不受影响。`);
+			this.hintSpan(chatToolsRow, `当前生效＝${effTools === "off" ? "不带工具" : "带工具"}；留空＝跟随全局，off/on＝只改这一条配置`, `这里是单模型覆盖，开关本体在「全局设置」tab 的「对话工具调用」。\n跟随全局（留空）＝按全局设置走，当前全局＝${(this.conf().chat_tools ?? "").trim().toLowerCase() === "off" ? "off（不带工具）" : "启用（带工具）"}。\noff＝这一条模型不带工具定义、也不附【工具调用规则】条款（本地小模型带工具语法约束时常见输出崩溃：正文半句即停/越问越短/空白）。\non＝这条模型始终带工具，覆盖全局 off。\n当前生效＝${effTools === "off" ? "不带工具" : `带工具（${String(CHAT_TOOLS.length)} 个，约 4800 token）`}；改完对话面板底部状态行当场更新（「工具：开 / 关（全局）/ 关（该模型）」）。只影响 LLM 对话窗口，写作命令不受影响。`);
 		}
 		const actions = container.createDiv({ cls: "aw-llm-actions" });
 		const toggleBtn = actions.createEl("button", { text: disabled ? "启用配置" : "禁用配置" });

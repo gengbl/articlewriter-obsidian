@@ -1,12 +1,10 @@
 /**
  * 对话工具「改文档部分内容」的纯口径层（v0.4.18+，无 DOM、无 vault、node 可测）。
  * 三件事：①字面替换（锚点必须全文唯一命中＝绝不做模糊匹配/diff 推算）＋改动预览渲染；
- * ②H2 小节级改写（replace／append／merge_bullets，后者复用 md_docs.mergeBulletsIntoSection）；
+ * ②小节级改写（v0.4.24+ 泛化到 H2/H3 两级：replace／append／merge_bullets／delete，merge_bullets 复用 md_docs.mergeBulletsIntoSection）；
  * ③文末追加＋「哪些文件不许 AI 改」的判定。
  * 落盘（确认弹窗＋_backup 备份）在 main.ts，见 chatToolEditFile / commitChatDocEdit。
  */
-
-import { mergeBulletsIntoSection } from "./md_docs";
 
 /** 单次 edit_file 最多几处改动（超了＝模型在批量重写，改走 save_content_to_file 全文替换或让用户分次） */
 export const EDIT_MAX_EDITS = 20;
@@ -152,7 +150,7 @@ export function editOutcomeSummary(path: string, located: LocatedEdit[]): string
 
 // ---------- H2 小节级改写 ----------
 
-export type SectionMode = "replace" | "append" | "merge_bullets";
+export type SectionMode = "replace" | "append" | "merge_bullets" | "delete";
 
 export interface SectionResult {
 	ok: boolean;
@@ -163,21 +161,25 @@ export interface SectionResult {
 	sectionPreview?: string; // 确认弹窗用：append/replace＝改后该节正文；merge_bullets＝本次要并入的条目行
 }
 
-/** 列出文档里的 H2 标题（跳过 ``` 围栏内的 # 行），用于「找不到小节」时回候选 */
-export function listH2Headings(text: string): string[] {
-	return scanH2Blocks(text).map((b) => b.title);
+/** 列出文档里指定层级的标题（跳过 ``` 围栏内的 # 行），用于「找不到小节」时回候选 */
+export function listSectionHeadings(text: string, level = 2): string[] {
+	return scanSectionBlocks(text, level).map((b) => b.title);
 }
 
-interface H2Block {
+interface SectionBlock {
 	title: string;
 	bodyStart: number; // 标题行的下一行
-	end: number; // 下一个 H1/H2 之前（不含）
+	end: number; // 下一个层级 ≤ level 的标题之前（不含）
 }
 
-/** 按 H2 切块（围栏内 # 行不算标题）；H1 前言段不在结果里 */
-function scanH2Blocks(text: string): H2Block[] {
+/** 按指定层级标题切块（v0.4.24+ 由只认 H2 泛化为 H2/H3；围栏内 # 行不算标题）；H1 前言段不在结果里。
+ *  标题行＝恰好 level 个 # 后跟空白（`####` 不算 level=3 的标题）；块到下一个层级 ≤ level 的标题行为止 */
+function scanSectionBlocks(text: string, level: number): SectionBlock[] {
 	const lines = (text ?? "").split(/\r?\n/);
-	const out: H2Block[] = [];
+	const lv = Number.isFinite(level) && level >= 2 ? Math.trunc(level) : 2;
+	const headRe = new RegExp(`^#{${lv}}\\s+(.*)$`);
+	const endRe = new RegExp(`^#{1,${lv}}\\s+`);
+	const out: SectionBlock[] = [];
 	let inFence = false;
 	for (let i = 0; i < lines.length; i++) {
 		if (/^\s*```/.test(lines[i])) {
@@ -185,7 +187,7 @@ function scanH2Blocks(text: string): H2Block[] {
 			continue;
 		}
 		if (inFence) continue;
-		const m = /^##\s+(.*)$/.exec(lines[i]);
+		const m = headRe.exec(lines[i]);
 		if (!m) continue;
 		let end = lines.length;
 		for (let j = i + 1; j < lines.length; j++) {
@@ -194,7 +196,7 @@ function scanH2Blocks(text: string): H2Block[] {
 				continue;
 			}
 			if (inFence) continue;
-			if (/^#{1,2}\s+/.test(lines[j])) {
+			if (endRe.test(lines[j])) {
 				end = j;
 				break;
 			}
@@ -205,19 +207,24 @@ function scanH2Blocks(text: string): H2Block[] {
 }
 
 /**
- * 改一份 Markdown 的某个 H2 小节：
- *  - replace＝保留标题行、小节正文整段换成 body；
+ * 改一份 Markdown 的某级小节（v0.4.24+：level=2 认 `## `、level=3 认 `### `）：
+ *  - replace＝保留标题行、小节正文整段换成 body；**body 为空＝清空该节正文（保留标题行）**；
  *  - append＝小节现有正文原样保留、文末追加 body；
- *  - merge_bullets＝只把 body 里的条目行（`- x`）并进该节（既有正文一字不动、已存在的条目不重复加）＝复用 md_docs.mergeBulletsIntoSection。
+ *  - merge_bullets＝只把 body 里的条目行（`- x`）并进该节（既有正文一字不动、同键条目不重复加；**只增不删**——
+ *    不复用 md_docs.mergeBulletsIntoSection＝那个函数为模板补齐设计（带「删逐字重复行」行为、且节尾硬编码找 `\n## `
+ *    对 H3 小节不成立），对话改稿语境下只增不删更安全）；
+ *  - delete＝**整节删除（标题行＋正文一并移除）**，不需要 body（v0.4.24+ 补「删小节」能力；此前只能拿 edit_file 复述整节当 find）。
  * 标题定位：先精确（去空白）、再包含式且必须唯一；命中 0 个＝回候选标题清单，包含式多命中＝拒绝并回清单。
  */
-export function updateMdSection(text: string, heading: string, mode: SectionMode, body: string): SectionResult {
+export function updateMdSection(text: string, heading: string, mode: SectionMode, body: string, level = 2): SectionResult {
 	const src = text ?? "";
 	const want = (heading ?? "").trim();
-	if (!want) return { ok: false, newText: src, error: "参数 heading 为空：给小节标题（不含 ##）。" };
-	const blocks = scanH2Blocks(src);
-	if (!blocks.length) return { ok: false, newText: src, error: "这份文档里没有 H2（## ）小节，用不了 update_section；改用 edit_file 或 append_doc。" };
-	let picked: H2Block | null = blocks.find((b) => b.title === want) ?? null;
+	if (!want) return { ok: false, newText: src, error: "参数 heading 为空：给小节标题（不含 #）。" };
+	const lv = level === 3 ? 3 : 2;
+	const marks = "#".repeat(lv);
+	const blocks = scanSectionBlocks(src, lv);
+	if (!blocks.length) return { ok: false, newText: src, error: `这份文档里没有 H${lv}（${marks} ）小节，用不了 update_section；改用 edit_file 或 append_doc。` };
+	let picked: SectionBlock | null = blocks.find((b) => b.title === want) ?? null;
 	if (!picked) {
 		const loose = blocks.filter((b) => b.title.includes(want) || want.includes(b.title));
 		if (loose.length === 1) picked = loose[0];
@@ -229,29 +236,42 @@ export function updateMdSection(text: string, heading: string, mode: SectionMode
 	}
 	const bodyText = (body ?? "").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
 	const lines = src.split(/\r?\n/);
+	if (mode === "delete") {
+		// 整节删除：标题行（bodyStart-1）到下一同级标题前（end）一并移除；body 给了也忽略
+		const removed = lines.slice(picked.bodyStart - 1, picked.end).join("\n").replace(/\s+$/, "");
+		const next = [...lines.slice(0, picked.bodyStart - 1), ...lines.slice(picked.end)].join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "");
+		return { ok: true, newText: next ? `${next}\n` : next, heading: picked.title, mode, sectionPreview: removed };
+	}
 	if (mode === "merge_bullets") {
 		const bullets = bodyText
 			.split("\n")
 			.map((l) => l.trim())
 			.filter((l) => /^[-*]\s+\S/.test(l));
 		if (!bullets.length) return { ok: false, newText: src, error: "merge_bullets 需要 body 里给出条目行（每行以「- 」开头）。" };
-		const merged = mergeBulletsIntoSection(src, `## ${picked.title}`, bullets);
-		if (merged === null) return { ok: false, newText: src, error: `小节「${picked.title}」没有需要补的条目（给出的条目已在文档里，或该节格式无法自动合并）——本次未改动。` };
-		return { ok: true, newText: merged, heading: picked.title, mode, sectionPreview: bullets.join("\n") };
+		// 只增不删：节内已有 bullet（去前缀后前 8 字为键）不重复加；其余内容一字不动
+		const bare = (s: string): string => s.trim().replace(/^[-*]\s+/, "");
+		const sectionLines = lines.slice(picked.bodyStart, picked.end);
+		const existingKeys = new Set(sectionLines.filter((l) => /^[-*]\s+\S/.test(l.trim())).map((l) => bare(l).slice(0, 8)));
+		const toAdd = bullets.filter((b) => !existingKeys.has(bare(b).slice(0, 8)));
+		if (!toAdd.length) return { ok: false, newText: src, error: `小节「${picked.title}」没有需要补的条目（给出的条目已在文档里）——本次未改动。` };
+		const trailing = sectionLines.join("\n").replace(/\s+$/, "");
+		const mid = [...(trailing ? trailing.split("\n") : []), "", ...toAdd]; // 与 append 同口径：既有条目与新条目之间空一行、节尾与下一标题之间也留空行
+		const next = [...lines.slice(0, picked.bodyStart), ...mid, "", ...lines.slice(picked.end)].join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "");
+		return { ok: true, newText: `${next}\n`, heading: picked.title, mode, sectionPreview: toAdd.join("\n") };
 	}
-	if (!bodyText.trim() && mode === "replace") return { ok: false, newText: src, error: "replace 需要 body（小节正文新内容）；要清空该节请明确写「（空）」。" };
 	const head = lines.slice(0, picked.bodyStart); // 含标题行本身
 	const keep = lines.slice(picked.bodyStart, picked.end); // 该节现有正文
-	const tail = lines.slice(picked.end); // 下一个 H1/H2 起
+	const tail = lines.slice(picked.end); // 下一个同级（或更高级）标题起
 	let mid: string[];
 	if (mode === "append") {
 		const trailing = keep.join("\n").replace(/\s+$/, "");
 		mid = [...(trailing ? trailing.split("\n") : []), "", ...bodyText.split("\n")];
 	} else {
-		mid = bodyText.split("\n");
+		// replace：body 为空＝清空该节正文（保留标题行；要整节删除请用 mode=delete）
+		mid = bodyText.trim() ? bodyText.split("\n") : [];
 	}
 	const next = [...head, ...mid, "", ...tail].join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "");
-	return { ok: true, newText: `${next}\n`, heading: picked.title, mode, sectionPreview: `## ${picked.title}\n${mid.join("\n")}` };
+	return { ok: true, newText: `${next}\n`, heading: picked.title, mode, sectionPreview: mid.length ? `${marks} ${picked.title}\n${mid.join("\n")}` : `${marks} ${picked.title}` };
 }
 
 /** 文末追加（完全不碰既有文字＝最安全的一档）：既有内容 trim 后原样，空文档按 body 起底 */
