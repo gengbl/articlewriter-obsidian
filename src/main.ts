@@ -13,6 +13,9 @@ import { validateDashboardCache, type DashboardCacheFile } from "./dashboard_cac
 import { RelationshipView, REL_SCOPE_WORDS, type RelCharInfo, type RelEdgeEditInfo, type RelGroup, type RelRow, type RelSnapshot } from "./relationship_view";
 import { TimelineView, tlRowName, type TlDocRef, type TlLane, type TlRow, type TlSnapshot } from "./timeline_view"; // v0.3.3+ 合并大事件：面板承担事件增删改，构造第三参＝编辑弹窗人物候选；v0.4.7+ TlLane＝多时间线泳道汇总；v0.4.8+ tlRowName＝条目事件名口径（场景挂事件候选/索引共用）
 import { SceneView, sceneDisplayName, type SceneRow, type SceneSnapshot, type SceneScope } from "./scene_view"; // v0.4.7+ 场景面板（卡片画布三层《场景.md》）
+import { WorldMapView, type WorldMapIO } from "./map_view"; // v0.4.25+ 世界地图面板（fantasy-map-editor 全量移植：程序化生成＋13 种手绘工具＋国家/区域系统＋SVG/PNG/JPG 导出）
+import { formatMapDoc, parseMapDoc } from "./map_doc"; // v0.4.25+ 《案头资料/世界地图.md》双向序列化（持久化格式见 map_doc 头注）
+import type { MapSceneInput, ScenePlacementWrite } from "./map_scene_import"; // v0.4.25+ 场景导入（纯函数在 map_scene_import；main.ts 只做快照映射与落盘）
 import { sceneDescendantIds } from "./scene_tree"; // v0.4.11+ 场景编辑弹窗「父场景」防环的后代闭包＝与弹窗树形候选同一口径
 import { TOUCH_TIP_SKIP_SELECTOR, touchTipOptions, touchTipShouldShow } from "./touch_tips"; // v0.4.11+ 触屏 Tip 通道判定口径（平板/手机核心悬停 Tip 不弹＝点按补弹，见该文件头注）
 import { MAX_TYPE_DELTA, PAUSE_MS, SEGMENT_MIN_DEFAULT, SEGMENT_MIN_MAX, SEGMENT_MIN_MIN, TYPE_STATS_HEADER, dayKeyOf, diffStats, fmtDate, idleMs, liveSegStats, nextSegmentStart, normalizeSegmentMinutes, renderStatsRow, segActiveMs, segNetChars, segmentMs, segmentStartOf, summarizeStatsByDay, summarizeStatsFile, type TypeSeg } from "./typing_stats"; // v0.4.5+ 打字统计纯计算（段长可配/停顿/表格渲染/文件汇总/窗口活跃时长）；采集与落盘在本文件接线。v0.4.14+ dayKeyOf/fmtDate/summarizeStatsByDay＝码字日历按天聚合，PAUSE_MS＝「此刻在敲字吗」判定阈值
@@ -49,7 +52,7 @@ import { assemblePromptFiles, type AssembledPrompt, type PromptFileReader, type 
 import { detectChatAutoRefs } from "./chat_refs";
 import { CHAT_TOOLS, parseToolArgs, TOOL_RESULT_MAX_CHARS, READ_FILE_PAGE_CHARS, CHAT_WRITING_TOOLS, CHAT_GENERATION_TOOLS, resolveToolName, unknownToolHint, pickStringArg, pickNumberArg, pickStringArrayArg, pickLiteralEdits, normalizeDocName, normalizeFilePath, paginateFileText, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_START_ARG_KEYS, LINE_END_ARG_KEYS, SEARCH_KEYWORD_ARG_KEYS, SCOPE_ARG_KEYS, CHAPTER_NUM_ARG_KEYS, VOL_NAME_ARG_KEYS } from "./chat_tools";
 import { appendMdDoc, applyLiteralEdits, chatEditBackupDir, chatEditBlockReason, renderEditDiff, updateMdSection, type SectionMode } from "./doc_edit";
-import { applyCharacterMerge, cnToNum, deleteRelationshipBlock, deleteSceneBlock, DOC_SCOPE_WORDS, docLocationLabel, docRelPath, extractPlannedChapterCount, formatCharacterBlock, formatRelationshipBlock, formatTimelineBlock, insertSceneBlock, insertTimelineBlock, maxDeclaredVolumeNum, mergeBulletsIntoSection, mergeVolOutlineChapters, parseChapterSelection, parseCharacters, parseRelationships, parseScenes, parseTimelines, parseVolumeDeclarations, renameSceneBlock, renameSceneRefs, rewriteScenePosition, sliceVolOutlineChapters, splitList, splitOutlineByStructure, splitVolOutlineByChapter, stripComments, stripForeshadowMarks, timelineGenIssues, type TimelineGenIssue, timelineTimeText, updateRelationshipBlock, updateSceneBlock, updateTimelineBlock, upsertCharacterBlock, type CharacterMergeSource, type OutlineSplitBasis, type SceneBlockInput, type TimelineEntry, type VolumeDeclaration, type VolumeInfo } from "./md_docs";
+import { applyCharacterMerge, cnToNum, deleteRelationshipBlock, deleteSceneBlock, DOC_SCOPE_WORDS, docLocationLabel, docRelPath, extractPlannedChapterCount, formatCharacterBlock, formatRelationshipBlock, formatTimelineBlock, insertSceneBlock, insertTimelineBlock, maxDeclaredVolumeNum, mergeBulletsIntoSection, mergeVolOutlineChapters, parseChapterSelection, parseCharacters, parseRelationships, parseScenes, parseTimelines, parseVolumeDeclarations, renameSceneBlock, renameSceneRefs, rewriteSceneMapPosition, rewriteScenePosition, sliceVolOutlineChapters, splitList, splitOutlineByStructure, splitVolOutlineByChapter, stripComments, stripForeshadowMarks, timelineGenIssues, type TimelineGenIssue, timelineTimeText, updateRelationshipBlock, updateSceneBlock, updateTimelineBlock, upsertCharacterBlock, type CharacterMergeSource, type OutlineSplitBasis, type SceneBlockInput, type TimelineEntry, type VolumeDeclaration, type VolumeInfo } from "./md_docs";
 import type { CharacterDoc, RelationshipEntry, SceneBlockEdit, TimelineEntryInput, ForeshadowItem } from "./md_docs";
 import { CAST_ANALYZE_SYSTEM_PROMPT, CAST_JSON_RETRY_NOTE, aggregateCastAnalyses, buildCastChapterPrompt, buildCharacterWritePlan, buildRelationshipWritePlan, buildSceneWritePlan, castStableChars, parseCastChapterAnalysis, relPairKey } from "./cast_analyzer";
 import { OUTLINE_CAST_APPENDIX_MARK, OutlineCastTracker, outlineCastAppendixInstruction, splitOutlineCastAppendix } from "./outline_cast";
@@ -453,6 +456,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("relationship-panel", "打开人物关系面板（汇总书/卷/章三层关系，按类型·状态带图标展示，点击打开来源文档）", () => void this.openRelationshipPanel());
 		this.awCmd("timeline-panel", "打开时间线面板（汇总书/卷/章三层《时间线.md》事件流，按时间点数值升序自上而下展示，支持节点增删改与关联跳转）", () => void this.openTimelinePanel());
 		this.awCmd("scene-panel", "打开场景面板（汇总书/卷/章三层《场景.md》，卡片式展示）", () => void this.openScenePanel()); // v0.4.7+ 场景面板
+		this.awCmd("worldmap-panel", "打开世界地图面板（程序化生成奇幻地图＋13 种手绘工具＋国家/区域系统；工程存《案头资料/世界地图.md》，支持导出 SVG/PNG/JPG）", () => void this.openWorldMapPanel()); // v0.4.25+
 		this.awCmd("cli", "命令行", () => this.openCliPalette()); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注。v0.4.15+ 起＝系统命令面板里本插件唯一一条，名字保持短（用法提示在模态框 placeholder 与候选 hint 里）
 		this.retirePaletteCommands(); // v0.4.15+ 清掉老版本注册进 Ctrl+P 的其余 ArticleWriter 命令（白名单只剩「命令行」）
 		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
@@ -464,6 +468,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerView(RelationshipView.VIEW_TYPE, (leaf) => new RelationshipView(leaf, () => this.getRelationshipSnapshot(), () => this.openAddCharacterDialog(), (seed) => this.openAddRelationshipDialog(seed), (info) => this.openEditRelationshipDialog(info), (info) => this.deleteRelationshipFlow(info), (name) => this.renameCharacterFlow(name), (name) => this.openEditCharacterDialog(name), (name) => this.deleteCharacterFlow(name), (name) => this.openMergeCharacterFlow(name))); // v0.1.9+：人物关系面板（v0.2.0+ 头部「添加人物」；v0.4.11+ 头部「＋ 关系」＝添加人物关系弹窗、人物菜单「合并 N 处登记」＝合并人物弹窗，均由 main.ts 注入写动作）
 		this.registerView(TimelineView.VIEW_TYPE, (leaf) => new TimelineView(leaf, () => this.getTimelineSnapshot(), () => this.getTimelineCharOptions())); // v0.2.x+：时间线面板；v0.3.3+ 合并大事件：可编辑（节点增删改写回《时间线.md》），人物候选走 getTimelineCharOptions
 		this.registerView(SceneView.VIEW_TYPE, (leaf) => new SceneView(leaf, () => this.getSceneSnapshot(), (moved) => this.moveSceneFlow(moved), (at) => this.addSceneFlow(undefined, at), (row) => this.editSceneFlow(row), (row) => this.deleteSceneFlow(row), (row, at) => this.addSceneFlow(row, at), (name) => this.openTimelineEventFlow(name))); // v0.4.7+：场景面板（卡片画布；写回＝整组位置拖动/新增/编辑/删除/添加子场景五流程；v0.4.9+ 新增可带画布落点＝空白处右键「在此添加场景」；v0.4.8+ 卡片「🕐」区事件点击＝跳时间线面板定位）
+		this.registerView(WorldMapView.VIEW_TYPE, (leaf) => new WorldMapView(leaf, this.worldMapIO())); // v0.4.25+：世界地图面板（vault 读写/导出经 WorldMapIO 注入＝视图不直接摸路径；工程《案头资料/世界地图.md》防抖自动落盘）
 		// v0.4.14+ LLM 对话／人物关系／时间线／场景四面板的 ribbon 图标均已移除＝入口收口到写字台「面板快捷行」（＋「命令行」）
 		// v0.4.20+ 曾把 ribbon 换成自绘品牌图标（addIcon＋status_view.getIcon），用户看过后要求换回系统图标＝不再自绘；
 		//   设计稿仍留在 res/icons/articlewriter-ribbon.svg（想接回＝恢复 addIcon＋两处 AW_ICON_ID，一行即可）
@@ -822,6 +827,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		// 新书就位后跑一次字数漂移自检（无 words_at＝存量书补扫；正文 mtime 晚于最近维护时刻＝插件视野外改过→补扫）
 		await this.flushWordSyncNow();
 		this.liveWordOverlay.clear();
+		await this.flushWorldMapPanels(); // v0.4.25+ 世界地图待落盘改动先写回旧书（防抖队列按当前 lastStory 定位，须先清账再切）
 		this.settings.lastStory = target;
 		// v0.4.5+ 切书：结束上一本书的「本次写作」——顺带把它未落盘的段结算进该书《码字记录.md》（段归属按段上的 story，不按刚改的 lastStory）；
 		// 新书的「本次」不预设起点，等第一次敲字再锚定（anchorTypeSession）
@@ -829,6 +835,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		await this.saveSettings();
 		await this.loadBookWorkspace(target, closeIfNoArchive);
 		this.refreshDashboardViews(); // v0.4.19+ 仪表盘打开时切书立即换成新书（写字台下拉框/命令等外部切书）
+		this.refreshWorldMapViews(); // v0.4.25+ 世界地图面板重载为新书（无《世界地图.md》＝空白画布）
 		void this.wordsDriftCheck(target); // v0.4.23+
 		// v0.4.19+：**显式切书**（写字台下拉框／switch-story 命令／选择目录／新建小说，即 closeIfNoArchive=true 的入口）后把仪表盘显示出来——
 		// 已打开则激活并刷新成新书，未打开则新开一个标签；隐式解析当前书（生成命令等内部路径）不弹，避免打断写作。
@@ -1344,14 +1351,17 @@ await this.promptCreateVolumesIfEmpty(story); // 零卷 → 先弹建卷框（�
 		});
 	}
 
-	/** v0.3.5+「设置本章字数区间」：弹窗收集 [下限,上限]，写入《故事状态.md》word_range（取代旧 WRITING_GUIDE 指南「字数配置」注释）；输入「4000-5000」「4000~5000」「4000 5000」皆可，非法重弹，取消返回 null */
+	/** v0.3.5+「设置本章字数区间」：弹窗收集 [下限,上限]，写入《故事状态.md》word_range（取代旧 WRITING_GUIDE 指南「字数配置」注释）；输入「4000-5000」「4000~5000」「4000 5000」皆可，非法重弹，取消返回 null。
+	 *  v0.4.24+ 修参数错位（应要求）：原先只传 3 参＝三行长说明落在 placeholder（输入框内显示一大串实现细节）、「4000-5000」当 hint、initial 没传＝「已预填」是空话；
+	 *  现按 v0.1.6 规约归位＝详述放 hint（输入框上方）、placeholder 只留「生成的正文字数区间（如 4000-5000）」、当前生效区间真正预填进输入框 */
 	private async promptWordRangeInput(story: string, initial?: [number, number]): Promise<[number, number] | null> {
 		const cur = initial ?? this.wordRangeOf(await this.manager.loadState(story));
 		for (;;) {
 			const raw = await this.prompt(
 				"正文字数区间（word_range）",
+				"生成的正文字数区间（如 4000-5000）",
 				[
-					`《${story}》正文生成提示词的字数要求（写入《故事状态.md》frontmatter 的 word_range）。`,
+					`《${story}》生成正文的字数区间（写入《故事状态.md》frontmatter 的 word_range）。`,
 					`格式：下限-上限（如 4000-5000），也可用 ~ ／ 逗号 ／ 空格分隔；两个正整数且下限≤上限。`,
 					`当前生效值 ${cur[0]}-${cur[1]}（已预填在输入框）。输入后按回车确认、Esc 取消：`,
 				].join("\n"),
@@ -4698,6 +4708,121 @@ async cmdRenameChapterFile(): Promise<void> {
 		await this.openResidentPanel(SceneView.VIEW_TYPE, "打开场景面板失败");
 	}
 
+	/** 打开常驻世界地图面板（v0.4.25+） */
+	private async openWorldMapPanel(): Promise<void> {
+		await this.openResidentPanel(WorldMapView.VIEW_TYPE, "打开世界地图面板失败");
+	}
+
+	/**
+	 * v0.4.25+ 世界地图面板的 vault IO：工程＝当前书《案头资料/世界地图.md》，导出落《案头资料/地图导出/》。
+	 * 三个回调都在**调用时**按当前激活书解析路径（切书前置 flushWorldMapPanels 把旧书待写回清账，见 applyStorySwitch）。
+	 */
+	private worldMapIO(): WorldMapIO {
+		const docPath = (): string => {
+			const story = (this.settings.lastStory || "").trim();
+			if (!story) throw new Error("尚未激活小说，请先在写字台激活一本书");
+			return `${this.manager.deskDocsPath(story)}/世界地图.md`;
+		};
+		return {
+			load: async () => {
+				const path = docPath();
+				if (!(await this.app.vault.adapter.exists(path))) return null;
+				const text = await this.app.vault.adapter.read(path);
+				const doc = parseMapDoc(text);
+				if (!doc) throw new Error("文件内容不是世界地图格式（缺「# 世界地图」标题或画布行）");
+				return doc;
+			},
+			save: async (doc) => {
+				const path = docPath();
+				const text = formatMapDoc(doc);
+				const existing = this.app.vault.getAbstractFileByPath(path);
+				if (existing instanceof TFile) await this.app.vault.modify(existing, text);
+				else await this.app.vault.create(path, text); // vault.create 自动补建父目录（案头资料/）
+			},
+			writeExport: async (fileName, data) => {
+				const story = (this.settings.lastStory || "").trim();
+				if (!story) throw new Error("尚未激活小说，无法定位导出目录");
+				const dir = `${this.manager.deskDocsPath(story)}/地图导出`;
+				// 同名（同一秒内连导两次）→ 自动加序号 _2/_3…
+				let name = fileName;
+				let path = `${dir}/${name}`;
+				for (let i = 2; await this.app.vault.adapter.exists(path); i++) {
+					name = fileName.replace(/(\.[^.]+)$/, `_${String(i)}$1`);
+					path = `${dir}/${name}`;
+				}
+				if (typeof data === "string") await this.app.vault.create(path, data);
+				else await this.app.vault.createBinary(path, data); // typeof 收窄：位图＝ArrayBuffer
+				return path;
+			},
+			readScenes: async (): Promise<MapSceneInput[]> => {
+				const story = (this.settings.lastStory || "").trim();
+				if (!story) throw new Error("尚未激活小说，请先在写字台激活一本书");
+				const snap = await this.getSceneSnapshot(); // 三层《场景.md》扁平化（书/卷/章文档序，与场景面板同一口径）
+				return snap.rows.map((r) => ({
+					sceneId: r.scene_id,
+					name: r.title && r.title.trim() ? r.title.trim() : r.scene_id, // 显示名＝`- 标题：` 优先、回落场景名
+					x: r.x,
+					y: r.y,
+					parent: r.parent,
+					terrain: r.terrain,
+					color: r.color,
+					mapX: r.mapX,
+					mapY: r.mapY,
+					mapBoundary: r.mapBoundary,
+					mapW: r.mapW,
+					mapH: r.mapH,
+					sourcePath: r.sourcePath,
+				}));
+			},
+			writeSceneMapPositions: async (writes: ScenePlacementWrite[]): Promise<number> => {
+				// 按来源文档合并（同文档多条一次落盘）；单条定位/校验失败＝该场景块被外部改过，跳过不拦整组（引导性写回，幂等可重跑）
+				const byDoc = new Map<string, ScenePlacementWrite[]>();
+				for (const w of writes) {
+					const list = byDoc.get(w.sourcePath) ?? [];
+					list.push(w);
+					byDoc.set(w.sourcePath, list);
+				}
+				let ok = 0;
+				for (const [docPath, list] of byDoc) {
+					let writtenHere = 0;
+					const done = await this.mutateSceneDoc(
+						`世界地图：已写回 ${String(list.length)} 个场景的地图位置`,
+						docPath,
+						(text) => {
+							let cur = text;
+							let n = 0;
+							for (const w of list) {
+								const next = rewriteSceneMapPosition(cur, w.sceneId, w.expectOld, w.x, w.y);
+								if (next === null) continue;
+								cur = next;
+								n++;
+							}
+							writtenHere = n;
+							return n ? cur : null;
+						},
+						() => "世界地图：场景块似被外部改动，未写回地图位置（可重新导入）",
+					);
+					if (done) ok += writtenHere;
+				}
+				return ok;
+			},
+		};
+	}
+
+	/** v0.4.25+ 切书前把所有已打开世界地图面板的待落盘改动写回**旧书**（视图防抖队列按当前 lastStory 定位路径，必须先清账再切） */
+	private async flushWorldMapPanels(): Promise<void> {
+		for (const leaf of this.app.workspace.getLeavesOfType(WorldMapView.VIEW_TYPE)) {
+			if (leaf.view instanceof WorldMapView) await leaf.view.flushSave();
+		}
+	}
+
+	/** v0.4.25+ 切书后重载世界地图面板为新书（flush 已在切换前完成；这里只重新载入＋适应视图） */
+	private refreshWorldMapViews(): void {
+		for (const leaf of this.app.workspace.getLeavesOfType(WorldMapView.VIEW_TYPE)) {
+			if (leaf.view instanceof WorldMapView) void leaf.view.refresh();
+		}
+	}
+
 	/**
 	 * v0.4.9+ 「人物级别」候选唯一口径（＝添加／编辑人物弹窗最上方那一行，用户要求＝下拉按**书籍级 → 卷级 → 章级**分组排列，
 	 *  不再把默认项顶到最前；每档文案带清「写进哪一份《人物.md》」＝`书籍级 · 案头资料/人物.md`／`卷级 · <卷名>`／`章级 · 第NN章 章名`）。
@@ -6287,9 +6412,10 @@ async cmdRenameChapterFile(): Promise<void> {
 				await this.cmdEditStoryMeta(a.story);
 				return;
 			}
-			case "open-panel": { // v0.4.14+ 写字台「面板快捷行」＝时间线／人物关系／场景（＋ aiEnabled 开启时的「AI对话」）：与「命令行」同一打开实现（常驻停靠逻辑在 open*Panel 内部；四面板 ribbon 图标已移除）
+			case "open-panel": { // v0.4.14+ 写字台「面板快捷行」＝时间线／人物关系／场景／世界地图（＋ aiEnabled 开启时的「AI对话」）：与「命令行」同一打开实现（常驻停靠逻辑在 open*Panel 内部；四面板 ribbon 图标已移除）
 				if (a.panel === "timeline") void this.openTimelinePanel();
 				else if (a.panel === "relationship") void this.openRelationshipPanel();
+				else if (a.panel === "worldmap") void this.openWorldMapPanel(); // v0.4.25+ 世界地图
 				else if (a.panel === "llm") void this.openLlmPanel(); // 快捷行第四按钮＝设置项 aiEnabled 开启才渲染（与右键 AI 入口同一开关）
 				else void this.openScenePanel();
 				return;

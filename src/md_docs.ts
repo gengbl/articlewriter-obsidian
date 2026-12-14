@@ -30,6 +30,14 @@ export interface SceneDoc {
 	terrain?: string;
 	/** v0.4.8+ 自定义区域色：写盘行 `- 颜色：#rrggbb`（优先于地形色板） */
 	color?: string;
+	/** v0.4.25+ 世界地图导入：场景在世界地图上的中心点（地图坐标；与场景面板 `- 位置：` 坐标系独立）。写盘行 `- 地图位置：x,y` */
+	mapX?: number;
+	mapY?: number;
+	/** v0.4.25+ 世界地图导入：手绘边界多边形（地图坐标、≥3 点）。写盘行 `- 地图边界：x,y x,y …`（空格分隔）；缺省＝默认四边形 */
+	mapBoundary?: { x: number; y: number }[];
+	/** v0.4.25+ 世界地图导入：无边界数据时默认四边形尺寸（地图坐标）。写盘行 `- 地图大小：宽,高`；缺省＝固定默认（80×60） */
+	mapW?: number;
+	mapH?: number;
 	/** v0.4.8+ 关联路标：`- 关联：甲（官道·三日路程）` → relatedLabels["甲"]＝"官道·三日路程"（连线中点画路标；编辑弹窗只改 id，路标随 id 保留） */
 	relatedLabels?: Record<string, string>;
 	/** v0.4.8+ 场景挂载的时间线事件名（`- 事件：黑木崖之战、夜袭（高潮）`，名字口径＝时间线条目事件名；卡片「🕐」区展示、点击跳时间线面板定位） */
@@ -693,6 +701,39 @@ export function parseScenes(text: string, defaultChapter: number): Record<string
 				if (/^#[0-9a-fA-F]{3,8}$/.test(c)) scene.color = c;
 				continue;
 			}
+			m = /^-?\s*地图位置[：:]\s*(-?\d+(?:\.\d+)?)\s*[，,]\s*(-?\d+(?:\.\d+)?)/.exec(s); // v0.4.25+ 世界地图中心点（地图坐标）
+			if (m) {
+				const x = Number(m[1]);
+				const y = Number(m[2]);
+				if (Number.isFinite(x) && Number.isFinite(y)) {
+					scene.mapX = x;
+					scene.mapY = y;
+				}
+				continue;
+			}
+			m = /^-?\s*地图边界[：:]\s*(.+)$/.exec(s); // v0.4.25+ 手绘边界（空格分隔 `x,y` 点、≥3 点才收；非法点忽略）
+			if (m) {
+				const pts: { x: number; y: number }[] = [];
+				for (const tok of m[1].trim().split(/\s+/)) {
+					const pm = /^(-?\d+(?:\.\d+)?)\s*[，,]\s*(-?\d+(?:\.\d+)?)$/.exec(tok);
+					if (!pm) continue;
+					const x = Number(pm[1]);
+					const y = Number(pm[2]);
+					if (Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y });
+				}
+				if (pts.length >= 3) scene.mapBoundary = pts;
+				continue;
+			}
+			m = /^-?\s*地图大小[：:]\s*(-?\d+(?:\.\d+)?)\s*[，,]\s*(-?\d+(?:\.\d+)?)/.exec(s); // v0.4.25+ 无边界时默认四边形尺寸
+			if (m) {
+				const w = Number(m[1]);
+				const h = Number(m[2]);
+				if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+					scene.mapW = w;
+					scene.mapH = h;
+				}
+				continue;
+			}
 			m = /^-?\s*事件[：:]\s*(.+)$/.exec(s); // v0.4.8+ 场景挂载时间线事件（名字口径＝条目事件名；`名字（备注）` 项＝eventLabels）
 			if (m) {
 				const names: string[] = [];
@@ -731,6 +772,7 @@ export function formatScenes(heading: string, scenes: Record<string, SceneDoc>):
 		if (scene.parent) lines.push(`- 父场景：${scene.parent}`); // v0.4.7+ 大场景包含小场景
 		if (scene.terrain) lines.push(`- 地形：${scene.terrain}`); // v0.4.8+ 地图着色（地形/地貌区块）
 		if (scene.color) lines.push(`- 颜色：${scene.color}`);
+		lines.push(...sceneMapFieldLines(scene)); // v0.4.25+ 世界地图导入字段
 		if (scene.related?.length) lines.push(sceneRelLine(scene.related, scene.relatedLabels)); // v0.4.7+ 关联场景
 		if (scene.events?.length) lines.push(sceneRelLine(scene.events, scene.eventLabels, "事件")); // v0.4.8+ 场景挂载时间线事件
 		if (scene.created_at) lines.push(`- 创建：${scene.created_at}`);
@@ -742,6 +784,15 @@ export function formatScenes(heading: string, scenes: Record<string, SceneDoc>):
 }
 
 // ---------- 场景面板块级写回（v0.4.7+：定位＝ `## <scene_id>` 标题行，注释掩码后精确匹配；只改动目标块）----------
+
+/** v0.4.25+ 世界地图导入字段的序列化（formatScenes/formatSceneBlock 共用）：地图位置/地图边界/地图大小（未设置＝不产行） */
+function sceneMapFieldLines(s: SceneDoc): string[] {
+	const lines: string[] = [];
+	if (s.mapX != null && s.mapY != null) lines.push(`- 地图位置：${String(s.mapX)},${String(s.mapY)}`);
+	if (s.mapBoundary && s.mapBoundary.length) lines.push(`- 地图边界：${s.mapBoundary.map((p) => `${String(p.x)},${String(p.y)}`).join(" ")}`);
+	if (s.mapW != null && s.mapH != null) lines.push(`- 地图大小：${String(s.mapW)},${String(s.mapH)}`);
+	return lines;
+}
 
 /** 场景面板写回用的条目输入＝SceneDoc 去运行态字段（vol 不落盘） */
 export type SceneBlockInput = Omit<SceneDoc, "vol">;
@@ -796,6 +847,7 @@ export function formatSceneBlock(s: SceneBlockInput): string {
 	if (s.parent) lines.push(`- 父场景：${s.parent}`);
 	if (s.terrain) lines.push(`- 地形：${s.terrain}`); // v0.4.8+ 地图着色字段（与 parseScenes 往返）
 	if (s.color) lines.push(`- 颜色：${s.color}`);
+	lines.push(...sceneMapFieldLines(s)); // v0.4.25+ 世界地图导入字段
 	if (s.related?.length) lines.push(sceneRelLine(s.related, s.relatedLabels));
 	if (s.events?.length) lines.push(sceneRelLine(s.events, s.eventLabels, "事件")); // v0.4.8+ 场景挂载时间线事件
 	if (s.created_at) lines.push(`- 创建：${s.created_at}`);
@@ -815,7 +867,7 @@ export function insertSceneBlock(text: string, scene: SceneBlockInput): string |
 }
 
 /** 字段行识别（编辑写回时用于区分「保留的自由/未知行」；正文围栏整体保留或整体替换） */
-const SCENE_FIELD_LINE_RE = /^\s*-?\s*(标题|描述|章节|角色|备注|位置|父场景|地形|颜色|关联|事件|创建|更新)\s*[：:]/;
+const SCENE_FIELD_LINE_RE = /^\s*-?\s*(标题|描述|章节|角色|备注|位置|父场景|地形|颜色|地图位置|地图边界|地图大小|关联|事件|创建|更新)\s*[：:]/;
 
 /** v0.4.8+ 多行描述字段序列化＝`- 描述：首行`＋两空格缩进续行（与 parseScenes 续行口径互逆）；返回行数组，调用方逐行 push。空值返回 [] */
 function sceneDescLines(value: string): string[] {
@@ -958,28 +1010,30 @@ export function deleteSceneBlock(text: string, sceneId: string): string | null {
 	return merged.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") + "\n";
 }
 
-/** 改写场景块的 `- 位置：x,y` 行（场景面板拖动更新位置的写回路径）：expectOld＝面板快照里的旧坐标（null＝尚无位置行）。校验目标块内旧位置行与 expectOld 一致后写规范值（保留 2 位小数、整数不带小数点）；无该行时在字段区末尾（正文围栏前）插入。定位/校验失败返回 null（＝快照过期，调用方应提示刷新重试） */
-export function rewriteScenePosition(text: string, sceneId: string, expectOld: { x: number; y: number } | null, x: number, y: number): string | null {
+/** 改写场景块的 `- <字段>：x,y` 行（「位置」＝场景面板拖动写回／「地图位置」＝v0.4.25+ 世界地图导入自动布点写回，共用实现）：expectOld＝快照里的旧坐标（null＝尚无该行）。校验目标块内旧行与 expectOld 一致后写规范值（保留 2 位小数、整数不带小数点）；无该行时在字段区末尾（正文围栏前）插入。定位/校验失败返回 null（＝快照过期，调用方应提示刷新重试） */
+function rewriteSceneFieldLine(text: string, sceneId: string, field: "位置" | "地图位置", expectOld: { x: number; y: number } | null, x: number, y: number): string | null {
 	if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 	const loc = findSceneBlockLines(text, sceneId);
 	if (!loc) return null;
 	const lines = text.split("\n");
 	const fmt = (v: number): string => String(Math.round(v * 100) / 100);
-	const posLine = `- 位置：${fmt(x)},${fmt(y)}`;
+	const posLine = `- ${field}：${fmt(x)},${fmt(y)}`;
+	const fieldRe = new RegExp("^\\s*-?\\s*" + field + "\\s*[：:]");
+	const parseRe = new RegExp("^\\s*-?\\s*" + field + "\\s*[：:]\\s*(-?\\d+(?:\\.\\d+)?)\\s*[，,]\\s*(-?\\d+(?:\\.\\d+)?)");
 	let inFence = false;
 	let posIdx = -1;
 	let insertAt = loc.end; // 默认插到块尾
 	for (let i = loc.start + 1; i < loc.end; i++) {
 		if (/^\s*```/.test(lines[i])) { if (!inFence) insertAt = Math.min(insertAt, i); inFence = !inFence; continue; }
 		if (inFence) continue;
-		if (SCENE_FIELD_LINE_RE.test(lines[i]) && /^\s*-?\s*位置\s*[：:]/.test(lines[i])) {
-			if (posIdx >= 0) return null; // 重复位置行＝文档异常，放弃防误写
+		if (SCENE_FIELD_LINE_RE.test(lines[i]) && fieldRe.test(lines[i])) {
+			if (posIdx >= 0) return null; // 重复行＝文档异常，放弃防误写
 			posIdx = i;
 		}
 	}
 	if (posIdx >= 0) {
-		const m = /^\s*-?\s*位置\s*[：:]\s*(-?\d+(?:\.\d+)?)\s*[，,]\s*(-?\d+(?:\.\d+)?)/.exec(lines[posIdx]);
-		if (!m) return null; // 旧位置行解析不出＝快照过期
+		const m = parseRe.exec(lines[posIdx]);
+		if (!m) return null; // 旧行解析不出＝快照过期
 		const ox = Number(m[1]);
 		const oy = Number(m[2]);
 		const same = expectOld != null && Math.abs(ox - expectOld.x) < 0.51 && Math.abs(oy - expectOld.y) < 0.51;
@@ -992,6 +1046,16 @@ export function rewriteScenePosition(text: string, sceneId: string, expectOld: {
 		lines.splice(insertAt, 0, posLine);
 	}
 	return lines.join("\n");
+}
+
+/** 改写场景块的 `- 位置：x,y` 行（场景面板拖动更新位置的写回路径） */
+export function rewriteScenePosition(text: string, sceneId: string, expectOld: { x: number; y: number } | null, x: number, y: number): string | null {
+	return rewriteSceneFieldLine(text, sceneId, "位置", expectOld, x, y);
+}
+
+/** v0.4.25+ 改写场景块的 `- 地图位置：x,y` 行（世界地图场景导入的自动布点写回路径；校验口径同 rewriteScenePosition） */
+export function rewriteSceneMapPosition(text: string, sceneId: string, expectOld: { x: number; y: number } | null, x: number, y: number): string | null {
+	return rewriteSceneFieldLine(text, sceneId, "地图位置", expectOld, x, y);
 }
 
 /** 同步《场景.md》内对旧场景名的引用（改名收尾）：非围栏行里 `- 父场景：<old>` → `<new>`、`- 关联：…` 列表项 `<old>` → `<new>`（列表去重：new 已存在时只删旧项）。注释区经掩码不参与、围栏内不改动。无任何引用可改时原样返回（调用方可据此跳过写盘） */

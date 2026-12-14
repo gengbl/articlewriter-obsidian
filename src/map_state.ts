@@ -1,0 +1,403 @@
+// v0.4.25+ 世界地图面板：编辑器状态机（移植自 fantasy-map-editor js/state.js＋app.js 的批量操作）。
+// 职责＝文档数据（MapDoc：画布/图层/对象/生成参数）＋选择态＋视图变换＋撤销/重做＋动态范围。
+// 无 DOM 依赖——node 单测可直接跑（map_state.test.ts）；渲染在 map_renderer、交互在 map_tools。
+
+import { legendBoxSize, legendEntries } from "./map_legend";
+import { chaikinOpen, simplifyPolyline, uid } from "./map_utils";
+import { emptyMapDoc, regionType } from "./map_types";
+import type { MapDoc, MapLayer, MapObject, MapObjectInput, MapPoint } from "./map_types";
+
+/** 轴对齐包围盒（世界坐标） */
+export interface MapBox {
+	x0: number;
+	y0: number;
+	x1: number;
+	y1: number;
+}
+
+/** 矩形（x/y/w/h）——getMapRect 的返回口径 */
+export interface MapRect {
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+/** 撤销快照＝{objects, layers} 的 JSON（画布尺寸/生成参数不进撤销栈，与原实现一致） */
+interface UndoSnap {
+	objects: MapObject[];
+	layers: MapLayer[];
+}
+
+export class MapState {
+	doc: MapDoc;
+
+	// ---- 选择态（运行态，不落盘） ----
+	selectedId: string | null = null;
+	/** 正在编辑内容的对象 id（编辑时画布隐藏其原文字，输入框接管显示） */
+	editingId: string | null = null;
+
+	// ---- 视图变换（运行态，不落盘） ----
+	zoom = 1;
+	panX = 0;
+	panY = 0;
+	/** 空格键按住中（运行态；按住时空格+拖动＝平移画布，视图键盘事件维护） */
+	spaceKey = false;
+
+	// ---- 当前工具与属性（运行态，不落盘） ----
+	tool = "select";
+	fill = "#8fae6a";
+	stroke = "#3d3226";
+	strokeWidth = 2;
+	brushSize = 4;
+	fontSize = 16;
+	noFill = false;
+	/** 区域类型预设 id（多边形/闭合区域绘制时的预设） */
+	regionTypeId = "country";
+	/** 山脉工具的基础尺寸 */
+	mountainSize = 12;
+
+	/** 当前激活图层 id（运行态；载入文档后落到边界层，找不到落首层） */
+	activeLayerId: string;
+
+	// ---- 撤销/重做 ----
+	maxUndo = 50;
+	private undoStack: string[] = [];
+	private redoStack: string[] = [];
+
+	private listeners: Array<() => void> = [];
+
+	constructor(doc?: MapDoc) {
+		this.doc = doc || emptyMapDoc();
+		this.activeLayerId = this.pickDefaultActiveLayer();
+	}
+
+	private pickDefaultActiveLayer(): string {
+		const border = this.doc.layers.find((l) => l.id === "layer_border");
+		return (border || this.doc.layers[0])?.id || "";
+	}
+
+	/* ---------- 事件订阅 ---------- */
+	onChange(fn: () => void): void {
+		this.listeners.push(fn);
+	}
+	emit(): void {
+		for (const fn of this.listeners) fn();
+	}
+
+	/* ---------- 文档载入/导出 ---------- */
+
+	/** 载入文档（替换全部数据；撤销栈清空——载入即新起点） */
+	loadDoc(doc: MapDoc): void {
+		this.doc = doc;
+		this.activeLayerId = this.pickDefaultActiveLayer();
+		this.selectedId = null;
+		this.editingId = null;
+		this.undoStack = [];
+		this.redoStack = [];
+		this.emit();
+	}
+
+	/** 当前文档的只读快照口径＝doc 本体（落盘由 map_doc 负责） */
+	toDoc(): MapDoc {
+		return this.doc;
+	}
+
+	/* ---------- 图层操作 ---------- */
+	getLayer(id: string): MapLayer | undefined {
+		return this.doc.layers.find((l) => l.id === id);
+	}
+	activeLayer(): MapLayer {
+		return this.getLayer(this.activeLayerId) || this.doc.layers[0];
+	}
+	addLayer(): void {
+		this.pushUndo(); // 先快照再变更，撤销才能还原
+		const layer: MapLayer = { id: uid("layer"), name: "图层 " + (this.doc.layers.length + 1), visible: true };
+		this.doc.layers.push(layer);
+		this.activeLayerId = layer.id;
+		this.emit();
+	}
+	removeLayer(id: string): void {
+		if (this.doc.layers.length <= 1) return;
+		this.pushUndo();
+		this.doc.objects = this.doc.objects.filter((o) => o.layerId !== id);
+		this.doc.layers = this.doc.layers.filter((l) => l.id !== id);
+		if (this.activeLayerId === id) this.activeLayerId = this.doc.layers[0].id;
+		this.emit();
+	}
+	/**
+	 * 重命名图层（默认图层与新建图层通用）。
+	 * 空名 / 纯空白 / 与原名相同 / 与其它图层重名 → 不生效、不记撤销点（重名会让 md 的「名称→图层」映射歧义）；成功改名可撤销。
+	 */
+	renameLayer(id: string, name: string): boolean {
+		const layer = this.getLayer(id);
+		const nn = String(name == null ? "" : name).trim();
+		if (!layer || !nn || nn === layer.name) return false;
+		if (this.doc.layers.some((l) => l.id !== id && l.name === nn)) return false;
+		this.pushUndo();
+		layer.name = nn;
+		this.emit();
+		return true;
+	}
+
+	/* ---------- 对象操作 ---------- */
+	addObject(obj: MapObjectInput): MapObject {
+		// obj 已是 MapObjectInput 判别联合成员；补 id 后按 MapObject 入库（联合经赋值无法自动收窄，此处断言非冗余）
+		const target = obj as MapObject;
+		if (!target.id) target.id = uid();
+		if (!target.layerId) target.layerId = this.activeLayerId;
+		this.doc.objects.push(target);
+		return target;
+	}
+	removeObject(id: string): void {
+		this.doc.objects = this.doc.objects.filter((o) => o.id !== id);
+		if (this.selectedId === id) this.selectedId = null;
+	}
+	getObject(id: string): MapObject | undefined {
+		return this.doc.objects.find((o) => o.id === id);
+	}
+	/** 当前可见图层的对象（按数组顺序＝绘制顺序） */
+	visibleObjects(): MapObject[] {
+		const visibleLayerIds = new Set(this.doc.layers.filter((l) => l.visible).map((l) => l.id));
+		return this.doc.objects.filter((o) => visibleLayerIds.has(o.layerId));
+	}
+
+	/* ---------- 批量操作（原 app.js 面板按钮逻辑收编） ---------- */
+
+	/**
+	 * 海洋底色开关（原 prop-ocean 勾选逻辑）：勾上→场景无海洋时铺整幅海面；取消→移除全部海洋对象。均可撤销。
+	 * 返回是否发生了变更。
+	 */
+	setOcean(on: boolean): boolean {
+		const has = this.doc.objects.some((o) => o.type === "polygon" && o.ocean);
+		if (on && !has) {
+			this.pushUndo();
+			const sea = regionType("sea");
+			this.doc.objects.push({
+				type: "polygon",
+				id: uid(),
+				layerId: "layer_terrain",
+				points: [
+					{ x: 0, y: 0 },
+					{ x: this.doc.canvasWidth, y: 0 },
+					{ x: this.doc.canvasWidth, y: this.doc.canvasHeight },
+					{ x: 0, y: this.doc.canvasHeight },
+				],
+				fill: sea.fill,
+				stroke: sea.fill, // 同色描边（避免边框线）
+				strokeWidth: 1,
+				ocean: true,
+			});
+			this.emit();
+			return true;
+		}
+		if (!on && has) {
+			this.pushUndo();
+			this.doc.objects = this.doc.objects.filter((o) => !(o.type === "polygon" && o.ocean));
+			this.emit();
+			return true;
+		}
+		return false;
+	}
+
+	/** 曲线化所有线条：手绘开放路径统一 simplify＋Chaikin 平滑（已平滑的跳过）。返回处理条数。 */
+	smoothAllPaths(): number {
+		const targets = this.doc.objects.filter(
+			(o) => o.type === "path" && o.hand && !o.closed && !o.smoothed && o.points.length >= 3,
+		);
+		if (!targets.length) return 0;
+		this.pushUndo();
+		for (const o of targets) {
+			if (o.type !== "path") continue; // 判别联合收窄（filter 后 TS 仍见联合）
+			const sm = simplifyPolyline(o.points, 1.2);
+			if (sm.length >= 3) {
+				o.points = chaikinOpen(sm, 2);
+				o.smoothed = true;
+			}
+		}
+		this.emit();
+		return targets.length;
+	}
+
+	/* ---------- 动态地图范围 ---------- */
+
+	/**
+	 * 单个对象的包围盒（世界坐标，含描边余量）。
+	 * 文字宽度按字符数估算（CJK≈1em、ASCII≈0.62em），不依赖 canvas 测量，vm/node 环境可独立运行。
+	 */
+	objBounds(o: MapObject): MapBox | null {
+		if (o.type === "polygon" && o.ocean) return null; // 海洋底色跟随动态范围（由 getMapRect 特殊处理）
+		// 描边余量＝半宽＋1px（原实现对全部对象取 o.strokeWidth||2；text/mountain 等无此字段的分支用不到 sw，故只在三类有线宽的对象上算）
+		const sw = o.type === "polygon" || o.type === "path" || o.type === "line" ? (o.strokeWidth || 2) / 2 + 1 : 2;
+		switch (o.type) {
+			case "polygon":
+			case "path": {
+				if (!o.points || !o.points.length) return null;
+				let x0 = Infinity;
+				let y0 = Infinity;
+				let x1 = -Infinity;
+				let y1 = -Infinity;
+				for (const p of o.points) {
+					if (p.x < x0) x0 = p.x;
+					if (p.y < y0) y0 = p.y;
+					if (p.x > x1) x1 = p.x;
+					if (p.y > y1) y1 = p.y;
+				}
+				return { x0: x0 - sw, y0: y0 - sw, x1: x1 + sw, y1: y1 + sw };
+			}
+			case "line":
+				return {
+					x0: Math.min(o.x1, o.x2) - sw,
+					y0: Math.min(o.y1, o.y2) - sw,
+					x1: Math.max(o.x1, o.x2) + sw,
+					y1: Math.max(o.y1, o.y2) + sw,
+				};
+			case "text": {
+				const fs = o.fontSize || 16;
+				let em = 0;
+				for (const ch of String(o.text || "")) em += ch.charCodeAt(0) > 255 ? 1 : 0.62;
+				const w = em * fs;
+				return { x0: o.x - w / 2, y0: o.y - fs * 0.7, x1: o.x + w / 2, y1: o.y + fs * 0.7 };
+			}
+			case "city": {
+				const r = o.radius || 5;
+				const fs = o.fontSize || 13;
+				let em = 0;
+				for (const ch of String(o.name || "")) em += ch.charCodeAt(0) > 255 ? 1 : 0.62;
+				const halfW = Math.max(r, (em * fs) / 2);
+				// 城市名画在圆点下方（y + r + 4，textBaseline: top）
+				return { x0: o.x - halfW, y0: o.y - r, x1: o.x + halfW, y1: o.y + r + 4 + fs };
+			}
+			case "mountain": {
+				const s = o.size || 14;
+				return { x0: o.x - s, y0: o.y - s * 0.7, x1: o.x + s, y1: o.y + s * 0.6 };
+			}
+			case "wave": {
+				const s = o.size || 10;
+				return { x0: o.x - s, y0: o.y - s * 0.5, x1: o.x + s, y1: o.y + s * 0.5 };
+			}
+			case "compass": {
+				const R = (o.size || 90) * 1.3; // 含顶端 N 标记
+				return { x0: o.x - R, y0: o.y - R * 1.25, x1: o.x + R, y1: o.y + R };
+			}
+			case "legend": {
+				const box = legendBoxSize(legendEntries(this.doc.layers, this.doc.objects));
+				return { x0: o.x, y0: o.y, x1: o.x + box.w, y1: o.y + box.h };
+			}
+			default:
+				return null;
+		}
+	}
+
+	/**
+	 * 当前应绘制/导出的地图范围＝所有可见对象包围盒的并集＋边距。
+	 * 空场景返回基础画布矩形 (0,0,canvasWidth,canvasHeight)。派生状态：不序列化，每次调用重算。
+	 * 有海洋 → 范围至少覆盖基础画布（生成的地图永远有整幅海面），内容超出画布时范围继续扩张、海洋随之铺满。
+	 */
+	getMapRect(pad = 30): MapRect {
+		const visLayers = new Set(this.doc.layers.filter((l) => l.visible).map((l) => l.id));
+		let x0 = Infinity;
+		let y0 = Infinity;
+		let x1 = -Infinity;
+		let y1 = -Infinity;
+		let hasOcean = false;
+		for (const o of this.doc.objects) {
+			if (!visLayers.has(o.layerId)) continue;
+			if (o.type === "polygon" && o.ocean) {
+				hasOcean = true;
+				continue; // 海洋不按存储点集算
+			}
+			const b = this.objBounds(o);
+			if (!b) continue;
+			if (b.x0 < x0) x0 = b.x0;
+			if (b.y0 < y0) y0 = b.y0;
+			if (b.x1 > x1) x1 = b.x1;
+			if (b.y1 > y1) y1 = b.y1;
+		}
+		if (hasOcean) {
+			x0 = Math.min(x0, 0);
+			y0 = Math.min(y0, 0);
+			x1 = Math.max(x1, this.doc.canvasWidth);
+			y1 = Math.max(y1, this.doc.canvasHeight);
+		}
+		if (!isFinite(x0)) {
+			return { x: 0, y: 0, w: this.doc.canvasWidth, h: this.doc.canvasHeight };
+		}
+		return {
+			x: Math.floor(x0 - pad),
+			y: Math.floor(y0 - pad),
+			w: Math.ceil(x1 - x0 + pad * 2),
+			h: Math.ceil(y1 - y0 + pad * 2),
+		};
+	}
+
+	/* ---------- 撤销/重做 ---------- */
+	/** 当前 {objects, layers} 快照（工具栏拖动前采集撤销点用；公开给交互层） */
+	snapshot(): string {
+		return JSON.stringify({ objects: this.doc.objects, layers: this.doc.layers });
+	}
+	pushUndo(snap?: string): void {
+		this.undoStack.push(snap || this.snapshot());
+		if (this.undoStack.length > this.maxUndo) this.undoStack.shift();
+		this.redoStack = [];
+		if (this.onUndoPush) this.onUndoPush();
+	}
+
+	/**
+	 * 撤销点压入回调（v0.4.25+ 视图挂自动落盘）：插件内所有变更都遵循
+	 * 「先 pushUndo 再变更」纪律（工具绘制/删除/图层操作/生成/批量平滑/区域改型……），
+	 * 故这一处即全量变更的统一信号；undo/redo 本身不压栈，由调用方自行安排落盘。
+	 */
+	onUndoPush: (() => void) | null = null;
+	undo(): void {
+		if (this.undoStack.length === 0) return;
+		this.redoStack.push(this.snapshot());
+		const snap: UndoSnap = JSON.parse(this.undoStack.pop() as string) as UndoSnap;
+		this.doc.objects = snap.objects;
+		this.doc.layers = snap.layers;
+		this.selectedId = null;
+		this.emit();
+	}
+	/** 还原到给定快照（不触碰撤销/重做栈），用于取消一次失败的拖动 */
+	restore(snap: string | UndoSnap): void {
+		const data: UndoSnap = typeof snap === "string" ? (JSON.parse(snap) as UndoSnap) : snap;
+		this.doc.objects = data.objects;
+		this.doc.layers = data.layers;
+		this.selectedId = null;
+		this.emit();
+	}
+	redo(): void {
+		if (this.redoStack.length === 0) return;
+		this.undoStack.push(this.snapshot());
+		const snap: UndoSnap = JSON.parse(this.redoStack.pop() as string) as UndoSnap;
+		this.doc.objects = snap.objects;
+		this.doc.layers = snap.layers;
+		this.selectedId = null;
+		this.emit();
+	}
+
+	/* ---------- 清空 ---------- */
+	clear(): void {
+		this.pushUndo();
+		this.doc.objects = [];
+		this.selectedId = null;
+		this.emit();
+	}
+}
+
+/** 视图坐标换算（屏幕↔世界；原 Renderer.screenToWorld/worldToScreen，无 DOM 依赖故收在状态侧） */
+export function screenToWorld(st: MapState, sx: number, sy: number): MapPoint {
+	return { x: (sx - st.panX) / st.zoom, y: (sy - st.panY) / st.zoom };
+}
+export function worldToScreen(st: MapState, wx: number, wy: number): MapPoint {
+	return { x: wx * st.zoom + st.panX, y: wy * st.zoom + st.panY };
+}
+
+/** 场景中是否有可见且有填充的海洋底色（渲染背景铺法与 SVG 导出共用；图层缺失视为可见） */
+export function hasOceanFill(st: MapState): boolean {
+	return st.doc.objects.some((o) => {
+		if (o.type !== "polygon" || !o.ocean || !o.fill || o.fill === "none") return false;
+		const l = st.getLayer(o.layerId);
+		return !l || l.visible;
+	});
+}

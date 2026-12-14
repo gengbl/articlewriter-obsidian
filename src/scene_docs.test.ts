@@ -10,6 +10,7 @@ import {
 	parseScenes,
 	renameSceneBlock,
 	renameSceneRefs,
+	rewriteSceneMapPosition,
 	rewriteScenePosition,
 	updateSceneBlock,
 	type SceneBlockInput,
@@ -299,4 +300,66 @@ void test("联通性说明（v0.4.9+）：relatedNotes 按行覆盖/清空、未
 	assert.ok(cleared && cleared.includes("- 关联：黑风寨、峡谷"), "说明留空＝清掉该行括号说明");
 	const untouched = updateSceneBlock(src, "甲", { description: "换段描述" });
 	assert.ok(untouched && untouched.includes("- 关联：黑风寨（官道·三日路程）、峡谷"), "不提交关联＝原说明原样保留");
+});
+
+void test("v0.4.25+ 世界地图字段：地图位置/边界/大小解析、序列化往返、编辑保留与 rewriteSceneMapPosition", () => {
+	const src = `# 场景
+
+## 山洞
+- 描述：幽深潮湿
+- 位置：120,80
+- 地图位置：300,400
+- 地图边界：100,100 200,100 200,200 100,200
+- 地图大小：120,60
+
+## 山村
+- 描述：山村
+`;
+	const s = parseScenes(src, 0);
+	const cave = s["山洞"];
+	assert.ok(cave);
+	assert.equal(cave.mapX, 300);
+	assert.equal(cave.mapY, 400);
+	assert.deepEqual(cave.mapBoundary, [
+		{ x: 100, y: 100 },
+		{ x: 200, y: 100 },
+		{ x: 200, y: 200 },
+		{ x: 100, y: 200 },
+	]);
+	assert.equal(cave.mapW, 120);
+	assert.equal(cave.mapH, 60);
+	assert.equal(cave.x, 120, "面板坐标与地图字段互不干扰");
+
+	// 序列化往返（formatSceneBlock → parseScenes）
+	const rt = parseScenes(formatSceneBlock(cave), 0)["山洞"];
+	assert.ok(rt);
+	assert.equal(rt.mapX, 300);
+	assert.deepEqual(rt.mapBoundary, cave.mapBoundary);
+	assert.equal(rt.mapW, 120);
+
+	// 边界不足 3 点＝不收（防御手改残行）
+	const bad = parseScenes("# 场景\n\n## 洞\n- 地图边界：1,1 2,2\n", 0)["洞"];
+	assert.ok(bad);
+	assert.equal(bad.mapBoundary, undefined);
+
+	// updateSceneBlock：未触碰的地图字段原样保留
+	const edited = updateSceneBlock(src, "山洞", { description: "新描述" });
+	assert.ok(edited);
+	const s2 = parseScenes(edited, 0);
+	assert.equal(s2["山洞"].description, "新描述");
+	assert.equal(s2["山洞"].mapX, 300);
+	assert.deepEqual(s2["山洞"].mapBoundary, cave.mapBoundary);
+
+	// rewriteSceneMapPosition：无行插入（围栏前）；有行校验旧值改行；过期拒绝
+	const ins = rewriteSceneMapPosition(src, "山村", null, 50, 60);
+	assert.ok(ins);
+	const s3 = parseScenes(ins, 0);
+	assert.equal(s3["山村"].mapX, 50);
+	assert.equal(s3["山村"].mapY, 60);
+	assert.equal(rewriteSceneMapPosition(src, "山洞", null, 50, 60), null, "快照无值但原文有行＝过期");
+	const chg = rewriteSceneMapPosition(src, "山洞", { x: 300, y: 400 }, 9, 9);
+	assert.ok(chg);
+	assert.equal(parseScenes(chg, 0)["山洞"].mapX, 9);
+	assert.equal(rewriteSceneMapPosition(src, "山洞", { x: 1, y: 2 }, 5, 5), null, "旧值不符＝过期");
+	assert.equal(rewriteSceneMapPosition(src, "山洞", { x: 300, y: 400 }, NaN, 5), null);
 });

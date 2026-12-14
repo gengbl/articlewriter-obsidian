@@ -6025,3 +6025,445 @@ body.theme-dark .aw-db-view {
 		transition: none;
 	}
 }
+
+/* ============ v0.4.25+ 世界地图面板（fantasy-map-editor 移植） ============ */
+
+.aw-map-view {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+	font-size: var(--nav-item-size);
+	color: var(--nav-item-color);
+}
+
+.aw-map-view .is-hidden {
+	display: none;
+}
+
+/* ---- 顶部工具栏（v0.4.25+ 浮动化：absolute 浮在画布上＝不占布局高度、可绘制区域最大化；
+   换行变高时自身滚动；默认微透明、hover 全实；手机端默认收起＝顶栏右上角「⋯」开关，见 buildTopToggle） ---- */
+.aw-map-top {
+	position: absolute;
+	top: 8px;
+	left: 8px;
+	right: 288px; /* 让出右侧浮动侧栏（264px＋边距）；顶栏与侧栏同开关收放，见 toggleTopBar */
+	z-index: 10;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	opacity: 0.92;
+	max-height: calc(100% - 16px);
+	overflow-y: auto;
+	flex-wrap: wrap;
+}
+
+.aw-map-top:hover {
+	opacity: 1;
+}
+
+/* 手机端浮动顶栏收紧、全幅（侧栏为右侧抽屉，顶栏 z-index 更高浮在其上） */
+.is-phone .aw-map-top {
+	top: 4px;
+	left: 4px;
+	right: 4px;
+	padding: 4px 6px;
+	gap: 4px;
+}
+
+/* 浮动工具栏开关（顶栏＋侧栏一起收放；全平台可见）。
+   放底部居中＝避开左下操作提示、右下缩放指示器与顶部浮动顶栏 */
+.aw-map-top-toggle {
+	position: absolute;
+	bottom: 6px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 11;
+	padding: 2px 10px;
+	border-radius: 6px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	cursor: pointer;
+}
+
+/* 手机端隐藏操作提示（无右键/空格可用＝提示无意义） */
+.is-phone .aw-map-hint {
+	display: none;
+}
+
+.aw-map-btn {
+	padding: 3px 10px;
+	border-radius: 6px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	cursor: pointer;
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+.aw-map-btn:hover {
+	background: var(--interactive-hover);
+}
+
+.aw-map-btn.is-accent {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.aw-map-btn.is-accent:hover {
+	background: var(--interactive-accent-hover);
+}
+
+.aw-map-btn.is-export {
+	min-width: 44px;
+	text-align: center;
+}
+
+.aw-map-btn-wide {
+	width: 100%;
+	margin-top: 6px;
+}
+
+.aw-map-spacer {
+	flex: 1;
+}
+
+.aw-map-export-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.aw-map-select {
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	padding: 2px 6px;
+	font-size: var(--font-ui-smaller);
+	max-width: 100%;
+}
+
+/* ---- 主区：画布 + 右侧面板 ---- */
+.aw-map-main {
+	flex: 1;
+	display: flex;
+	min-height: 0;
+}
+
+.aw-map-canvas-wrap {
+	flex: 1;
+	position: relative;
+	overflow: hidden;
+	min-width: 0;
+	outline: none;
+	background: var(--background-primary);
+}
+
+.aw-map-canvas {
+	position: absolute;
+	inset: 0;
+	display: block;
+	/* 光标由 map_tools 经 setCssProps("--aw-map-cursor", …) 动态写入（自定义属性豁免静态样式规则） */
+	cursor: var(--aw-map-cursor, default);
+}
+
+.aw-map-hint {
+	position: absolute;
+	left: 8px;
+	bottom: 6px;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smallest);
+	pointer-events: none;
+	user-select: none;
+}
+
+.aw-map-zoom {
+	position: absolute;
+	right: 8px;
+	bottom: 6px;
+	padding: 1px 8px;
+	border-radius: 8px;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smallest);
+	cursor: pointer;
+	user-select: none;
+}
+
+/* 内联文字/城市名输入框（map_tools 挂进 canvas-wrap） */
+.canvas-text-input {
+	position: absolute;
+	z-index: 20;
+	min-width: 120px;
+	padding: 2px 6px;
+	border: 1px solid var(--interactive-accent);
+	border-radius: 4px;
+	background: var(--background-primary);
+	color: var(--text-normal);
+	outline: none;
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.canvas-text-input.editing {
+	border-style: dashed;
+}
+
+/* 文字编辑框：居中于原文字位置 */
+.canvas-text-input.is-centered {
+	transform: translate(-50%, -50%);
+}
+
+/* 城市输入框：固定 14px 字号；编辑态定位在标记点上方 */
+.canvas-text-input.is-city {
+	font-size: 14px;
+}
+
+.canvas-text-input.is-city-edit {
+	transform: translate(-50%, 0);
+}
+
+/* ---- 右侧面板 ---- */
+.aw-map-side {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 9;
+	width: 264px;
+	flex-shrink: 0;
+	overflow-y: auto;
+	border-left: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	box-shadow: var(--shadow-s);
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.aw-map-sec {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.aw-map-sec-title {
+	font-weight: var(--font-weight-semibold);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	border-bottom: 1px solid var(--background-modifier-border);
+	padding-bottom: 3px;
+}
+
+/* 节内说明文字（v0.4.25+ 场景导入节的单向导入口径提示） */
+.aw-map-sec-hint {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smallest);
+	line-height: 1.5;
+	margin-top: 6px;
+}
+
+/* 工具按钮栅格（13 工具＝4 列） */
+.aw-map-tool-grid {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 4px;
+}
+
+.aw-map-tool {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 1px;
+	padding: 5px 2px;
+	border-radius: 6px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	cursor: pointer;
+}
+
+.aw-map-tool:hover {
+	background: var(--interactive-hover);
+}
+
+.aw-map-tool.is-active {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.aw-map-tool-icon {
+	font-size: 15px;
+	line-height: 1.2;
+}
+
+.aw-map-tool-name {
+	font-size: var(--font-ui-smallest);
+	line-height: 1.2;
+}
+
+/* 属性行 */
+.aw-map-prop {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.aw-map-prop-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-wrap: wrap;
+}
+
+.aw-map-prop-val {
+	color: var(--text-accent);
+	font-variant-numeric: tabular-nums;
+}
+
+.aw-map-color-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.aw-map-color {
+	width: 100%;
+	height: 24px;
+	padding: 0;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+	background: var(--interactive-normal);
+	cursor: pointer;
+}
+
+.aw-map-mini-btn {
+	padding: 2px 8px;
+	border-radius: 4px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	cursor: pointer;
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+.aw-map-mini-btn:hover {
+	background: var(--interactive-hover);
+}
+
+.aw-map-range {
+	width: 100%;
+ accent-color: var(--interactive-accent);
+}
+
+.aw-map-num {
+	width: 80px;
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 4px;
+	padding: 2px 6px;
+}
+
+.aw-map-check-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	font-size: var(--font-ui-smaller);
+}
+
+/* 预设配色 */
+.aw-map-presets {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+}
+
+.aw-map-swatch {
+	width: 22px;
+	height: 22px;
+	border-radius: 5px;
+	border: 2px solid transparent;
+	cursor: pointer;
+}
+
+.aw-map-swatch:hover {
+	transform: scale(1.1);
+}
+
+.aw-map-swatch.is-active {
+	border-color: var(--interactive-accent);
+}
+
+/* 图层列表 */
+.aw-map-layers {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.aw-map-layer {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 3px 6px;
+	border-radius: 6px;
+	border: 1px solid transparent;
+	cursor: pointer;
+}
+
+.aw-map-layer:hover {
+	background: var(--background-modifier-hover);
+}
+
+.aw-map-layer.is-active {
+	border-color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+}
+
+.aw-map-layer-btn {
+	border: none;
+	background: none;
+	color: var(--text-muted);
+	cursor: pointer;
+	padding: 0 2px;
+	font-size: var(--font-ui-smaller);
+}
+
+.aw-map-layer-btn:hover {
+	color: var(--text-normal);
+}
+
+.aw-map-layer-name {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.aw-map-layer-name-input {
+	flex: 1;
+	min-width: 0;
+	background: var(--background-primary);
+	color: var(--text-normal);
+	border: 1px solid var(--interactive-accent);
+	border-radius: 4px;
+	padding: 1px 4px;
+	font-size: var(--font-ui-smaller);
+}

@@ -200,7 +200,7 @@ export type StatusAction =
 	| { kind: "complete-chapter-docs"; story: string; key: string } // 章节行右键「补全文档」：检查该章节目录缺失的标准模板文档（章节/章节大纲/人物/人物关系/场景/章节信息/时间线七件套）并按模板创建，已存在不覆盖
 	| { kind: "insert-chapter"; story: string; key: string; pos: "before" | "after" } // 章节行右键在其之前/之后插入新空章（本容器内后续号自动顺延）
 	| { kind: "open-typing-record" } // v0.4.5+ 底部「写作状态」标题行点击／右键：在编辑器打开该书《案头资料/码字记录.md》
-	| { kind: "open-panel"; panel: "timeline" | "relationship" | "scene" | "llm" } // v0.4.14+ 快捷行按钮＝调出时间线／人物关系／场景面板（四个常驻面板 ribbon 图标均已移除＝走快捷行或命令面板/命令行）；「AI对话」（panel "llm"）与右键 AI 入口同受设置项 aiEnabled 控制，关闭时该按钮不渲染
+	| { kind: "open-panel"; panel: "timeline" | "relationship" | "scene" | "worldmap" | "llm" } // v0.4.14+ 快捷行按钮＝调出时间线／人物关系／场景／世界地图面板（常驻面板 ribbon 图标均已移除＝走快捷行或命令面板/命令行）；v0.4.25+ 加世界地图；「AI对话」（panel "llm"）与右键 AI 入口同受设置项 aiEnabled 控制，关闭时该按钮不渲染
 	| { kind: "open-dashboard" }; // v0.4.19+ 仪表盘：双击「小说状态」页书名行、书籍列表右键「打开仪表盘…」或命令 `dashboard` 调出（小说状态/码字统计/卷状态/章节状态）
 
 /**
@@ -433,12 +433,13 @@ export class StatusView extends ItemView {
 		this.topEl.empty(); // 固定头部与工作目录行、小说状态、书籍列表标题行（含下拉框）
 		this.treeEl.empty(); // 滚动主体与案头资料 / 书稿树
 		this.aiMenu = snap.aiEnabled === true; // v0.4.14+ 每次渲染刷新 AI 右键入口开关（菜单构建函数读 this.aiMenu）
-		// v0.4.14+ 面板快捷行（工作目录行之上）：调出时间线／人物关系／场景面板（＋开关开启时的「AI对话」），
+		// v0.4.14+ 面板快捷行（工作目录行之上）：调出时间线／人物关系／场景／世界地图面板（＋开关开启时的「AI对话」），
 		// 与命令面板「打开××面板」同一打开实现（main.ts handleStatusAction "open-panel"）；未设工作目录时不渲染（面板无数据源）
 		// v0.4.14+：第四按钮「AI对话」（panel: "llm"）与右键 AI 入口同一开关＝设置项 aiEnabled（快照 aiEnabled→this.aiMenu）；关＝LLM 对话走命令面板/命令行 `llm-chat`
+		// v0.4.25+：快捷行加「世界地图」（panel: "worldmap"，场景地图之后、AI对话之前）
 		if (snap.workDir) {
 			const pbar = this.topEl.createDiv({ cls: "aw-st-panelbar" });
-			const panelBtn = (label: string, icon: string, panel: "timeline" | "relationship" | "scene" | "llm"): void => {
+			const panelBtn = (label: string, icon: string, panel: "timeline" | "relationship" | "scene" | "worldmap" | "llm"): void => {
 				const b = pbar.createEl("button", { cls: "aw-st-panel-btn" });
 				this.addIcon(b, icon);
 				setTooltip(b, label); // v0.4.14+ 只显图标＝名称挂 tooltip（桌面悬停／触屏走 touch_tips 点按通道；共用 obsidian setTooltip 函数＝与 modals 同口径）
@@ -447,6 +448,7 @@ export class StatusView extends ItemView {
 			panelBtn("时间线", "history", "timeline");
 			panelBtn("人物关系", "users", "relationship");
 			panelBtn("场景地图", "map", "scene");
+			panelBtn("世界地图", "globe", "worldmap"); // v0.4.25+ 世界地图面板（程序化生成＋手绘编辑）
 			if (this.aiMenu) panelBtn("AI对话", "message-square", "llm"); // 开关开启才挂（与右键 AI 入口同步）
 		}
 		// 工作目录行常驻（未设置/无小说时也保留，路径缺省显「-」），右侧「刷新」按钮始终可用；异常状态提示统一放在该行下方
