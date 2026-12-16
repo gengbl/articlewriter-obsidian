@@ -11,7 +11,7 @@
 // - 写盘是规范序（本模块定义的唯一事实源）；解析对键序/同义词宽容（手改过的文档也能读回）。
 
 import { uid } from "./map_utils";
-import { DEFAULT_GEN_PARAMS, emptyMapDoc, REGION_TYPES, RIVER_COLOR, regionType } from "./map_types";
+import { DEFAULT_GEN_PARAMS, emptyMapDoc, PAPER_STYLES, parsePaperStyle, REGION_TYPES, RIVER_COLOR, regionType } from "./map_types";
 import type { MapDoc, MapGenParams, MapLayer, MapMountainObj, MapObject, MapPathObj, MapPoint, MapPolygonObj, MapTextObj, MapWaveObj } from "./map_types";
 
 /** 文档主标题（写盘固定；解析不校验） */
@@ -356,11 +356,12 @@ const GEN_KEYS: Array<[string, keyof MapGenParams]> = [
 	["细节", "detail"],
 	["河流", "rivers"],
 	["山脉", "mountains"],
-	["羊皮纸", "parchment"],
 	["海洋", "ocean"],
 	["岛屿", "islands"],
 	["国界沿地形", "borderTerrain"],
 	["装饰", "decor"],
+	["网格线", "grid"], // v0.4.26+ 网格线覆盖层（旧档无此行＝默认 false）
+	// 纸质背景不在 GEN_KEYS：v0.4.26+ 从布尔升级三态 paperStyle＝解析特判（旧「羊皮纸：true/false」迁移＋新「纸底：」行，见下）
 ];
 
 /**
@@ -422,6 +423,12 @@ export function parseMapDoc(text: string): MapDoc | null {
 			if (!handled && key === "弹性接触") {
 				const v = parseNum(val);
 				if (v != null && v >= 0) doc.elasticContactPx = v;
+			}
+			// v0.4.26+ 纸质背景三态：新「纸底：素色/羊皮纸/宣纸（米白）」行；旧档「羊皮纸：true/false」迁移
+			//（true→parchment、false→plain；两行同时存在＝后行者胜，写盘只写新行）
+			if (!handled && (key === "纸底" || key === "羊皮纸")) {
+				const ps = parsePaperStyle(val);
+				if (ps) doc.gen.paperStyle = ps;
 			}
 			continue;
 		}
@@ -592,11 +599,13 @@ export function formatMapDoc(doc: MapDoc): string {
 	lines.push("- 细节：" + g.detail);
 	lines.push("- 河流：" + fmtBool(g.rivers));
 	lines.push("- 山脉：" + fmtBool(g.mountains));
-	lines.push("- 羊皮纸：" + fmtBool(g.parchment));
 	lines.push("- 海洋：" + fmtBool(g.ocean));
 	lines.push("- 岛屿：" + fmtBool(g.islands));
 	lines.push("- 国界沿地形：" + fmtBool(g.borderTerrain));
 	lines.push("- 装饰：" + fmtBool(g.decor));
+	lines.push("- 网格线：" + fmtBool(g.grid)); // v0.4.26+ 网格线覆盖层
+	// v0.4.26+ 纸质背景三态（旧「- 羊皮纸：」行停写＝旧档解析迁移兼容；新档只写本行）
+	lines.push("- 纸底：" + (PAPER_STYLES.find((p) => p.id === g.paperStyle)?.label ?? "羊皮纸"));
 	lines.push("- 弹性接触：" + fmtNum(doc.elasticContactPx));
 	lines.push("");
 	lines.push("## 图层", "");

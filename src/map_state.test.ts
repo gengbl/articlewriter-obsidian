@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { hasOceanFill, isTopDrawn, MapState, sceneClipTargets, sceneDescendantIds, sceneKeyOf, screenToWorld, worldToScreen } from "./map_state";
+import { drawTier, hasOceanFill, isTopDrawn, MapState, sceneClipTargets, sceneDescendantIds, sceneKeyOf, screenToWorld, worldToScreen } from "./map_state";
 import { emptyMapDoc, RIVER_COLOR } from "./map_types";
 import type { MapObject, MapPoint, MapPolygonObj } from "./map_types";
 
@@ -118,7 +118,7 @@ void test("restore：还原快照但不触碰撤销/重做栈", () => {
 	assert.equal(st.doc.objects.length, 1);
 });
 
-void test("onUndoPush 钩子：pushUndo/addLayer/setOcean/clear/smoothAllPaths 均触发", () => {
+void test("onUndoPush 钩子：pushUndo/addLayer/setOcean/clear 均触发", () => {
 	const st = new MapState();
 	let pushes = 0;
 	st.onUndoPush = () => {
@@ -131,25 +131,8 @@ void test("onUndoPush 钩子：pushUndo/addLayer/setOcean/clear/smoothAllPaths �
 	st.addObject(poly("a", "layer_terrain", { ocean: true }));
 	st.setOcean(false); // 有海洋 → 移除（压栈）
 	assert.equal(pushes, 3);
-	st.addObject({
-		type: "path",
-		id: "p1",
-		layerId: "layer_terrain",
-		points: [
-			{ x: 0, y: 0 },
-			{ x: 50, y: 0 },
-			{ x: 100, y: 0 },
-		],
-		closed: false,
-		fill: "none",
-		stroke: "#3d3226",
-		strokeWidth: 2,
-		hand: true,
-	});
-	st.smoothAllPaths();
-	assert.equal(pushes, 4);
 	st.clear();
-	assert.equal(pushes, 5);
+	assert.equal(pushes, 4);
 });
 
 void test("loadDoc 后 activeLayerId 落规范边界层；无边界层落首层", () => {
@@ -198,39 +181,6 @@ void test("setOcean：铺/撤海洋底色，重复调用幂等，均可撤销", 
 	assert.equal(st.doc.objects.filter((o) => o.type === "polygon" && o.ocean).length, 0);
 	st.undo();
 	assert.equal(st.doc.objects.filter((o) => o.type === "polygon" && o.ocean).length, 1);
-});
-
-void test("smoothAllPaths：只处理手绘开放路径；已平滑跳过；返回处理条数", () => {
-	const st = new MapState();
-	const mk = (id: string, extra: Record<string, unknown>): void => {
-		st.addObject({
-			type: "path",
-			id,
-			layerId: "layer_terrain",
-			points: [
-				{ x: 0, y: 0 },
-				{ x: 30, y: 1 },
-				{ x: 60, y: 0 },
-				{ x: 90, y: 2 },
-			],
-			closed: false,
-			fill: "none",
-			stroke: "#3d3226",
-			strokeWidth: 2,
-			...extra,
-		});
-	};
-	mk("hand1", { hand: true });
-	mk("hand2", { hand: true, smoothed: true }); // 已平滑
-	mk("closed1", { hand: true, closed: true }); // 闭合
-	mk("plain", {}); // 非手绘
-	assert.equal(st.smoothAllPaths(), 1);
-	const p1 = st.getObject("hand1");
-	assert.equal(p1 && p1.type === "path" ? p1.smoothed : false, true);
-	assert.ok(p1 && p1.type === "path" ? p1.points.length > 4 : false);
-	const p2 = st.getObject("hand2");
-	assert.equal(p2 && p2.type === "path" ? p2.points.length : 0, 4); // 未动
-	assert.equal(st.smoothAllPaths(), 0); // 再调无目标
 });
 
 void test("getMapRect：空场景＝基础画布；有对象扩张；海洋至少覆盖画布", () => {
@@ -298,23 +248,23 @@ void test("sceneKeyOf：场景标记＝场景 id；手绘区域＝伪场景 #id�
 	);
 });
 
-void test("sceneClipTargets：物理碰撞无视层级——全部场景/伪场景＋国家入列；排除被拖对象自身后代与祖先链", () => {
+void test("sceneClipTargets：物理碰撞无视层级＋按区域类型分组互裁——同组场景＋伪场景（手绘区域）入列；国家跨组出列；排除被拖对象自身后代与祖先链", () => {
 	const objs = [
-		poly("drag", "layer_terrain", { scene: "S拖", sceneParent: "S父" }), // 被拖（S父 之子）
-		poly("sib", "layer_terrain", { scene: "S兄", sceneParent: "S父" }), // 同父兄弟 ✓
+		poly("drag", "layer_terrain", { scene: "S拖", sceneParent: "S父" }), // 被拖（S父 之子、其它组）
+		poly("sib", "layer_terrain", { scene: "S兄", sceneParent: "S父" }), // 同父兄弟（其它组）✓
 		poly("kid", "layer_terrain", { scene: "S子", sceneParent: "S拖" }), // 被拖的后代 ✗（随组刚性随动）
 		poly("grandkid", "layer_terrain", { scene: "S孙", sceneParent: "S子" }), // 被拖的孙后代（传递闭包）✗
-		poly("other", "layer_terrain", { scene: "S他", sceneParent: "父Y" }), // 跨分支 ✓（v0.4.26+ 物理碰撞无视层级）
+		poly("other", "layer_terrain", { scene: "S他", sceneParent: "父Y" }), // 跨分支（其它组）✓（v0.4.26+ 物理碰撞无视层级）
 		poly("parent", "layer_terrain", { scene: "S父" }), // 父场景 ✗（v0.4.26+ 用户要求：拖子不裁父）
-		poly("top", "layer_terrain", { scene: "S顶" }), // 顶层场景 ✓
-		poly("region", "layer_terrain", { region: "lake" }), // 顶层伪场景 ✓
-		poly("country", "layer_terrain", { country: "卡泽帝国" }), // 国家 ✓
-		poly("island", "layer_terrain", { country: "卡泽帝国", island: true }), // 国家岛屿 ✓
+		poly("top", "layer_terrain", { scene: "S顶" }), // 顶层场景（其它组）✓
+		poly("region", "layer_terrain", { region: "lake" }), // 顶层伪场景（手绘区域、其它组）✓（v0.4.26+ 恢复：与生成区域同样对待）
+		poly("country", "layer_terrain", { country: "卡泽帝国" }), // 国家（国家组）✗（v0.4.26+ 跨组不咬）
+		poly("island", "layer_terrain", { country: "卡泽帝国", island: true }), // 国家岛屿（国家组）✗（跨组不咬）
 		poly("ocean", "layer_terrain", { ocean: true }), // 海洋 ✗
 		poly("plain", "layer_terrain"), // 普通多边形 ✗
 	];
 	const ids = sceneClipTargets(objs, "S拖", "drag").map((o) => o.id);
-	assert.deepEqual(ids, ["sib", "other", "top", "region", "country", "island"]);
+	assert.deepEqual(ids, ["sib", "other", "top", "region"]);
 });
 
 void test("sceneClipTargets：祖先链多级排除（拖子场景不裁父/祖父）；成环脏数据不死循环", () => {
@@ -334,15 +284,28 @@ void test("sceneClipTargets：祖先链多级排除（拖子场景不裁父/祖�
 	assert.deepEqual(ids2, ["drag", "mid", "grand", "cousin"]);
 });
 
-void test("sceneClipTargets：拖伪场景（手绘区域未转场景）＝无后代可排除、全部场景＋国家入列", () => {
+void test("sceneClipTargets：拖伪场景（手绘区域、其它组）＝同组真实场景入列；国家跨组出列（v0.4.26+ 恢复伪场景触发裁剪＋类型分组）", () => {
 	const objs = [
-		poly("drag", "layer_terrain", { region: "region" }), // 被拖的伪场景（无 scene 标记）
-		poly("kid", "layer_terrain", { scene: "S子", sceneParent: "S父" }), // 子场景 ✓（手绘区域压子场景也变形）
-		poly("parent", "layer_terrain", { scene: "S父" }), // 父场景 ✓
-		poly("country", "layer_terrain", { country: "卡泽帝国" }), // 国家 ✓
+		poly("drag", "layer_terrain", { region: "region" }), // 伪场景（无 scene 标记、其它组）
+		poly("kid", "layer_terrain", { scene: "S子", sceneParent: "S父" }), // 子场景（其它组）✓
+		poly("parent", "layer_terrain", { scene: "S父" }), // 父场景（其它组）✓
+		poly("country", "layer_terrain", { country: "卡泽帝国" }), // 国家（国家组）✗（跨组不咬）
+		poly("lake2", "layer_terrain", { region: "lake" }), // 另一伪场景（其它组）✓
 	];
 	const ids = sceneClipTargets(objs, "#drag", "drag").map((o) => o.id);
-	assert.deepEqual(ids, ["kid", "parent", "country"]);
+	assert.deepEqual(ids, ["kid", "parent", "lake2"]);
+});
+
+void test("sceneClipTargets：国家组只与国家组互裁——被拖＝country 类型时仅收国家色块、其它组（场景/伪场景）跨组出列（v0.4.26+ 用户规则）", () => {
+	const objs = [
+		poly("dragC", "layer_terrain", { region: "country" }), // 被拖＝country 类型（国家组；无 country 标记仍有 dragKey "#dragC"）
+		poly("nat1", "layer_terrain", { country: "甲" }), // 国家色块（国家组）✓
+		poly("nat2", "layer_terrain", { country: "乙", island: true }), // 国家岛屿（国家组）✓
+		poly("lake1", "layer_terrain", { region: "lake" }), // 伪场景（其它组）✗
+		poly("scene1", "layer_terrain", { scene: "S1" }), // 场景（其它组）✗
+	];
+	const ids = sceneClipTargets(objs, "#dragC", "dragC").map((o) => o.id);
+	assert.deepEqual(ids, ["nat1", "nat2"]);
 });
 
 void test("sceneDescendantIds：sceneParent 传递闭包（多级）；成环脏数据不死循环", () => {
@@ -379,4 +342,29 @@ void test("isTopDrawn：山脉与河色开放路径恒顶层；闭合路径/他�
 	assert.ok(!isTopDrawn(closedPath)); // 闭合＝手绘区域，不是河流
 	assert.ok(!isTopDrawn(otherPath));
 	assert.ok(!isTopDrawn(regionPoly));
+});
+
+void test("drawTier：文字恒最顶层（2）＞山脉/河流（1）＞区域/普通（0）——v0.4.26+「文字显示到所有区域之上」", () => {
+	const text: MapObject = { type: "text", id: "t", layerId: "layer_label", x: 0, y: 0, text: "甲国", fontSize: 22 };
+	const mountain: MapObject = { type: "mountain", id: "m", layerId: "layer_terrain", x: 0, y: 0, size: 14 };
+	const river: MapObject = {
+		type: "path",
+		id: "r",
+		layerId: "layer_terrain",
+		points: [
+			{ x: 0, y: 0 },
+			{ x: 1, y: 1 },
+		],
+		closed: false,
+		fill: "none",
+		stroke: RIVER_COLOR,
+		strokeWidth: 2,
+	};
+	const regionPoly = poly("p", "layer_terrain", { region: "lake" });
+	const city: MapObject = { type: "city", id: "c", layerId: "layer_label", x: 0, y: 0, name: "银风港", radius: 5, fill: "#000", stroke: "#fff", fontSize: 12 };
+	assert.equal(drawTier(text), 2, "文字＝恒最顶层");
+	assert.equal(drawTier(mountain), 1);
+	assert.equal(drawTier(river), 1);
+	assert.equal(drawTier(regionPoly), 0);
+	assert.equal(drawTier(city), 0, "城市不是文字、不入顶层文字层");
 });

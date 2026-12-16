@@ -4753,6 +4753,10 @@ async cmdRenameChapterFile(): Promise<void> {
 				const story = (this.settings.lastStory || "").trim();
 				if (!story) throw new Error("尚未激活小说，无法定位导出目录");
 				const dir = `${this.manager.deskDocsPath(story)}/地图导出`;
+				// v0.4.26+ 修「导出失败」：vault.create/createBinary 父目录不存在即报错，而导出目录此前从未补建
+				//（＝导出落盘恒失败）——逐级补建《案头资料/地图导出/》（placeholder 占位口径同卷「文档」子目录：
+				// 只创建路径里的父目录、不会真的生成占位文件）
+				await ensureParentFolders(this.app, `${dir}/placeholder.md`);
 				// 同名（同一秒内连导两次）→ 自动加序号 _2/_3…
 				let name = fileName;
 				let path = `${dir}/${name}`;
@@ -4762,6 +4766,10 @@ async cmdRenameChapterFile(): Promise<void> {
 				}
 				if (typeof data === "string") await this.app.vault.create(path, data);
 				else await this.app.vault.createBinary(path, data); // typeof 收窄：位图＝ArrayBuffer
+				// v0.4.26+ 修「导出后写字台案头资料节点不更新」：vault watcher 只认 .md 文件（导出产物＝svg/png/jpg，
+				// 新建的「地图导出」目录是 TFolder 也不在监听口径内）＝树不会自动跟进——导出成功后显式触发一轮面板刷新
+				//（案头资料节点出现「地图导出」文件夹行、展开即见导出图片；快照本就枚举全部子文件夹与全部文件类型）
+				this.schedulePanelRefresh(300);
 				return path;
 			},
 			readScenes: async (): Promise<MapSceneInput[]> => {

@@ -169,6 +169,40 @@ export type MapObject =
 type WithOptionalId<T> = T extends MapObject ? Omit<T, "id"> & { id?: string } : never;
 export type MapObjectInput = WithOptionalId<MapObject>;
 
+/** v0.4.26+ 网格线覆盖层间距（世界坐标；「显示网格线（最上层）」选项；渲染/SVG 导出共用） */
+export const GRID_GAP = 100;
+
+/** v0.4.26+ 纸质背景风格（用户要求「宣纸背景也要保留、可以切换显示」＝素色/羊皮纸/宣纸三选；取代旧 `parchment` 布尔） */
+export type MapPaperStyle = "plain" | "parchment" | "xuan";
+
+/** 纸质背景风格选项（UI 下拉与落盘标签共用；顺序＝下拉顺序） */
+export const PAPER_STYLES: Array<{ id: MapPaperStyle; label: string }> = [
+	{ id: "plain", label: "素色" },
+	{ id: "parchment", label: "羊皮纸" },
+	{ id: "xuan", label: "宣纸（米白）" },
+];
+
+/** 背景下拉第四项「海洋」的 UI id（v0.4.26+ 用户要求「把海洋也加进去」＝合并原「海洋底色」勾选框；
+    不入库 paperStyle——选海洋＝`gen.ocean` 开＋实时铺海面，选纸质背景＝自动移除海洋） */
+export const BG_OCEAN_ID = "ocean";
+
+/** 背景下拉四选表（UI 专用＝纸质三选＋海洋；顺序＝下拉顺序） */
+export const BACKGROUND_OPTIONS: Array<{ id: string; label: string }> = [
+	...PAPER_STYLES,
+	{ id: BG_OCEAN_ID, label: "海洋" },
+];
+
+/** 落盘标签/选项 id → 风格（宽容解析：三态 id 直通＝下拉框用；宣纸/米白→xuan、羊皮纸→parchment、素色/无/关→plain、旧 true→parchment；未知=null 保留默认） */
+export function parsePaperStyle(val: string): MapPaperStyle | null {
+	const v = val.trim();
+	if (v === "plain" || v === "parchment" || v === "xuan") return v; // v0.4.26+ 修「切素色后再换别的背景回不来」：下拉框 option value＝英文 id，必须直通
+	if (v === "宣纸" || v === "米白" || v.startsWith("宣纸")) return "xuan";
+	if (v === "羊皮纸") return "parchment";
+	if (v === "素色" || v === "素" || v === "无" || v === "关" || v === "false" || v === "0") return "plain";
+	if (v === "true" || v === "1") return "parchment"; // 旧「羊皮纸：true」迁移口径
+	return null;
+}
+
 // ---------- 地图生成参数（生成面板；随文档落盘，下次生成沿用） ----------
 
 export interface MapGenParams {
@@ -177,11 +211,12 @@ export interface MapGenParams {
 	detail: number; // 细节密度（0–100）
 	rivers: boolean; // 河流
 	mountains: boolean; // 山脉
-	parchment: boolean; // 羊皮纸底色纹理
+	paperStyle: MapPaperStyle; // 纸质背景风格（v0.4.26+ 素色/羊皮纸/宣纸三选切换；取代旧 parchment 布尔、旧档「羊皮纸：true/false」解析迁移）
 	ocean: boolean; // 海洋底色（非陆地地区铺海）
 	islands: boolean; // 近海自动小岛（归属国家）
 	borderTerrain: boolean; // 国界沿地形走向（避山沿谷）
 	decor: boolean; // 自动罗盘/图例
+	grid: boolean; // v0.4.26+ 网格线覆盖层（用户要求「增加显示网络线选项，网络线显示到最上面」：画在一切对象之上）
 }
 
 /** 生成参数默认值（与原 State 初值一致） */
@@ -191,11 +226,12 @@ export const DEFAULT_GEN_PARAMS: MapGenParams = {
 	detail: 50,
 	rivers: true,
 	mountains: true,
-	parchment: true,
+	paperStyle: "parchment", // v0.4.26+ 默认羊皮纸（与旧 parchment:true 默认一致）
 	ocean: true,
 	islands: true,
 	borderTerrain: true,
 	decor: true,
+	grid: false, // v0.4.26+ 网格线覆盖层默认关（用户要求新增选项，非默认）
 };
 
 /** 地图工程文档（＝《案头资料/世界地图.md》的内存形态；version 预留格式升级） */

@@ -22,25 +22,35 @@ void test("buildMapSVG：空场景＝基础画布范围（空场景不加 pad）
 	assert.ok(svg.includes("<defs>")); // 羊皮纸渐变/颗粒滤镜常量存在
 });
 
-void test("背景三分支：海洋铺海色／羊皮纸渐变／素色底", () => {
+void test("背景四分支：海洋铺海色／羊皮纸渐变／宣纸米白／素色底", () => {
 	// 海洋
 	const st1 = new MapState();
 	st1.setOcean(true);
 	const svg1 = buildMapSVG(st1);
 	assert.ok(svg1.includes('<rect x="-30" y="-30" width="1660" height="1260" fill="#8caac8"/>'));
 
-	// 羊皮纸（默认开）
+	// 羊皮纸（默认）
 	const st2 = new MapState();
 	const svg2 = buildMapSVG(st2);
 	assert.ok(svg2.includes('fill="url(#parch)"'));
 	assert.ok(svg2.includes('filter="url(#grain)"'));
+	assert.ok(!svg2.includes('fill="url(#xuan)"'));
+
+	// 宣纸（米白；v0.4.26+ 三态切换）
+	const st4 = new MapState();
+	st4.doc.gen.paperStyle = "xuan";
+	const svg4 = buildMapSVG(st4);
+	assert.ok(svg4.includes('fill="url(#xuan)"'));
+	assert.ok(svg4.includes('filter="url(#xuangrain)"'));
+	assert.ok(!svg4.includes('fill="url(#parch)"'));
 
 	// 素色底
 	const st3 = new MapState();
-	st3.doc.gen.parchment = false;
+	st3.doc.gen.paperStyle = "plain";
 	const svg3 = buildMapSVG(st3);
 	assert.ok(svg3.includes('fill="#f5efdd"'));
 	assert.ok(!svg3.includes('fill="url(#parch)"'));
+	assert.ok(!svg3.includes('fill="url(#xuan)"'));
 });
 
 void test("对象导出：多边形坐标一位小数；隐藏图层跳过；海洋对象不按点集导出", () => {
@@ -177,7 +187,9 @@ void test("装饰对象：直线/城市/山脉/波浪/罗盘/图例 各出片段
 	assert.ok(svg.includes('<line x1="0" y1="0" x2="10" y2="10"'));
 	assert.ok(svg.includes("<g><circle")); // 城市＝双圆＋名字
 	assert.ok(svg.includes(">王都</text>"));
-	assert.ok(svg.includes('d="M 186.0 208.4 L 200.0 190.2')); // 山脉三角形
+	assert.ok(svg.includes('d="M 186.0 208.4 L 200.0 187.4 L 214.0 208.4 Z"')); // 山脉轮廓（v0.4.26+ mountainGeometry：apex＝-0.9s）
+	assert.ok(svg.includes('fill="rgba(255,253,245,0.95)"')); // 雪顶（象牙白）
+	assert.ok(svg.includes('fill="rgba(93,76,55,0.35)"')); // 右坡阴影面
 	assert.ok(svg.includes(" Q ")); // 波浪二次曲线
 	assert.ok(svg.includes('<g transform="translate(400,100)"')); // 罗盘
 	assert.ok(svg.includes('width="200"')); // 图例框宽
@@ -193,4 +205,33 @@ void test("图层顺序＝绘制顺序；同层内对象顺序保持", () => {
 	// layer_bg 在数组首位 → bgline 先出现
 	assert.ok(svg.indexOf("x1=\"9\"") < svg.indexOf("x1=\"0\""));
 	assert.ok(svg.indexOf("x1=\"0\"") < svg.indexOf("x1=\"5\""));
+});
+
+void test("buildMapSVG：文字恒最顶层（v0.4.26+「文字显示到所有区域之上」）——文档序文字在前也导出在全部区域色块与山脉之后", () => {
+	const st = new MapState();
+	// 文档序（最坏情况）：文字最先、区域色块其次、山脉最后——三者同层 layer_terrain
+	st.addObject({ type: "text", id: "t1", layerId: "layer_terrain", x: 100, y: 100, text: "未命名", fontSize: 22 });
+	st.addObject({
+		type: "polygon",
+		id: "p1",
+		layerId: "layer_terrain",
+		points: [
+			{ x: 0, y: 0 },
+			{ x: 200, y: 0 },
+			{ x: 200, y: 200 },
+		],
+		fill: "#8fae6a",
+		stroke: "none",
+		strokeWidth: 1.5,
+		region: "country",
+	});
+	st.addObject({ type: "mountain", id: "m1", layerId: "layer_terrain", x: 50, y: 50, size: 14 });
+	const svg = buildMapSVG(st);
+	const iT = svg.indexOf(">未命名</text>");
+	const iP = svg.indexOf("<polygon points=");
+	const iM = svg.indexOf("<path d="); // 本测试唯一 path＝山脉
+	assert.ok(iT >= 0 && iP >= 0 && iM >= 0, "三个对象都应导出");
+	assert.ok(iP < iM, "山脉（tier 1）在区域色块（tier 0）之后");
+	assert.ok(iP < iT, "文字（tier 2）在区域色块之后＝盖过一切区域");
+	assert.ok(iM < iT, "文字也在山脉之后＝标签永远可读");
 });

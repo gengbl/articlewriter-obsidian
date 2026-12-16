@@ -3,19 +3,20 @@
 // 自动落盘：所有变更遵循「先 pushUndo 再变更」纪律 → MapState.onUndoPush 钩子 → 1.5s 防抖写盘（含场景条目写回）；onClose 冲刷。
 // 场景双向同步：打开即自动同步（新增/更新/删除移除）；地图侧改动（拖动/变形/改名/改色）落盘时写回《场景.md》条目。
 // 导出：SVG/PNG/JPG 落《案头资料/地图导出/》（位图 1x/2x/4x 可选）。
-// 快捷键：V/H/P/E/L/G/F/W/M/T/C/O/R 切工具；Ctrl+Z/Y 撤销重做；Delete 删除选中；Esc 取消；Enter 编辑文字/城市、收尾多边形绘制（自动向起点闭合）；空格+拖动平移。
+// 快捷键：V/H/P/E/L/G/F/W/M/T/C/O/R 切工具；Ctrl+Z/Y 撤销重做；Delete 删除选中；Esc 取消＋工具复位回第一个（v0.4.26+）；Enter 编辑文字/城市、收尾多边形绘制（自动向起点闭合）；空格+拖动平移。
 
 import { ItemView, Notice, Platform, type WorkspaceLeaf } from "obsidian";
 import { buildMapSVG, canvasToBlob, exportTimestamp, renderToCanvas, withWhiteBase } from "./map_export";
 import { MapGen } from "./mapgen";
 import { MapRenderer } from "./map_renderer";
 import { buildScenePolygons, orderScenePolygons, planSceneWriteBacks, SCENE_TEXT_COLOR, SCENE_TEXT_FONT_SIZE, type MapSceneInput, type SceneFieldWrite, type ScenePolySpec } from "./map_scene_import";
-import { MapState } from "./map_state";
+import { hasOceanFill, MapState } from "./map_state";
 import { MapTools } from "./map_tools";
 import { collectSceneDescendants } from "./md_docs";
 import { ActionMenuModal, ConfirmModal, type ActionItem } from "./modals";
-import { COUNTRY_COLORS, emptyMapDoc, LAYER_LABEL, LAYER_TERRAIN, REGION_TYPES, regionType } from "./map_types";
-import type { MapDoc, MapObject, MapPoint, MapPathObj, MapPolygonObj, MapTextObj } from "./map_types";
+import { BACKGROUND_OPTIONS, BG_OCEAN_ID, COUNTRY_COLORS, emptyMapDoc, LAYER_LABEL, LAYER_TERRAIN, parsePaperStyle, REGION_TYPES, regionType } from "./map_types";
+import type { MapCityObj, MapDoc, MapLineObj, MapObject, MapPoint, MapPathObj, MapPolygonObj, MapTextObj } from "./map_types";
+import { cityRadiusFor } from "./map_utils";
 
 /**
  * vault 读写注入（main.ts 实现）：视图不直接摸 vault/app 路径。
@@ -134,10 +135,28 @@ export class WorldMapView extends ItemView {
 	private countryListDoc: Document | null = null;
 	/** v0.4.26+ 选中改色撤销合档：取色器手势只在第一次 input 压撤销档，change（手势结束）后重新上弦 */
 	private recolorUndoArmed = true;
+	/** v0.4.26+ 选中改线宽撤销合档：同 recolorUndoArmed 口径（线条粗细滑杆手势第一次 input 压档、change 后重新上弦） */
+	private strokeUndoArmed = true;
+	/** v0.4.26+ 选中改边框色撤销合档：同 recolorUndoArmed 口径（边框取色器手势第一次 input 压档、change 后重新上弦） */
+	private strokeColorUndoArmed = true;
+	/** 线条粗细滑杆 input 引用（v0.4.26+ 选中有线宽对象时反显其当前粗细） */
+	private strokeRangeInput!: HTMLInputElement;
+	/** 文字大小滑杆 input＋数值显示引用（v0.4.26+ 选中文字/城市对象时反显其当前字号） */
+	private fontSizeRangeInput!: HTMLInputElement;
+	private fontSizeVal!: HTMLElement;
+	/** v0.4.26+ 选中改字号撤销合档：同 strokeUndoArmed 口径（文字大小滑杆手势第一次 input 压档、change 后重新上弦） */
+	private fontSizeUndoArmed = true;
+	/** v0.4.26+ 地图生成块控件登记（滑杆/勾选框）：控件只在 buildUI 建一次、初值来自默认空文档，
+	 * 文档载入（重启/切书）后由 syncPropInputs 从 doc.gen 回填——修复「勾选状态不记住、下次启动回到默认值」 */
+	private genRangeCtrls: Array<{ input: HTMLInputElement; valEl: HTMLElement; read: () => number }> = [];
+	private genCheckCtrls: Array<{ input: HTMLInputElement; read: () => boolean }> = [];
 	private mountainGroupEl!: HTMLElement;
 	private smoothGroupEl!: HTMLElement;
+	/** v0.4.26+ 曲折绘制开关按钮引用（用户要求「保持显示状态，不用该参数的工具选中时禁用而不是隐藏」＝updatePropGroups 切 disabled） */
+	private zigzagBtnEl!: HTMLButtonElement;
 	private exportScaleSel!: HTMLSelectElement;
-	private oceanCheck!: HTMLInputElement;
+	/** v0.4.26+ 背景下拉引用（v0.4.26+ 用户要求「把海洋也加进去」＝四选：素色/羊皮纸/宣纸/海洋；文档载入后 syncPropInputs 同步初值） */
+	private bgSel!: HTMLSelectElement;
 	/** v0.4.25+ 工具栏「新区域层级」下拉：新绘制区域成场景时写入哪一层《场景.md》 */
 	private newSceneLevelSel!: HTMLSelectElement;
 
@@ -272,7 +291,11 @@ export class WorldMapView extends ItemView {
 			this.gen?.generate(); // pushUndo → onUndoPush → 防抖落盘（首次打开即写入示例地图）
 		}
 		this.afterDocReloaded();
-		await this.syncScenes(); // v0.4.25+ 打开即自动同步（v0.4.26+ 手动按钮已废＝唯一同步路径；失败/拒收必提示）
+		// v0.4.25+ 打开即自动同步（失败/拒收必提示）；轻量「新增/移除」提示在此（手动「刷新」按钮另走完整汇总）
+		const sync = await this.syncScenes();
+		if (sync.added || sync.removed) {
+			new Notice(`场景同步：${sync.added ? `新增 ${String(sync.added)} · ` : ""}${sync.removed ? `移除 ${String(sync.removed)}（《场景.md》已删除）` : ""}`.replace(/ · $/, ""));
+		}
 		this.ensureCountryLabels(); // v0.4.26+ 国名标注自愈（用户要求：国家缺名字文字＝在中心靠上补建）
 	}
 
@@ -372,6 +395,8 @@ export class WorldMapView extends ItemView {
 			this.renderer?.render();
 			this.renderLayers();
 		});
+		// v0.4.26+ 用户要求「生成地图后增加刷新功能，把场景.md中内容同步到地图」：生成清空全部对象（含场景区域）→ 点一下重新同步
+		mkTopBtn("🔄 刷新", "把《场景.md》的场景内容同步到地图（生成新地图后点一下：场景区域/名字重新出现；《场景.md》删掉的场景也会随之移除）", "", () => void this.refreshScenes());
 		mkTopBtn("🗑️ 清空", "移除画布上所有对象（可撤销）；有场景时连《场景.md》场景条目一起删除（不可撤销）", "", () => this.confirmClear());
 		mkTopBtn("↩️ 撤销", "撤销 (Ctrl+Z)", "", () => this.doUndo());
 		mkTopBtn("↪️ 重做", "重做 (Ctrl+Y)", "", () => this.doRedo());
@@ -390,6 +415,25 @@ export class WorldMapView extends ItemView {
 		this.countryListBtnEl.addEventListener("click", () => this.toggleCountryList());
 		this.countryListEl = this.wrapEl.createDiv({ cls: "aw-map-country-list is-hidden" });
 		top.createDiv({ cls: "aw-map-spacer" });
+		// v0.4.26+ 用户要求「把拖动与分离放到生成地图那个工具栏上，放在导出前面」：
+		// 原侧栏「拖动与分离」块（分离阈值）整体挪到顶栏、紧贴导出之前（侧栏对应块已移除）
+		top.createSpan({ cls: "aw-map-export-label", text: "分离阈值：" });
+		const elasticInput = top.createEl("input", {
+			cls: "aw-map-num",
+			attr: { title: "拖动相邻国家分离时：拖动距离小于该值，相接处不裂开变海洋（弹性接触，邻国边界弹性跟随）；超过该值才在相接处出现海洋。修改后立即生效。" },
+		});
+		elasticInput.type = "number";
+		elasticInput.min = "0";
+		elasticInput.max = "500";
+		elasticInput.step = "1";
+		elasticInput.value = String(st.doc.elasticContactPx);
+		elasticInput.addEventListener("change", () => {
+			const v = Number.parseInt(elasticInput.value, 10);
+			if (!Number.isNaN(v) && v >= 0) {
+				st.doc.elasticContactPx = v;
+				this.scheduleSave();
+			}
+		});
 		top.createSpan({ cls: "aw-map-export-label", text: "导出：" });
 		this.exportScaleSel = top.createEl("select", { cls: "aw-map-select", attr: { title: "位图导出分辨率（SVG 为矢量，不受影响）" } });
 		for (const s of [1, 2, 4]) this.exportScaleSel.createEl("option", { value: String(s), text: `${String(s)}x` });
@@ -417,7 +461,7 @@ export class WorldMapView extends ItemView {
 		this.tools.onSelectionChange = (objs) => this.updatePropGroups(objs);
 		this.tools.onRegionClosed = (obj) => void this.regionClosedToScene(obj); // v0.4.25+ 新绘制区域闭合＝新场景（用户拍板＝全部转场景）
 		this.tools.onEraseScenes = (sceneIds) => this.eraseSceneConfirm(sceneIds); // v0.4.26+ 橡皮擦场景擦除→确认连删条目（返回＝是否删成；false＝工具侧恢复图形）
-		this.tools.onToolReset = () => this.setTool(TOOL_DEFS[0].id); // v0.4.26+ 用户拍板：右键单击/使用完工具→恢复成第一个工具（选择）
+		this.tools.onToolReset = () => this.setTool(TOOL_DEFS[0].id); // v0.4.26+ 用户拍板：右键单击→恢复成第一个工具（选择）；绘制收尾不复位＝保持当前工具
 		// v0.4.26+ 用户要求「区域的右键菜单上增加删除区域」：置单选后走 Delete 键同一流程
 		// （场景标记对象＝确认连删《场景.md》条目；普通对象＝直删＋一条撤销档）
 		this.tools.onDeleteRegion = (id) => {
@@ -477,17 +521,32 @@ export class WorldMapView extends ItemView {
 			this.toolBtnEls.set(def.id, b);
 		}
 
-		/* ---- 场景（v0.4.25+ 双向同步：三层《场景.md》↔ 地图区域；v0.4.26+ 用户要求去掉手动同步按钮＝默认自动同步） ---- */
-		const sceneSec = side.createDiv({ cls: "aw-map-sec" });
-		sceneSec.createDiv({ cls: "aw-map-sec-title", text: "场景" });
-		sceneSec.createDiv({ cls: "aw-map-sec-hint", text: "双向同步：打开面板/切换小说时自动把《场景.md》的场景同步到地图；地图上的移动/变形/改名/改色在保存时写回《场景.md》场景条目。" });
+		/* ---- 场景说明块已移除（v0.4.26+ 用户要求去掉双向同步说明；同步＝打开自动＋顶栏「🔄 刷新」手动，无需常驻说明） ---- */
 
-		/* ---- 属性 ---- */
-		const propSec = side.createDiv({ cls: "aw-map-sec" });
-		propSec.createDiv({ cls: "aw-map-sec-title", text: "属性" });
+		/* ---- 侧栏 tab：属性 / 地图生成（v0.4.26+ 用户要求「属性」和「地图生成」做成两个 tab 页、默认显示「属性」、预设配色并入「属性」块） ---- */
+		const tabBar = side.createDiv({ cls: "aw-map-tabs" });
+		const propsTabBtn = tabBar.createEl("button", { cls: "aw-map-tab is-active", text: "属性", attr: { title: "填充/边框颜色、线宽、区域类型等属性与预设配色" } });
+		const genTabBtn = tabBar.createEl("button", { cls: "aw-map-tab", text: "地图生成", attr: { title: "程序化生成参数（国家数/地形/河流/山脉/背景等）" } });
+		const propsTab = side.createDiv({ cls: "aw-map-tabpane" });
+		const genTab = side.createDiv({ cls: "aw-map-tabpane is-hidden" });
+		const showTab = (which: "props" | "gen"): void => {
+			propsTabBtn.toggleClass("is-active", which === "props");
+			genTabBtn.toggleClass("is-active", which === "gen");
+			propsTab.toggleClass("is-hidden", which !== "props");
+			genTab.toggleClass("is-hidden", which !== "gen");
+		};
+		propsTabBtn.addEventListener("click", () => showTab("props"));
+		genTabBtn.addEventListener("click", () => showTab("gen"));
+
+		/* ---- 属性（「属性」tab 内容；块标题与 tab 标签重复＝不再重复显示） ---- */
+		const propSec = propsTab.createDiv({ cls: "aw-map-sec" });
+
+		// 填充颜色＋边框颜色同一行（v0.4.26+ 用户要求「填充颜色和边框颜色放到同一行」）：
+		// 两列各占一半（.aw-map-color-duo 横排、子项 flex:1），列内仍是「标签＋控件」竖排
+		const colorDuo = propSec.createDiv({ cls: "aw-map-color-duo" });
 
 		// 填充颜色（色块＋无填充）
-		const fillProp = propSec.createDiv({ cls: "aw-map-prop" });
+		const fillProp = colorDuo.createDiv({ cls: "aw-map-prop" });
 		fillProp.createDiv({ cls: "aw-map-prop-label", text: "填充颜色" });
 		const colorRow = fillProp.createDiv({ cls: "aw-map-color-row" });
 		this.fillInput = colorRow.createEl("input", { cls: "aw-map-color" });
@@ -514,31 +573,72 @@ export class WorldMapView extends ItemView {
 		});
 
 		// 边框颜色
-		const strokeProp = propSec.createDiv({ cls: "aw-map-prop" });
+		const strokeProp = colorDuo.createDiv({ cls: "aw-map-prop" });
 		strokeProp.createDiv({ cls: "aw-map-prop-label", text: "边框颜色" });
 		this.strokeInput = strokeProp.createEl("input", { cls: "aw-map-color" });
 		this.strokeInput.type = "color";
 		this.strokeInput.value = st.stroke;
 		this.strokeInput.addEventListener("input", () => {
 			st.stroke = this.strokeInput.value;
+			// v0.4.26+ 用户要求「颜色也要能重新配置」：边框色直达全部选中有线对象（直线/手绘路径/多边形）
+			// ——语义与填充改色对齐（国家整国同改、attached 只改自己）；撤销合档同口径
+			// （v0.4.26+ 城市同权：hasStrokeColorTarget＝有线对象＋城市）
+			if (this.strokeColorUndoArmed && this.hasStrokeColorTarget()) {
+				st.pushUndo();
+				this.strokeColorUndoArmed = false;
+			}
+			this.restrokeColorSelected(this.strokeInput.value);
+		});
+		this.strokeInput.addEventListener("change", () => {
+			this.strokeColorUndoArmed = true; // 取色器手势结束
 		});
 
 		// 线条粗细 / 画笔大小 / 文字大小
-		this.addRangeRow(propSec, "线条粗细 (px)", 1, 20, st.strokeWidth, (v) => {
+		// v0.4.26+ 用户要求「选中的线条的精细也可以由工具栏的属性重新调节」：滑杆改粗细同时落到
+		// **全部选中的有线宽对象**（直线/手绘路径/多边形，海洋除外）——撤销合档同选中改色口径
+		const strokeRange = this.addRangeRow(propSec, "线条粗细 (px)", 1, 20, st.strokeWidth, (v) => {
 			st.strokeWidth = v;
+			if (this.strokeUndoArmed && this.hasStrokeTarget()) {
+				st.pushUndo();
+				this.strokeUndoArmed = false;
+			}
+			this.restrokeSelected(v);
 		}, (valEl) => (this.strokeWidthVal = valEl));
+		this.strokeRangeInput = strokeRange;
+		strokeRange.addEventListener("change", () => {
+			this.strokeUndoArmed = true; // 滑杆手势结束
+		});
 		this.addRangeRow(propSec, "画笔大小 (px)", 1, 50, st.brushSize, (v) => {
 			st.brushSize = v;
 		});
-		this.addRangeRow(propSec, "文字大小 (px)", 8, 72, st.fontSize, (v) => {
+		// v0.4.26+ 用户要求「文字大小也应该可以重新设置」：滑杆改字号同时落到
+		// **全部选中的文字对象**（文字/城市标注）——撤销合档同选中改线宽口径
+		const fontSizeRange = this.addRangeRow(propSec, "文字大小 (px)", 8, 72, st.fontSize, (v) => {
 			st.fontSize = v;
+			if (this.fontSizeUndoArmed && this.hasTextTarget()) {
+				st.pushUndo();
+				this.fontSizeUndoArmed = false;
+			}
+			this.resizeTextSelected(v);
+		}, (valEl, input) => {
+			this.fontSizeVal = valEl;
+			this.fontSizeRangeInput = input;
+		});
+		fontSizeRange.addEventListener("change", () => {
+			this.fontSizeUndoArmed = true; // 滑杆手势结束
 		});
 
 		// 区域类型（多边形/区域工具或选中手工区域时显示）
 		this.regionGroupEl = propSec.createDiv({ cls: "aw-map-prop is-hidden" });
 		this.regionGroupEl.createDiv({ cls: "aw-map-prop-label", text: "区域类型" });
 		this.regionSel = this.regionGroupEl.createEl("select", { cls: "aw-map-select" });
-		for (const t of REGION_TYPES) this.regionSel.createEl("option", { value: t.id, text: t.name });
+		// v0.4.26+ 用户要求「区域类型下拉框中去掉海域」＝下拉不提供「海域」选项
+		//（sea 类型本身保留＝海洋底色/图例海域条目/程序化生成的海域色源，见 regionType("sea") 各调用点；
+		//  仅从下拉选项与选中定位判据中排除，旧文档里 region="sea" 的色块照常渲染、只是类型下拉定位不回它）
+		for (const t of REGION_TYPES) {
+			if (t.id === "sea") continue;
+			this.regionSel.createEl("option", { value: t.id, text: t.name });
+		}
 		this.regionSel.value = st.regionTypeId;
 		this.regionSel.addEventListener("change", () => this.onRegionTypeChange());
 
@@ -554,16 +654,23 @@ export class WorldMapView extends ItemView {
 			st.mountainSize = v;
 		});
 
-		// 曲线化所有线条（画笔/河流工具时显示）
-		this.smoothGroupEl = propSec.createDiv({ cls: "aw-map-prop is-hidden" });
-		const smoothBtn = this.smoothGroupEl.createEl("button", { cls: "aw-map-mini-btn", text: "〰️ 曲线化所有线条", attr: { title: "对所有手绘开放线条（画笔/河流）做曲线平滑（已平滑的跳过）" } });
-		smoothBtn.addEventListener("click", () => {
-			const n = st.smoothAllPaths();
-			if (n > 0) new Notice(`已曲线化 ${String(n)} 条手绘线条`, 3000);
+		// 曲折绘制开关（v0.4.26+ 用户要求「把曲线化所有线条改成可选状态，此标志只对当前要绘制的线条和多边形起作用，
+		// 像绘制河流一样增加线和多边形的曲折状态；原来的平滑功能只对画笔工具画出的线条起作用」）：
+		// 原「曲线化所有线条」批量按钮退役→可选状态（激活态高亮）：开＝之后用画笔/自由区域/区域多边形绘制的对象
+		// 收尾时像河流一样带自然蜿蜒；只对之后绘制的生效、已绘制对象不受影响；画笔的自动平滑不受此开关影响。
+		// v0.4.26+ 用户追加「保持曲折绘制的显示状态，当不用这个参数的工具被选中时，禁用它，而不是隐藏」＝
+		// 容器恒显；工具不属于画笔/自由区域/区域多边形（河流恒蜿蜒、直线恒笔直、开关无意义）时按钮 disabled（灰显＋不可点）
+		this.smoothGroupEl = propSec.createDiv({ cls: "aw-map-prop" });
+		this.zigzagBtnEl = this.smoothGroupEl.createEl("button", { cls: "aw-map-mini-btn", text: "〰️ 曲折绘制", attr: { title: "开启后，新绘制的线条和多边形（画笔/自由区域/区域多边形）像河流一样带自然曲折（只对之后绘制的生效，已绘制的不受影响；画笔的平滑不受影响）" } });
+		const syncZigzag = (): void => this.zigzagBtnEl.toggleClass("is-active", st.zigzag);
+		this.zigzagBtnEl.addEventListener("click", () => {
+			st.zigzag = !st.zigzag;
+			syncZigzag();
 		});
+		syncZigzag();
 
-		/* ---- 预设配色 ---- */
-		const presetSec = side.createDiv({ cls: "aw-map-sec" });
+		/* ---- 预设配色（v0.4.26+ 用户要求并入「属性」tab） ---- */
+		const presetSec = propsTab.createDiv({ cls: "aw-map-sec" });
 		presetSec.createDiv({ cls: "aw-map-sec-title", text: "预设配色" });
 		const presetWrap = presetSec.createDiv({ cls: "aw-map-presets" });
 		for (const c of COUNTRY_COLORS) {
@@ -581,68 +688,82 @@ export class WorldMapView extends ItemView {
 			this.presetEls.set(c, sw);
 		}
 
-		/* ---- 地图生成 ---- */
-		const genSec = side.createDiv({ cls: "aw-map-sec" });
-		genSec.createDiv({ cls: "aw-map-sec-title", text: "地图生成" });
+		/* ---- 地图生成（「地图生成」tab 内容；块标题与 tab 标签重复＝不再重复显示） ---- */
+		const genSec = genTab.createDiv({ cls: "aw-map-sec" });
 		this.addRangeRow(genSec, "国家数量", 2, 12, st.doc.gen.countryCount, (v) => {
 			st.doc.gen.countryCount = v;
 			this.scheduleSave();
+		}, (valEl, input) => {
+			this.genRangeCtrls.push({ input, valEl, read: () => st.doc.gen.countryCount });
 		});
 		this.addRangeRow(genSec, "地形起伏 (%)", 0, 100, st.doc.gen.terrain, (v) => {
 			st.doc.gen.terrain = v;
 			this.scheduleSave();
+		}, (valEl, input) => {
+			this.genRangeCtrls.push({ input, valEl, read: () => st.doc.gen.terrain });
 		});
 		this.addRangeRow(genSec, "细节程度 (%)", 0, 100, st.doc.gen.detail, (v) => {
 			st.doc.gen.detail = v;
 			this.scheduleSave();
+		}, (valEl, input) => {
+			this.genRangeCtrls.push({ input, valEl, read: () => st.doc.gen.detail });
 		});
-		this.addCheckRow(genSec, "生成河流", st.doc.gen.rivers, "", (on) => {
+		this.registerCheckRow(genSec, "生成河流", st.doc.gen.rivers, "", (on) => {
 			st.doc.gen.rivers = on;
 			this.scheduleSave();
-		});
-		this.addCheckRow(genSec, "生成山脉", st.doc.gen.mountains, "", (on) => {
+		}, () => st.doc.gen.rivers);
+		this.registerCheckRow(genSec, "生成山脉", st.doc.gen.mountains, "", (on) => {
 			st.doc.gen.mountains = on;
 			this.scheduleSave();
-		});
-		this.addCheckRow(genSec, "羊皮纸背景", st.doc.gen.parchment, "", (on) => {
-			st.doc.gen.parchment = on;
+		}, () => st.doc.gen.mountains);
+		// v0.4.26+ 用户要求「增加显示网络线选项，网络线显示到最上面」：网格线覆盖层（画在一切对象之上、导出同口径）
+		this.registerCheckRow(genSec, "显示网格线（最上层）", st.doc.gen.grid, "在地图上叠加等距网格线（世界坐标每 100 一格）；网格画在所有对象最上层，导出图片同口径带上", (on) => {
+			st.doc.gen.grid = on;
 			this.renderer?.render();
 			this.scheduleSave();
-		});
-		this.oceanCheck = this.addCheckRow(genSec, "海洋底色（非陆地=海）", st.doc.gen.ocean, "勾选=铺整幅海面；取消=移除海洋（均可撤销）", (on) => {
-			st.setOcean(on); // 场景实时同步（pushUndo → 落盘钩子）
-		});
-		this.addCheckRow(genSec, "近海岛屿（归属国家）", st.doc.gen.islands, "", (on) => {
+		}, () => st.doc.gen.grid);
+		// v0.4.26+ 用户要求「把海洋也加进去」＝原「海洋底色（非陆地=海）」勾选框移除、合并进下面背景下拉框第四项「海洋」
+		this.registerCheckRow(genSec, "近海岛屿（归属国家）", st.doc.gen.islands, "", (on) => {
 			st.doc.gen.islands = on;
 			this.scheduleSave();
-		});
-		this.addCheckRow(genSec, "国界沿地形走向", st.doc.gen.borderTerrain, "", (on) => {
+		}, () => st.doc.gen.islands);
+		this.registerCheckRow(genSec, "国界沿地形走向", st.doc.gen.borderTerrain, "", (on) => {
 			st.doc.gen.borderTerrain = on;
 			this.scheduleSave();
-		});
-		this.addCheckRow(genSec, "自动放置罗盘/图例", st.doc.gen.decor, "", (on) => {
+		}, () => st.doc.gen.borderTerrain);
+		this.registerCheckRow(genSec, "自动放置罗盘/图例", st.doc.gen.decor, "", (on) => {
 			st.doc.gen.decor = on;
 			this.scheduleSave();
+		}, () => st.doc.gen.decor);
+		// v0.4.26+ 背景四选切换（用户要求「宣纸背景也要保留、可以切换显示」＋「用下拉框、放到地图生成块最下面」＋「把海洋也加进去」）：
+		// 素色/羊皮纸/宣纸（米白）/海洋——取代旧「羊皮纸背景」勾选框与「海洋底色」勾选框；
+		// 选「海洋」＝gen.ocean 开＋实时铺海面多边形；选纸质背景＝自动移除海洋（均可撤销）
+		const paperProp = genSec.createDiv({ cls: "aw-map-prop" });
+		paperProp.createDiv({ cls: "aw-map-prop-label", text: "背景" });
+		const paperSel = paperProp.createEl("select", {
+			cls: "aw-map-select",
+			attr: { title: "地图背景：素色＝干净平底；羊皮纸＝土黄复古；宣纸＝米白素净；海洋＝海面铺满整幅（导出图片同口径跟随）" },
 		});
-
-		/* ---- 拖动与分离 ---- */
-		const elasticSec = side.createDiv({ cls: "aw-map-sec" });
-		elasticSec.createDiv({ cls: "aw-map-sec-title", text: "拖动与分离" });
-		const elasticProp = elasticSec.createDiv({ cls: "aw-map-prop" });
-		const elasticLab = elasticProp.createDiv({ cls: "aw-map-prop-label", attr: { title: "拖动相邻国家分离时：拖动距离小于该值，相接处不裂开变海洋（弹性接触，邻国边界弹性跟随）；超过该值才在相接处出现海洋。修改后立即生效。" } });
-		elasticLab.createSpan({ text: "分离阈值 (px) " });
-		const elasticInput = elasticProp.createEl("input", { cls: "aw-map-num" });
-		elasticInput.type = "number";
-		elasticInput.min = "0";
-		elasticInput.max = "500";
-		elasticInput.step = "1";
-		elasticInput.value = String(st.doc.elasticContactPx);
-		elasticInput.addEventListener("change", () => {
-			const v = Number.parseInt(elasticInput.value, 10);
-			if (!Number.isNaN(v) && v >= 0) {
-				st.doc.elasticContactPx = v;
-				this.scheduleSave();
+		for (const p of BACKGROUND_OPTIONS) paperSel.createEl("option", { value: p.id, text: p.label });
+		const syncBgSel = (): void => {
+			paperSel.value = st.doc.gen.ocean ? BG_OCEAN_ID : st.doc.gen.paperStyle;
+		};
+		syncBgSel();
+		this.bgSel = paperSel;
+		paperSel.addEventListener("change", () => {
+			if (paperSel.value === BG_OCEAN_ID) {
+				st.setOcean(true); // 实时铺海洋多边形（pushUndo → 落盘钩子）＋生成参数同步
+				st.doc.gen.ocean = true;
+			} else {
+				const v = parsePaperStyle(paperSel.value);
+				st.doc.gen.paperStyle = v ?? "plain";
+				if (st.doc.gen.ocean || hasOceanFill(st)) {
+					st.setOcean(false); // 移除海洋、露出纸质背景
+					st.doc.gen.ocean = false;
+				}
 			}
+			this.renderer?.render();
+			this.scheduleSave();
 		});
 
 		/* ---- 图层 ---- */
@@ -656,8 +777,8 @@ export class WorldMapView extends ItemView {
 		});
 	}
 
-	/** 滑杆行：标签＋当前值＋range；valEl 回调带回数值显示元素（外部需要同步时记引用） */
-	private addRangeRow(sec: HTMLElement, label: string, min: number, max: number, value: number, onInput: (v: number) => void, onValEl?: (el: HTMLElement) => void): HTMLInputElement {
+	/** 滑杆行：标签＋当前值＋range；valEl 回调带回数值显示元素与 input 引用（外部需要同步时记引用；v0.4.26+ 加 input 参数＝地图生成块回填用） */
+	private addRangeRow(sec: HTMLElement, label: string, min: number, max: number, value: number, onInput: (v: number) => void, onValEl?: (el: HTMLElement, input: HTMLInputElement) => void): HTMLInputElement {
 		const prop = sec.createDiv({ cls: "aw-map-prop" });
 		const lab = prop.createDiv({ cls: "aw-map-prop-label" });
 		lab.createSpan({ text: `${label} ` });
@@ -672,7 +793,7 @@ export class WorldMapView extends ItemView {
 			valEl.setText(String(v));
 			onInput(v);
 		});
-		if (onValEl) onValEl(valEl);
+		if (onValEl) onValEl(valEl, input);
 		return input;
 	}
 
@@ -685,6 +806,12 @@ export class WorldMapView extends ItemView {
 		row.appendText(` ${label}`);
 		input.addEventListener("change", () => onChange(input.checked));
 		return input;
+	}
+
+	/** v0.4.26+ 勾选行＋登记：addCheckRow 建控件＋登记进 genCheckCtrls（文档载入后 syncPropInputs 从 doc.gen 回填） */
+	private registerCheckRow(sec: HTMLElement, label: string, checked: boolean, title: string, onChange: (on: boolean) => void, read: () => boolean): void {
+		const input = this.addCheckRow(sec, label, checked, title, onChange);
+		this.genCheckCtrls.push({ input, read });
 	}
 
 	/* ---------- 图层列表 ---------- */
@@ -737,10 +864,7 @@ export class WorldMapView extends ItemView {
 		if (!layer || !nameEl.parentNode) return;
 		this.renamingLayerId = layerId;
 
-		const input = nameEl.doc.createElement("input"); // 承载元素的 doc（prefer-active-doc）
-		input.type = "text";
-		input.className = "aw-map-layer-name-input";
-		input.value = layer.name;
+		const input = nameEl.createEl("input", { type: "text", cls: "aw-map-layer-name-input", value: layer.name });
 		nameEl.replaceWith(input);
 		input.focus();
 		input.select();
@@ -790,7 +914,31 @@ export class WorldMapView extends ItemView {
 			this.regionSel.value = isCountryPoly ? "country" : selObj.region && REGION_TYPES.some((x) => x.id === selObj.region) ? selObj.region : this.regionSel.value;
 		}
 		this.mountainGroupEl.toggleClass("is-hidden", t !== "mountain");
-		this.smoothGroupEl.toggleClass("is-hidden", !(t === "pen" || t === "river"));
+		// v0.4.26+ 曲折绘制开关（用户追加「保持显示状态，不用这个参数的工具被选中时禁用它、而不是隐藏」）：
+		// 容器恒显；工具不属于画笔/自由区域/区域多边形（河流恒蜿蜒、直线恒笔直、开关无意义）＝按钮 disabled 灰显不可点
+		const zigzagOn = t === "pen" || t === "freeform" || t === "polygon";
+		this.zigzagBtnEl.disabled = !zigzagOn;
+		const toolName = TOOL_DEFS.find((d) => d.id === t)?.name ?? t;
+		this.zigzagBtnEl.setAttribute(
+			"title",
+			zigzagOn
+				? "开启后，新绘制的线条和多边形（画笔/自由区域/区域多边形）像河流一样带自然曲折（只对之后绘制的生效，已绘制的不受影响；画笔的平滑不受影响）"
+				: `当前工具「${toolName}」不使用曲折绘制参数；切到画笔/区域/多边形工具后可用`,
+		);
+		// v0.4.26+ 选中线宽反显（用户要求「选中的线条的精细也可以由工具栏的属性重新调节」）：
+		// 单选有线宽对象（直线/手绘路径/多边形）＝滑杆定位到它当前粗细（仅显示、不动新绘制默认值 st.strokeWidth；
+		// 拖滑杆才两者同改）；无选/多选＝还原新绘制默认值
+		const strokeObj =
+			selObj && (selObj.type === "line" || selObj.type === "path" || (selObj.type === "polygon" && !selObj.ocean)) ? selObj : null;
+		const sw = strokeObj ? strokeObj.strokeWidth : st.strokeWidth;
+		this.strokeRangeInput.value = String(Math.min(20, Math.max(1, sw)));
+		this.strokeWidthVal.setText(String(sw));
+		// v0.4.26+ 选中字号反显（同线宽口径）：单选文字/城市对象＝滑杆定位到它当前字号
+		// （仅显示、不动新文字默认值 st.fontSize；拖滑杆才两者同改）；无选/多选＝还原新文字默认值
+		const textObj = selObj && (selObj.type === "text" || selObj.type === "city") ? selObj : null;
+		const fs = textObj ? textObj.fontSize || (textObj.type === "city" ? 13 : 16) : st.fontSize;
+		this.fontSizeRangeInput.value = String(Math.min(72, Math.max(8, fs)));
+		this.fontSizeVal.setText(String(fs));
 	}
 
 	/** 归属国家下拉候选＝全部国家名（去重） */
@@ -826,6 +974,8 @@ export class WorldMapView extends ItemView {
 		st.strokeWidth = t.strokeWidth;
 		this.fillInput.value = t.fill;
 		this.strokeInput.value = t.stroke;
+		// v0.4.26+ 滑杆 input 与数值显示同刷（反显逻辑在 updatePropGroups；无选中时此处保持与预设一致）
+		this.strokeRangeInput.value = String(Math.min(20, Math.max(1, t.strokeWidth)));
 		this.strokeWidthVal.setText(String(t.strokeWidth));
 		this.updatePresetActive();
 		// 若当前**单选**了一个色块多边形（非海洋底色）→ 直接改它的类型（多选＝只改绘制默认、不动对象）
@@ -918,9 +1068,129 @@ export class WorldMapView extends ItemView {
 		return out;
 	}
 
-	/** v0.4.26+ 选中里有可改色色块（多边形、非海洋底色）——决定改色要不要压撤销档 */
+	/** v0.4.26+ 选中里有可改色对象（色块/文字/城市）——决定改色要不要压撤销档 */
 	private hasRecolorTarget(): boolean {
-		return this.selectedPolys().length > 0;
+		return this.selectedPolys().length > 0 || this.selectedTextObjs().length > 0;
+	}
+
+	/** v0.4.26+ 选中的城市（唯一 fill＋stroke 双通道可改色对象：填充＝圆点本体、边框＝描边＋内点） */
+	private selectedCities(): MapCityObj[] {
+		const st = this.st;
+		if (!st) return [];
+		const out: MapCityObj[] = [];
+		for (const id of st.selectedIds) {
+			const o = st.getObject(id);
+			if (o && o.type === "city") out.push(o);
+		}
+		return out;
+	}
+
+	/** v0.4.26+ 选中的可改边框色对象（有线宽对象＋城市）——边框取色器压档判据 */
+	private hasStrokeColorTarget(): boolean {
+		return this.selectedStrokeObjs().length > 0 || this.selectedCities().length > 0;
+	}
+
+	/** v0.4.26+ 选中的可改线宽对象是否存在（直线/手绘路径/多边形、海洋除外） */
+	private hasStrokeTarget(): boolean {
+		return this.selectedStrokeObjs().length > 0;
+	}
+
+	/** v0.4.26+ 选中的有线宽对象（直线/手绘路径/多边形；海洋不可选中、天然不在 selectedIds） */
+	private selectedStrokeObjs(): Array<MapLineObj | MapPathObj | MapPolygonObj> {
+		const st = this.st;
+		if (!st) return [];
+		const out: Array<MapLineObj | MapPathObj | MapPolygonObj> = [];
+		for (const id of st.selectedIds) {
+			const o = st.getObject(id);
+			if (o && (o.type === "line" || o.type === "path" || (o.type === "polygon" && !o.ocean))) out.push(o);
+		}
+		return out;
+	}
+
+	/**
+	 * v0.4.26+ 选中改线宽（用户要求「选中的线条的精细也可以由工具栏的属性重新调节」）：
+	 * 把粗细落到**全部选中有线宽对象**上（框选多个＝一起改）；场景同步步块改宽后由既有
+	 * planSceneWriteBacks 按边界 diff 写回《场景.md》。不压撤销栈（调用方合档后自行 pushUndo）。
+	 */
+	private restrokeSelected(width: number): void {
+		const st = this.st;
+		if (!st) return;
+		let changed = false;
+		for (const o of this.selectedStrokeObjs()) {
+			if (o.strokeWidth !== width) {
+				o.strokeWidth = width;
+				changed = true;
+			}
+		}
+		if (changed) this.renderer?.render();
+	}
+
+	/** v0.4.26+ 选中的可改字号对象是否存在（文字/城市标注） */
+	private hasTextTarget(): boolean {
+		return this.selectedTextObjs().length > 0;
+	}
+
+	/** v0.4.26+ 选中的文字对象（文字标注/城市名——两者都带 fontSize 字段、渲染同走字号） */
+	private selectedTextObjs(): Array<MapTextObj | MapCityObj> {
+		const st = this.st;
+		if (!st) return [];
+		const out: Array<MapTextObj | MapCityObj> = [];
+		for (const id of st.selectedIds) {
+			const o = st.getObject(id);
+			if (o && (o.type === "text" || o.type === "city")) out.push(o);
+		}
+		return out;
+	}
+
+	/**
+	 * v0.4.26+ 选中改字号（用户要求「文字大小也应该可以重新设置」）：把字号落到**全部选中文字对象**
+	 * 上（框选多个＝一起改）；**城市＝文字＋图标一体**（用户追加「城市的文字和图标的大小，也要和
+	 * 文字大小那个属性绑定」）＝城市半径按 cityRadiusFor 随字号联动；不压撤销栈（调用方合档后自行 pushUndo）。
+	 */
+	private resizeTextSelected(size: number): void {
+		let changed = false;
+		for (const o of this.selectedTextObjs()) {
+			if (o.fontSize !== size) {
+				o.fontSize = size;
+				changed = true;
+			}
+			if (o.type === "city") {
+				const r = cityRadiusFor(size);
+				if (o.radius !== r) {
+					o.radius = r;
+					changed = true;
+				}
+			}
+		}
+		if (changed) this.renderer?.render();
+	}
+
+	/**
+	 * v0.4.26+ 选中改边框色（用户要求「颜色也要能重新配置」——此前边框取色器只改新绘制默认值、
+	 * 选中对象〔尤其线条〕的描边色改不了）：把描边色落到**全部选中有线对象**上（框选多个＝一起改）；
+	 * **国家色块＝整国同改**（同名全部色块含岛屿，与填充改色对称）；**归属标注（attached）只改自己**；
+	 * 原 stroke="none" 的区域选新边框色＝边界显形（strokeWidth 沿用）。不压撤销栈（调用方合档后自行 pushUndo）。
+	 */
+	private restrokeColorSelected(color: string): void {
+		const st = this.st;
+		if (!st) return;
+		const doneCountries = new Set<string>();
+		for (const o of this.selectedStrokeObjs()) {
+			if (o.type === "polygon" && o.country && !o.attached) {
+				if (doneCountries.has(o.country)) continue;
+				doneCountries.add(o.country);
+				for (const c of st.doc.objects) {
+					if (c.type === "polygon" && c.country === o.country && !c.attached) c.stroke = color;
+				}
+			} else {
+				o.stroke = color;
+			}
+		}
+		// v0.4.26+ 城市：边框取色器改它的描边＋内点颜色（用户要求「城市图标的颜色能不能换」）
+		for (const o of this.selectedCities()) {
+			o.stroke = color;
+		}
+		this.renderer?.render();
 	}
 
 	/** v0.4.26+ 选中的可改色色块（多边形、非海洋） */
@@ -960,6 +1230,11 @@ export class WorldMapView extends ItemView {
 				poly.fill = fill;
 			}
 		}
+		// v0.4.26+ 用户要求「文字的颜色能不能换、城市图标的颜色能不能换」：填充取色器/预设色板
+		// 直达选中文字（文字颜色 fill）与城市（圆点本体 fill）——图标描边/内点走边框取色器（见 restrokeColorSelected）
+		for (const o of this.selectedTextObjs()) {
+			o.fill = fill;
+		}
 		this.renderer?.render();
 	}
 
@@ -969,14 +1244,24 @@ export class WorldMapView extends ItemView {
 		for (const [c, el] of this.presetEls) el.toggleClass("is-active", c === st.fill && !st.noFill);
 	}
 
-	/** 文档载入后把控件初值同步到状态（区域类型下拉/海洋勾选等） */
+	/** 文档载入后把状态回填到控件（区域类型下拉/背景下拉/颜色＋v0.4.26+ 地图生成块滑杆/勾选框） */
 	private syncPropInputs(): void {
 		const st = this.st;
 		if (!st) return;
 		this.regionSel.value = st.regionTypeId;
-		this.oceanCheck.checked = st.doc.gen.ocean;
+		// v0.4.26+ 背景下拉（含海洋第四项）初值同步：海洋开＝显示「海洋」、否则＝纸质三态
+		this.bgSel.value = st.doc.gen.ocean ? BG_OCEAN_ID : st.doc.gen.paperStyle;
 		this.fillInput.value = st.fill;
 		this.strokeInput.value = st.stroke;
+		// v0.4.26+ 修「地图生成的勾选状态不记住」：控件只在 buildUI 建一次、初值来自默认空文档，
+		// 文档载入（重启/切书 reloadDoc）后从 doc.gen 回填滑杆（值＋数字显示）与勾选框。
+		// 程序赋值不触发 input/change 事件＝无副作用；数据本就随工程落盘（GEN_KEYS），此处只修 UI 反显
+		for (const r of this.genRangeCtrls) {
+			const v = r.read();
+			r.input.value = String(v);
+			r.valEl.setText(String(v));
+		}
+		for (const c of this.genCheckCtrls) c.input.checked = c.read();
 		this.updatePresetActive();
 	}
 
@@ -1007,16 +1292,16 @@ export class WorldMapView extends ItemView {
 	 * ⑤ 删除同步（用户拍板）：《场景.md》删了的场景 → 地图移除其多边形/文字对象。
 	 * auto＝打开面板自动触发（只在有新增/移除时提示）；false＝侧栏按钮手动触发（全量汇总提示）。
 	 */
-	private async syncScenes(): Promise<void> {
+	private async syncScenes(): Promise<{ ok: boolean; added: number; updated: number; removed: number }> {
 		const st = this.st;
-		if (!st) return;
+		if (!st) return { ok: false, added: 0, updated: 0, removed: 0 };
 		let rows: MapSceneInput[];
 		try {
 			rows = await this.io.readScenes();
 		} catch (e) {
-			// v0.4.26+ 手动同步按钮已废（唯一路径＝自动）：失败必须提示——用户无从手动重试
+			// 读取失败必须提示（自动/手动同口径）；ok=false＝调用方不再叠加汇总提示
 			new Notice(`读取场景失败：${errMsg(e)}`);
-			return;
+			return { ok: false, added: 0, updated: 0, removed: 0 };
 		}
 		this.sceneRows = rows;
 		const built = rows.length ? buildScenePolygons(rows, st.doc.canvasWidth, st.doc.canvasHeight) : null;
@@ -1108,11 +1393,21 @@ export class WorldMapView extends ItemView {
 			this.renderer?.render();
 			this.scheduleSave();
 		}
-		// v0.4.26+ 手动同步按钮已废＝本方法唯一路径＝打开/切书自动同步：保留「新增/移除」轻量提示，
-		// 旧手动模式的详细汇总（更新/写回/拒收计数）随按钮一并废除（拒收已有专属提示）
-		if (added || removed) {
-			new Notice(`场景同步：${added ? `新增 ${String(added)} · ` : ""}${removed ? `移除 ${String(removed)}（《场景.md》已删除）` : ""}`.replace(/ · $/, ""));
-		}
+		// v0.4.26+ 计数返回、提示口径交调用方：自动路径（打开/切书）＝「新增/移除」轻量提示；
+		// 顶栏「刷新」按钮（手动＝生成地图后把《场景.md》内容同步到地图）＝完整汇总或「已是最新」
+		return { ok: true, added, updated, removed };
+	}
+
+	/** v0.4.26+ 顶栏「刷新」按钮（用户要求「生成地图后增加刷新功能，把场景.md中内容同步到地图」）：
+	 *  生成会清空全部对象（含场景同步区域）→ 手动重同步；提示＝完整汇总（区别于自动同步的轻量提示） */
+	private async refreshScenes(): Promise<void> {
+		const r = await this.syncScenes();
+		if (!r.ok) return; // 读取失败已有专属提示、不叠加
+		const parts: string[] = [];
+		if (r.added) parts.push(`新增 ${String(r.added)}`);
+		if (r.updated) parts.push(`更新 ${String(r.updated)}`);
+		if (r.removed) parts.push(`移除 ${String(r.removed)}（《场景.md》已删除）`);
+		new Notice(parts.length ? `场景刷新：${parts.join(" · ")}` : "场景刷新：已是最新（无变更）");
 	}
 
 	private doUndo(): void {
@@ -1367,8 +1662,9 @@ export class WorldMapView extends ItemView {
 
 		if (e.key === "Escape") {
 			st.selectedIds = [];
-			this.tools?.cancelTransient();
-			this.updatePropGroups([]);
+			// v0.4.26+ 用户要求「点ESC时，也把工具设置为第一个」＝Esc 除清空选择/取消进行中手势外，
+			// 也把工具复位回第一个（选择）；setTool 内部已含 cancelTransient＋updatePropGroups（非多边形工具时），不再重复调用
+			this.setTool(TOOL_DEFS[0].id);
 			this.renderer?.render();
 		}
 	}
@@ -1536,8 +1832,8 @@ export class WorldMapView extends ItemView {
 		const renderer = this.renderer;
 		if (!st || !renderer) return;
 		try {
-			let canvas = renderToCanvas(st, renderer, this.exportScale(), this.contentEl.doc);
-			if (mime === "image/jpeg") canvas = withWhiteBase(canvas, this.contentEl.doc); // JPG 不支持透明，先铺白底
+			let canvas = renderToCanvas(st, renderer, this.exportScale(), this.contentEl);
+			if (mime === "image/jpeg") canvas = withWhiteBase(canvas, this.contentEl); // JPG 不支持透明，先铺白底
 			const blob = await canvasToBlob(canvas, mime, quality);
 			const buf = await blob.arrayBuffer();
 			const path = await this.io.writeExport(`世界地图_${exportTimestamp()}.${ext}`, buf);

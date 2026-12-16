@@ -957,6 +957,22 @@ export class MapGen {
 					: simplifyPolyline(chaikinSmooth(toWorld(c.pts), 2), 2),
 			);
 
+			// v0.4.26+ 用户要求「两个国家的边界线在接触部分使用相同的数据」＝接触边界共用被拖国家边缘：
+			// 平滑后的轮廓顶点投影到被拖国家多边形边缘（接触边界的点直接取自该国边界数据）。
+			// 取代两版旧方案：①格子量化+平滑内缩→缝隙；②mask 膨胀补缝→拉开后残留重叠（膨胀量永久留在邻国几何里）。
+			// 放在平滑之后＝接触边严格落在被拖国家边缘上（不再被平滑拉回）；
+			// 只在接触边缘附近生效（≤2 格）：海岸/开阔地顶点离被拖国家边缘远，不受影响。
+			const aRings = polysOf.get(name) ?? [];
+			for (const poly of polys) {
+				for (const p of poly) {
+					const q = this.projectToRings(p, aRings, 2 * cell);
+					if (q) {
+						p.x = q.x;
+						p.y = q.y;
+					}
+				}
+			}
+
 			// 保留原对象的外观属性（图层/配色/描边）；岛屿对象不动，只取大陆块做样式原型
 			const oldObjs = doc.objects.filter((o): o is MapPolygonObj => o.type === "polygon" && o.country === nm && !o.island);
 			const proto = oldObjs[0];
@@ -1095,6 +1111,37 @@ export class MapGen {
 				for (let gx = g0; gx <= g1; gx++) mask[gy * gw + gx] = 1;
 			}
 		}
+	}
+
+	/**
+	 * v0.4.26+ 接触边界共用数据：把点 p 投影到若干环的边缘（线段上最近点）。
+	 * 距所有边缘都超过 maxDist 时返回 null（远离被拖国家边缘的海岸/开阔地顶点不投影）。
+	 * 重划邻国的接触轮廓顶点经此落到被拖国家多边形边缘＝两国接触边界使用相同的数据。
+	 */
+	private projectToRings(p: MapPoint, rings: MapPoint[][], maxDist: number): MapPoint | null {
+		let best: MapPoint | null = null;
+		let bestD2 = maxDist * maxDist;
+		for (const ring of rings) {
+			const n = ring.length;
+			for (let i = 0, j = n - 1; i < n; j = i++) {
+				const ax = ring[j].x;
+				const ay = ring[j].y;
+				const ex = ring[i].x - ax;
+				const ey = ring[i].y - ay;
+				const len2 = ex * ex + ey * ey;
+				if (len2 === 0) continue;
+				let t = ((p.x - ax) * ex + (p.y - ay) * ey) / len2;
+				t = Math.max(0, Math.min(1, t));
+				const qx = ax + t * ex;
+				const qy = ay + t * ey;
+				const d2 = (p.x - qx) * (p.x - qx) + (p.y - qy) * (p.y - qy);
+				if (d2 < bestD2) {
+					bestD2 = d2;
+					best = { x: qx, y: qy };
+				}
+			}
+		}
+		return best;
 	}
 
 	/**

@@ -6,7 +6,7 @@ import { MapGen } from "./mapgen";
 import { MapState } from "./map_state";
 import { polygonCentroid } from "./map_utils";
 import { COUNTRY_COLORS, regionType } from "./map_types";
-import type { MapPathObj, MapPolygonObj } from "./map_types";
+import type { MapPathObj, MapPoint, MapPolygonObj } from "./map_types";
 
 /** 小画布＋关装饰，控制生成耗时 */
 function freshState(): MapState {
@@ -166,6 +166,54 @@ void test("redivideCountry：未知国名拒绝；原位多边形冒烟通过（
 	assert.equal(res.ok, true);
 	const still = st.doc.objects.filter((o) => o.type === "polygon" && o.country === cname && !o.island);
 	assert.ok(still.length >= 1, "重划后国家领土丢失");
+});
+
+void test("redivideCountry：接触边界共用被拖国家边缘数据——压入无缝隙、拉开无残留重叠（v0.4.26+）", () => {
+	const st = freshState();
+	const gen = new MapGen(st);
+	const rect = (x0: number, y0: number, x1: number, y1: number): MapPoint[] => [
+		{ x: x0, y: y0 },
+		{ x: x1, y: y0 },
+		{ x: x1, y: y1 },
+		{ x: x0, y: y1 },
+	];
+	const polysOf = (cn: string): MapPolygonObj[] =>
+		st.doc.objects.filter((o): o is MapPolygonObj => o.type === "polygon" && o.country === cn);
+	// 深拷贝快照（产品代码 collectCountryMove 用 deepClone——直接持引用会被后续平移污染）
+	const snapshot = (cn: string): MapPoint[][] => polysOf(cn).map((o) => o.points.map((p) => ({ x: p.x, y: p.y })));
+	const shift = (cn: string, dx: number): void => {
+		for (const o of polysOf(cn)) for (const p of o.points) p.x += dx;
+	};
+	const minXOf = (cn: string): number => {
+		let m = Infinity;
+		for (const o of polysOf(cn)) for (const p of o.points) if (p.x < m) m = p.x;
+		return m;
+	};
+
+	// 两国共享边 x=100：甲 [0..100]、乙 [100..200]
+	st.addObject({ type: "polygon", id: "pa", layerId: "layer_terrain", points: rect(0, 0, 100, 100), fill: "#cccccc", stroke: "none", strokeWidth: 1, country: "甲" });
+	st.addObject({ type: "polygon", id: "pb", layerId: "layer_terrain", points: rect(100, 0, 200, 100), fill: "#8caac8", stroke: "none", strokeWidth: 1, country: "乙" });
+
+	// ① 压入：甲拖到 [20..120]（压占乙 20px；距离 < 弹性阈值）
+	const oldPolys1 = snapshot("甲");
+	shift("甲", 20);
+	assert.equal(gen.redivideCountry("甲", oldPolys1).ok, true);
+	// 甲＝刚性平移保留；乙＝重提且接触边贴住甲的边缘 x=120（共用数据口径）：
+	// contourField 二值掩码的 marching squares 天生半格内插＋角部倒角（生成期既有语义），
+	// 故断言容差＝接触边落在甲边缘 2 格（10px）以内——既不内缩出缝隙、也不 deep 重叠进甲
+	assert.equal(minXOf("甲"), 20);
+	const pushMinX = minXOf("乙");
+	assert.ok(pushMinX > 120 - 10, `乙接触边内缩出缝隙（minX=${pushMinX}）`);
+	assert.ok(pushMinX > 115, `乙过度重叠进甲领土（minX=${pushMinX}）`);
+
+	// ② 拉开：甲拖回 [0..100]（弹性阈值内）——乙的接触边应跟到甲的新边缘 x=100 附近，
+	//    不得残留压入期的位置（旧膨胀方案会让乙留在 115~120 附近＝拉开后仍重叠）
+	const oldPolys2 = snapshot("甲");
+	shift("甲", -20);
+	assert.equal(gen.redivideCountry("甲", oldPolys2).ok, true);
+	assert.equal(minXOf("甲"), 0);
+	const pullMinX = minXOf("乙");
+	assert.ok(Math.abs(pullMinX - 100) < 5, `拉开后乙未跟到甲的新边缘（minX=${pullMinX}）`);
 });
 
 void test("promoteRegionToCountry：已有国家配色避让（新国家不用已占色）", () => {

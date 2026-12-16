@@ -4,8 +4,10 @@
 
 import { legendBoxSize, legendEntries } from "./map_legend";
 import type { LegendEntry } from "./map_legend";
-import { hasOceanFill, isTopDrawn } from "./map_state";
-import { regionType } from "./map_types";
+import { drawTier, hasOceanFill } from "./map_state";
+import { mountainGeometry } from "./map_utils";
+import type { Pt } from "./map_utils";
+import { GRID_GAP, regionType } from "./map_types";
 import type { MapCompassObj, MapLegendObj, MapLayer, MapObject } from "./map_types";
 import type { MapState } from "./map_state";
 import type { MapRenderer } from "./map_renderer";
@@ -84,13 +86,20 @@ function objToSVG(obj: MapObject, layers: MapLayer[], objects: MapObject[]): str
 			return `<g>${s}</g>`;
 		}
 		case "mountain": {
+			// v0.4.26+ 用户要求「山更漂亮的形状」：与画布 drawMountain 同几何（mountainGeometry 共用）＝雪顶＋阴影面＋山脊＋轮廓
 			const s = obj.size || 14;
 			const x = obj.x;
 			const y = obj.y;
 			const stroke = svgColor(obj.stroke);
-			let d = `M ${(x - s).toFixed(1)} ${(y + s * 0.6).toFixed(1)} L ${x.toFixed(1)} ${(y - s * 0.7).toFixed(1)} L ${(x + s).toFixed(1)} ${(y + s * 0.6).toFixed(1)} Z`;
-			d += ` M ${(x - s * 0.3).toFixed(1)} ${(y - s * 0.25).toFixed(1)} L ${x.toFixed(1)} ${(y - s * 0.7).toFixed(1)} L ${(x + s * 0.3).toFixed(1)} ${(y - s * 0.25).toFixed(1)}`;
-			return `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linejoin="round"/>`;
+			const g = mountainGeometry(s);
+			const f = (n: number): string => n.toFixed(1);
+			const path = (pts: Pt[], close: boolean): string => {
+				let d = `M ${f(x + pts[0].x)} ${f(y + pts[0].y)}`;
+				for (let i = 1; i < pts.length; i++) d += ` L ${f(x + pts[i].x)} ${f(y + pts[i].y)}`;
+				if (close) d += " Z";
+				return d;
+			};
+			return `<g><path d="${path(g.shadow, true)}" fill="rgba(93,76,55,0.35)"/><path d="${path(g.snow, true)}" fill="rgba(255,253,245,0.95)"/><path d="${path(g.ridge, false)}" fill="none" stroke="${stroke}" stroke-width="0.8" stroke-opacity="0.55"/><path d="${path(g.silhouette, true)}" fill="none" stroke="${stroke}" stroke-width="1.4" stroke-linejoin="round"/></g>`;
 		}
 		case "wave": {
 			const s = obj.size || 10;
@@ -182,7 +191,7 @@ function legendToSVG(obj: MapLegendObj, entries: LegendEntry[]): string {
 
 /**
  * 构建整幅地图 SVG（矢量；尺寸＝动态地图范围，viewBox 平移到范围原点）。
- * 背景口径与画布渲染一致：有海洋→海面铺满范围；羊皮纸开→渐变＋颗粒＋晕影＋双边框；否则素色底。
+ * 背景口径与画布渲染一致：有海洋→海面铺满范围；纸质背景三态（v0.4.26+ 素色/羊皮纸/宣纸可切换）＝羊皮纸（渐变＋颗粒＋晕影＋双边框）/宣纸（米白渐变＋细颗粒＋轻晕影＋单细边框）/素色底。
  */
 export function buildMapSVG(st: MapState): string {
 	const r = st.getMapRect();
@@ -193,6 +202,7 @@ export function buildMapSVG(st: MapState): string {
 	out.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="${r.x} ${r.y} ${W} ${H}" font-family="'PingFang SC','Microsoft YaHei',serif">`);
 
 	/* ---- defs ---- */
+	// v0.4.26+ 纸质背景三态切换（素色/羊皮纸/宣纸）：两套 defs 常量都内联（体积小、用哪套由背景分支决定）
 	out.push("<defs>");
 	out.push(`<radialGradient id="parch" cx="50%" cy="50%" r="75%">
       <stop offset="0%" stop-color="#e2d3ae"/>
@@ -207,35 +217,70 @@ export function buildMapSVG(st: MapState): string {
       <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" seed="7" result="n"/>
       <feColorMatrix in="n" type="matrix" values="0 0 0 0 0.45  0 0 0 0 0.38  0 0 0 0 0.25  0 0 0 0.05 0"/>
     </filter>`);
+	out.push(`<radialGradient id="xuan" cx="50%" cy="50%" r="75%">
+      <stop offset="0%" stop-color="#f8f3e6"/>
+      <stop offset="70%" stop-color="#f3edd9"/>
+      <stop offset="100%" stop-color="#e7ddc2"/>
+    </radialGradient>`);
+	out.push(`<radialGradient id="xuanvig" cx="50%" cy="50%" r="72%">
+      <stop offset="0%" stop-color="#7d6c48" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#7d6c48" stop-opacity="0.16"/>
+    </radialGradient>`);
+	out.push(`<filter id="xuangrain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="2" seed="7" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 0.55  0 0 0 0 0.48  0 0 0 0 0.32  0 0 0 0.05 0"/>
+    </filter>`);
 	out.push("</defs>");
 
 	/* ---- 背景（跟随动态范围） ---- */
 	// 有海洋底色 → 海面铺满整个范围（与画布渲染一致，范围撑大多大海洋就铺多大）
 	if (hasOceanFill(st)) {
 		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" fill="${regionType("sea").fill}"/>`);
-	} else if (st.doc.gen.parchment) {
+	} else if (st.doc.gen.paperStyle === "parchment") {
 		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" fill="url(#parch)"/>`);
 		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" filter="url(#grain)"/>`);
 		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" fill="url(#vig)"/>`);
 		out.push(`<rect x="${r.x + 12}" y="${r.y + 12}" width="${W - 24}" height="${H - 24}" fill="none" stroke="#5a4628" stroke-opacity="0.5" stroke-width="3"/>`);
 		out.push(`<rect x="${r.x + 20}" y="${r.y + 20}" width="${W - 40}" height="${H - 40}" fill="none" stroke="#5a4628" stroke-opacity="0.5" stroke-width="1"/>`);
+	} else if (st.doc.gen.paperStyle === "xuan") {
+		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" fill="url(#xuan)"/>`);
+		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" filter="url(#xuangrain)"/>`);
+		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" fill="url(#xuanvig)"/>`);
+		out.push(`<rect x="${r.x + 16}" y="${r.y + 16}" width="${W - 32}" height="${H - 32}" fill="none" stroke="#7a663e" stroke-opacity="0.4" stroke-width="1.5"/>`);
 	} else {
 		out.push(`<rect x="${r.x}" y="${r.y}" width="${W}" height="${H}" fill="#f5efdd"/>`);
 	}
 
 	/* ---- 对象 ---- */
-	// v0.4.26+ 用户要求「山脉河流永远在最上层绘制」＝与画布渲染同口径两遍：先普通对象、后山脉/河流（isTopDrawn）
-	for (const topPass of [false, true]) {
+	// v0.4.26+ 与画布渲染同口径分层（drawTier）：普通对象 → 山脉/河流 → **文字恒最顶层**
+	//（用户要求「山脉河流永远在最上层」＋「文字显示到所有区域之上」；导出与所见一致）
+	for (const tier of [0, 1, 2]) {
 		for (const layer of st.doc.layers) {
 			if (!layer.visible) continue;
 			for (const obj of st.doc.objects) {
 				if (obj.layerId !== layer.id) continue;
 				if (obj.type === "polygon" && obj.ocean) continue; // 海洋由背景矩形铺满，不按存储点集导出
-				if (isTopDrawn(obj) !== topPass) continue;
+				if (drawTier(obj) !== tier) continue;
 				const s = objToSVG(obj, st.doc.layers, st.doc.objects);
 				if (s) out.push(s);
 			}
 		}
+	}
+
+	// v0.4.26+ 网格线覆盖层（「显示网格线（最上层）」选项）：与画布同口径——画在一切对象之上、
+	// 世界坐标等距（GRID_GAP 一格）、导出为最细线宽
+	if (st.doc.gen.grid) {
+		const gap = GRID_GAP;
+		out.push(`<g stroke="rgba(90,75,50,0.18)" stroke-width="1">`);
+		const gx0 = Math.ceil(r.x / gap) * gap;
+		for (let x = gx0; x <= r.x + r.w; x += gap) {
+			out.push(`<line x1="${x}" y1="${r.y}" x2="${x}" y2="${r.y + r.h}"/>`);
+		}
+		const gy0 = Math.ceil(r.y / gap) * gap;
+		for (let y = gy0; y <= r.y + r.h; y += gap) {
+			out.push(`<line x1="${r.x}" y1="${y}" x2="${r.x + r.w}" y2="${y}"/>`);
+		}
+		out.push(`</g>`);
 	}
 
 	out.push("</svg>");
@@ -247,11 +292,11 @@ export function buildMapSVG(st: MapState): string {
 /**
  * 离屏渲染当前地图到位图画布（scale 倍分辨率；内容紧贴动态范围包围盒）。
  * 复用渲染器 drawScene＝导出与画布所见一致（含海洋/羊皮纸背景）。
- * doc 参数＝离屏画布的宿主文档（prefer-active-doc：不用全局 document）。
+ * host 参数＝承载元素（官方审查 prefer-create-el：createEl 天然落在其 doc＝prefer-active-doc 语义不变、不用全局 document）。
  */
-export function renderToCanvas(st: MapState, renderer: MapRenderer, scale: number, doc: Document): HTMLCanvasElement {
+export function renderToCanvas(st: MapState, renderer: MapRenderer, scale: number, host: HTMLElement): HTMLCanvasElement {
 	const r = st.getMapRect();
-	const canvas = doc.createElement("canvas");
+	const canvas = host.createEl("canvas");
 	canvas.width = Math.max(1, Math.round(r.w * scale));
 	canvas.height = Math.max(1, Math.round(r.h * scale));
 	const ctx = canvas.getContext("2d");
@@ -272,9 +317,9 @@ export function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: 
 	});
 }
 
-/** JPG 不支持透明：白底垫底后再画内容（源工程同语义，改为在离屏画布上先铺白底） */
-export function withWhiteBase(canvas: HTMLCanvasElement, doc: Document): HTMLCanvasElement {
-	const out = doc.createElement("canvas");
+/** JPG 不支持透明：白底垫底后再画内容（源工程同语义，改为在离屏画布上先铺白底；host＝承载元素，同 renderToCanvas） */
+export function withWhiteBase(canvas: HTMLCanvasElement, host: HTMLElement): HTMLCanvasElement {
+	const out = host.createEl("canvas");
 	out.width = canvas.width;
 	out.height = canvas.height;
 	const ctx = out.getContext("2d");

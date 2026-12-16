@@ -6158,7 +6158,12 @@ body.theme-dark .aw-db-view {
 }
 
 .aw-map-btn.is-accent:hover {
-	background: var(--interactive-accent-hover);
+	/* v0.4.26+ 与 .aw-map-mini-btn.is-active:hover 同口径：不依赖主题变量 --interactive-accent-hover
+	   （个别主题下与文字色撞色＝悬停看不见文字），显式重申背景＋文字色、brightness 提亮做悬停反馈 */
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	filter: brightness(1.12);
 }
 
 .aw-map-btn.is-export {
@@ -6291,6 +6296,43 @@ body.theme-dark .aw-db-view {
 	gap: 10px;
 }
 
+/* 侧栏 tab 页头（v0.4.26+ 用户要求「属性」「地图生成」两个 tab、默认属性）＝等分两枚胶囊按钮，激活态 accent 实色 */
+.aw-map-tabs {
+	display: flex;
+	gap: 6px;
+}
+
+.aw-map-tab {
+	flex: 1;
+	padding: 6px 8px;
+	border-radius: 8px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-weight-semibold);
+	cursor: pointer;
+	transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.aw-map-tab:hover {
+	color: var(--text-normal);
+	border-color: var(--interactive-accent);
+}
+
+.aw-map-tab.is-active {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+/* tab 内容面板（缺省显示；切换经 is-hidden；flex 列＋gap 与侧栏卡片节奏一致） */
+.aw-map-tabpane {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
 .aw-map-sec {
 	display: flex;
 	flex-direction: column;
@@ -6396,6 +6438,18 @@ body.theme-dark .aw-db-view {
 	gap: 6px;
 }
 
+/* 填充颜色＋边框颜色同一行（v0.4.26+ 用户要求）：两列各占一半，列内仍是标签＋控件竖排 */
+.aw-map-color-duo {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+}
+
+.aw-map-color-duo > .aw-map-prop {
+	flex: 1;
+	min-width: 0;
+}
+
 .aw-map-color {
 	width: 100%;
 	height: 26px;
@@ -6423,6 +6477,33 @@ body.theme-dark .aw-db-view {
 
 .aw-map-mini-btn:hover {
 	background: var(--interactive-hover);
+}
+
+/* v0.4.26+ 曲折绘制开关激活态（可选状态按钮：开＝accent 实色高亮，与侧栏 tab 激活态同色系）。
+   悬停修复（用户反馈「鼠标在按钮上时文字颜色和背景颜色相同、看不到文字」）：悬停态显式重申
+   背景＋文字颜色、不再依赖主题变量 --interactive-accent-hover（个别主题下该变量与文字色撞色），
+   悬停反馈改用 brightness 提亮（主题无关、恒可读） */
+.aw-map-mini-btn.is-active {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.aw-map-mini-btn.is-active:hover {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	filter: brightness(1.12);
+}
+
+/* v0.4.26+ 曲折绘制开关禁用态（用户要求「不用这个参数的工具被选中时禁用它、而不是隐藏」＝恒显但灰显不可点） */
+.aw-map-mini-btn:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.aw-map-mini-btn:disabled:hover {
+	background: var(--interactive-normal);
 }
 
 /* 滑杆（v0.4.25+ 美化：自定义轨道/圆滑头，替代原生默认外观） */
@@ -6515,14 +6596,16 @@ body.theme-dark .aw-db-view {
 	transition: background 0.12s ease, border-color 0.12s ease;
 }
 
+/* 对勾＝border 旋转 45°（官方审查：clip-path 在 Obsidian 1.11.4 仅部分支持，弃用） */
 .aw-map-check-row input[type="checkbox"]::before {
 	content: "";
-	width: 8px;
+	width: 4px;
 	height: 8px;
-	transform: scale(0);
+	margin-top: -2px; /* 旋转后视觉居中微调 */
+	border-right: 2px solid var(--text-on-accent);
+	border-bottom: 2px solid var(--text-on-accent);
+	transform: rotate(45deg) scale(0);
 	transition: transform 0.1s ease;
-	clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
-	background: var(--text-on-accent);
 }
 
 .aw-map-check-row input[type="checkbox"]:checked {
@@ -6531,7 +6614,7 @@ body.theme-dark .aw-db-view {
 }
 
 .aw-map-check-row input[type="checkbox"]:checked::before {
-	transform: scale(1);
+	transform: rotate(45deg) scale(1);
 }
 
 /* 预设配色 */

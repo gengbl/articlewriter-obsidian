@@ -4,12 +4,12 @@
 // - canvas/host 容器由构造注入（host＝canvas 的 position:relative 父容器，内联输入框挂它上面）；
 // - window 级 mousemove/mouseup 监听在构造注册、destroy() 注销（视图关闭时调用）；
 // - 缩放指示器/选中变化走回调钩子（onZoomChange/onSelectionChange），不直接摸 DOM 查询；
-// - 内联输入框用 host.doc.createElement（obsidianmd prefer-active-doc：承载元素的 doc）。
+// - 内联输入框用 host.createEl（官方审查 prefer-create-el；createEl 天然落在承载元素的 doc＝prefer-active-doc 语义不变）。
 
 import { Menu, Notice } from "obsidian";
 import { MapGen } from "./mapgen";
 import { eraseStampClip, polygonDifference } from "./map_clip"; // v0.4.25+ 场景碰撞变形（GH 多边形差：邻居被拖拽场景咬出弹性让位）；v0.4.26+ 橡皮擦局部咬除
-import { chaikinOpen, chaikinSmooth, clamp, deepClone, dist, distToSegment, pointInPolygon, regionizePath, riverizePath, simplifyClosedRing, simplifyPolyline } from "./map_utils";
+import { chaikinOpen, cityRadiusFor, clamp, deepClone, dist, distToSegment, pointInPolygon, riverizePath, simplifyClosedRing, simplifyPolyline } from "./map_utils";
 import { RIVER_COLOR, regionType } from "./map_types";
 import type { MapCityObj, MapLineObj, MapObject, MapPathObj, MapPoint, MapPolygonObj, MapTextObj } from "./map_types";
 import { sceneClipTargets, sceneDescendantIds, sceneKeyOf, screenToWorld, worldToScreen } from "./map_state";
@@ -46,8 +46,8 @@ export class MapTools {
 	/** v0.4.26+ 橡皮擦场景擦除回调（用户拍板「擦掉场景色块后重开不要重建」）：一笔结束若擦过场景标记图形，
 	 *  带场景 id 列表回调视图走确认＋连删《场景.md》条目；返回＝条目是否删除成功（false＝取消/失败→本侧把被擦图形按原 z 序恢复） */
 	onEraseScenes: ((sceneIds: string[]) => Promise<boolean>) | null = null;
-	/** v0.4.26+ 工具复位回调（用户拍板「当前工具不是第一个时，右键或使用完工具后恢复成第一个」）：
-	 *  非选择工具在 右键单击（未拖动）/绘制动作收尾 时回调，视图把工具切回第一个（选择）；选择工具自身不触发（maybeResetTool 守卫） */
+	/** v0.4.26+ 工具复位回调（用户拍板「当前工具不是第一个时，右键恢复成第一个」；**v0.4.26+ 用户拍板：绘制收尾不复位＝保持当前工具**）：
+	 *  非选择工具在 右键单击（未拖动）时回调，视图把工具切回第一个（选择）；选择工具自身不触发（maybeResetTool 守卫） */
 	onToolReset: (() => void) | null = null;
 	/** v0.4.26+ 区域右键菜单「删除区域」回调（用户要求）：带对象 id 回调视图＝置单选后走 Delete 键同一条删除流程
 	 *  （场景标记对象＝确认连删《场景.md》条目；普通对象＝直删＋一条撤销档） */
@@ -147,7 +147,8 @@ export class MapTools {
 
 	// ---- 事件处理（箭头属性＝this 绑定，监听器注销需同引用） ----
 
-	/** v0.4.26+ 恢复成第一个工具（选择）：仅当前非选择工具时回调（用户拍板条件「当前选中的工具不是第一个」；平移工具无收尾点、不参与自动复位） */
+	/** v0.4.26+ 恢复成第一个工具（选择）：仅当前非选择工具时回调；**v0.4.26+ 用户拍板＝仅右键单击触发**
+	 *  （绘制动作收尾不再自动复位、保持当前工具——撤销此前「使用完工具恢复成第一个」口径） */
 	private maybeResetTool(): void {
 		if (this.st.tool !== "select") this.onToolReset?.();
 	}
@@ -160,9 +161,19 @@ export class MapTools {
 		this.rightPress = null;
 		if (!press) return;
 		if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) return;
+		// v0.4.26+ 用户要求「多边形绘制过程中，可以使用右键点击结束」：多边形未闭合时右键点击（未拖动）＝收尾闭合
+		//（与点起点/双击/回车同口径走 finishPolygon；v0.4.26+ 用户拍板：收尾不复位工具＝保持当前工具，
+		// 故本分支也不走下面的复位＋区域菜单；不足 3 点右键＝finishPolygon 按中止清理，与双击/回车一致）
+		if (this.isPolygonDrawing()) {
+			this.finishPolygon();
+			return;
+		}
 		// v0.4.26+ 用户拍板：右键单击（未拖动）＝恢复成第一个工具（选择）——任何工具下都生效；
-		// 按在区域上再弹区域菜单（与选择工具右键同口径，不再限制工具）
+		// **v0.4.26+ 用户新要求「当前工具不是第一个时右键结束不要弹菜单」＝区域菜单仅当前工具已是选择时才弹**——
+		// 非选择工具右键＝只复位（右键在非选择工具下是「结束当前工具」的手势，不再附带区域菜单）
+		const wasSelect = this.st.tool === "select";
 		this.maybeResetTool();
+		if (!wasSelect) return;
 		const pos = this.getPos(e);
 		const world = screenToWorld(this.st, pos.x, pos.y);
 		const hit = this.regionHitAt(world);
@@ -199,9 +210,14 @@ export class MapTools {
 
 		if (e.button !== 0) return;
 
+		// v0.4.26+ 修复「文字工具一点地图就复位、输入框抢不到焦点」：文字/城市工具要在本次按下里弹出内联输入框，
+		// 必须拦截浏览器对 mousedown 的默认焦点行为——否则事件结束后焦点被画布最近的可聚焦祖先（wrapEl，tabIndex=0）
+		// 抢走 → 输入框刚 focus 就 blur → finish 空内容收尾把工具复位回选择（用户反馈「一点地图工具栏就切换到第一个」）
+		if (st.tool === "text" || st.tool === "city") e.preventDefault();
+
 		switch (st.tool) {
 			case "select":
-				this.selectDown(world);
+				this.selectDown(world, e.ctrlKey || e.metaKey);
 				break;
 			case "pen":
 				this.penDown(world);
@@ -253,7 +269,11 @@ export class MapTools {
 		const pos = this.getPos(e);
 		const world = screenToWorld(st, pos.x, pos.y);
 
-		if (!this.drawing) {
+		// v0.4.26+ 修「绘制多边形时虚线边框不跟手」：多边形工具＝逐次点击手势（每次 mouseup 后 drawing 被清零、
+		// 状态存活在 polygonPoints/currentPoly），旧闸门「非 drawing 即返回」使 polygonMove 在第一次点击后永不执行
+		// ＝虚线边框预览冻结。放宽：有半截多边形在画（isPolygonDrawing）也放行→橡皮筋实时跟手
+		//（renderer 把 polyPreview 画成闭合虚线框＝已落点边框＋「鼠标→起点」假想闭合边；闭合/取消即消失）
+		if (!this.drawing && !this.isPolygonDrawing()) {
 			// 更新光标样式
 			this.updateCursor(pos.x, pos.y);
 			return;
@@ -296,7 +316,7 @@ export class MapTools {
 
 		switch (st.tool) {
 			case "select": {
-				// v0.4.26+ 框选收尾：选中框内（包围盒相交）全部可选对象；小框（屏幕 <4px）＝点空白清空选择。
+				// v0.4.26+ 框选收尾：选中**完全在框内**（包围盒整体包含）的全部可选对象（v0.4.26+ 用户要求「只有全部在框内时才可以选中」，旧「相交即入」口径已废）；小框（屏幕 <4px）＝点空白清空选择。
 				// 框选只改选择态、不改文档＝不压撤销档
 				if (this.marquee) {
 					const m = this.marquee;
@@ -470,6 +490,7 @@ export class MapTools {
 	/**
 	 * v0.4.26+ 关键点（顶点）命中测试：选中多边形/**河流（开放折线）**（海洋除外）的全部顶点，容差 7px÷zoom（与边框手柄同口径）。
 	 * **多选也可命中**——顶点拖拽无框间歧义（每个顶点属于各自多边形，与边框手柄仅单选不同）；
+	 * **v0.4.26+ 直线两端点同权**（index 0/1＝(x1,y1)/(x2,y2)）；
 	 * 扫描序＝doc 倒序（与 hitTest 同「从上往下」），最上层多边形的顶点优先。返回 {id, index}；未命中 null。
 	 */
 	private vertexHit(world: MapPoint): { id: string; index: number } | null {
@@ -480,6 +501,19 @@ export class MapTools {
 		const objs = st.doc.objects.slice().reverse();
 		for (const obj of objs) {
 			if (!sel.has(obj.id)) continue;
+			// v0.4.26+ 直线两端点＝关键点（用户要求「直线也需要调整大小，调整两端位置」）：
+			// index 0/1 对应 (x1,y1)/(x2,y2)，selectMove vertexDrag 直线分支按 index 写回端点
+			if (obj.type === "line") {
+				const ends: MapPoint[] = [
+					{ x: obj.x1, y: obj.y1 },
+					{ x: obj.x2, y: obj.y2 },
+				];
+				for (let i = 0; i < ends.length; i++) {
+					const p = ends[i];
+					if (Math.hypot(world.x - p.x, world.y - p.y) <= tol) return { id: obj.id, index: i };
+				}
+				continue;
+			}
 			if (obj.type === "polygon") {
 				if (obj.ocean) continue;
 			} else if (!this.isRiverObj(obj)) continue;
@@ -639,7 +673,8 @@ export class MapTools {
 		this.renderer.render();
 	}
 
-	private selectDown(world: MapPoint): void {
+	/** v0.4.26+ `toggle`＝Ctrl/Cmd 按住点选＝把点中对象**加入/移出**选中集合（用户要求；缺省 false＝常规点选） */
+	private selectDown(world: MapPoint, toggle = false): void {
 		const st = this.st;
 
 		// v0.4.25+ 虚线边框调整：选中多边形虚线框的四角/边中点手柄优先于对象命中（手柄画在选择框上）——
@@ -668,8 +703,9 @@ export class MapTools {
 			}
 		}
 
-		// v0.4.26+ 关键点（顶点）编辑：选中多边形的顶点命中优先于对象命中（顶点画在轮廓上、选择工具可见）——
-		// 命中＝单顶点跟随鼠标改形状（其它顶点不动；不触发整组随动/碰撞变形/框选；多选也可拖——顶点无框间歧义）
+		// v0.4.26+ 关键点（顶点）编辑：选中形状的顶点命中优先于对象命中（顶点画在轮廓上、选择工具可见）——
+		// 命中＝单顶点跟随鼠标改形状（其它顶点不动；不触发整组随动/碰撞变形/框选；多选也可拖——顶点无框间歧义；
+		// v0.4.26+ 直线两端点同权＝拖端点改线的长度/角度）
 		const vt = this.vertexHit(world);
 		if (vt) {
 			this.dragging = true;
@@ -693,7 +729,19 @@ export class MapTools {
 
 		if (obj) {
 			// v0.4.26+ 多选：点未选中对象＝单选它；点多选集合内对象＝**保留多选**（整组拖动）
-			if (!st.selectedIds.includes(obj.id)) st.selectedIds = [obj.id];
+			if (toggle) {
+				// v0.4.26+ 用户要求「按住Ctrl点选时可以把点中的对象放到或是移除选中集合中」＝增删切换：
+				// 未选中→加入集合（随后照常整组拖动）；已选中→移出集合＝纯取消选中、**不启动拖动**
+				//（避免「移除后一拖反而把其余选中对象/整个国家拖走」的副作用）
+				const idx = st.selectedIds.indexOf(obj.id);
+				if (idx >= 0) {
+					st.selectedIds.splice(idx, 1);
+					if (this.onSelectionChange) this.onSelectionChange(this.selectedObjects());
+					this.renderer.render();
+					return;
+				}
+				st.selectedIds.push(obj.id);
+			} else if (!st.selectedIds.includes(obj.id)) st.selectedIds = [obj.id];
 			this.dragging = true;
 			this.drawing = true; // 让 mousemove/mouseup 进入拖动分支
 			this.dragStart = { x: world.x, y: world.y };
@@ -737,9 +785,11 @@ export class MapTools {
 						else if (o.type === "polygon" && o.scene && desc.has(o.scene)) group.push({ id: o.id, snap: deepClone(o) });
 					}
 					if (group.length) this.sceneGroup = group;
-					// v0.4.26+ 场景碰撞变形（用户拍板＝物理碰撞、无视层级）：快照**全部场景/伪场景＋国家色块**的原始点集
-					//（selectMove 每帧重算变形）。收集口径见 sceneClipTargets：全部场景互碰让位（含父子/跨分支），
-					// ＋国家多边形（含岛屿）；排除＝被拖对象自己的后代（随组刚性随动）＋祖先链（v0.4.26+ 用户要求：子区域不裁父区域）。
+					// v0.4.26+ 场景碰撞变形（用户拍板＝物理碰撞、无视层级）：快照**同类型组色块**的原始点集
+					//（selectMove 每帧重算变形）。收集口径见 sceneClipTargets：按区域类型分组互裁（国家只与国家互裁、
+					// 其它区域类型彼此互裁、跨组不咬）；排除＝被拖对象自己的后代（随组刚性随动）＋祖先链（v0.4.26+ 用户要求：子区域不裁父区域）。
+					// v0.4.26+ 用户拍板「手绘区域和生成地图按钮生成的区域同样对待、是一种类型的对象」：场景＋伪场景（手绘区域）都建快照都参与被裁
+					//（撤销此前「手绘区域完全退出」；层级随动 sceneGroup 不受影响）。
 					const sibs: { obj: MapPolygonObj; snap: MapPoint[] }[] = [];
 					for (const t of sceneClipTargets(st.doc.objects, dragId, obj.id)) {
 						sibs.push({ obj: t, snap: deepClone(t.points) });
@@ -776,7 +826,8 @@ export class MapTools {
 	}
 
 	/**
-	 * v0.4.26+ 框选收集：包围盒与选择框**相交**（含擦边）的全部对象 id。
+	 * v0.4.26+ 框选收集：**完全包含**口径（v0.4.26+ 用户要求「只有全部在框内时才可以选中」）＝
+	 * 对象包围盒整体落在选择框内才入选（压线/部分露出＝不选；旧「相交即入」口径已废）。
 	 * 排除＝海洋底色（背景不可选，与 hitTest 同口径）＋隐藏图层的对象。
 	 */
 	private objectsInMarquee(m: { x0: number; y0: number; x1: number; y1: number }): string[] {
@@ -792,7 +843,7 @@ export class MapTools {
 			if (layer && !layer.visible) continue;
 			const b = st.objBounds(o);
 			if (!b) continue;
-			if (b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1) ids.push(o.id);
+			if (b.x0 >= x0 && b.x1 <= x1 && b.y0 >= y0 && b.y1 <= y1) ids.push(o.id);
 		}
 		return ids;
 	}
@@ -951,11 +1002,20 @@ export class MapTools {
 
 		// v0.4.26+ 顶点拖动：单顶点跟随鼠标（绝对定位——单点拖拽最直接，不做 delta 累积）；
 		// 其它顶点/整组/碰撞一概不动；dragMoved 由上方 dx/dy 块置位、松手撤销由 dragUndoSnap 覆盖
+		// **v0.4.26+ 直线两端点同权**（用户要求「直线也需要调整大小，调整两端位置」）：index 0/1 写回 (x1,y1)/(x2,y2)
 		if (this.vertexDrag) {
-			const poly = st.getObject(this.vertexDrag.id);
-			if (poly && (poly.type === "polygon" || this.isRiverObj(poly))) {
-				if (this.vertexDrag.index < poly.points.length) {
-					poly.points[this.vertexDrag.index] = { x: world.x, y: world.y };
+			const obj = st.getObject(this.vertexDrag.id);
+			if (obj && obj.type === "line") {
+				if (this.vertexDrag.index === 0) {
+					obj.x1 = world.x;
+					obj.y1 = world.y;
+				} else if (this.vertexDrag.index === 1) {
+					obj.x2 = world.x;
+					obj.y2 = world.y;
+				}
+			} else if (obj && (obj.type === "polygon" || this.isRiverObj(obj))) {
+				if (this.vertexDrag.index < obj.points.length) {
+					obj.points[this.vertexDrag.index] = { x: world.x, y: world.y };
 				}
 			}
 			this.renderer.render();
@@ -1154,7 +1214,6 @@ export class MapTools {
 			this.isEraser = false;
 			// v0.4.26+ 橡皮擦笔画结束：本笔擦过场景标记图形→确认连删《场景.md》条目（取消/失败恢复图形）
 			if (wasEraser) void this.finishEraseScenes();
-			this.maybeResetTool(); // v0.4.26+ 用户拍板：使用完工具＝恢复成第一个工具（选择）
 			return;
 		}
 		const pts = p.points;
@@ -1167,23 +1226,30 @@ export class MapTools {
 		if (st.tool === "freeform") {
 			p.closed = true;
 		}
-		// 曲线平滑：先简化抽掉抖动，再 Chaikin 圆滑，手绘线条不生硬
+		// 曲线平滑：先简化抽掉抖动，再 Chaikin 圆滑，手绘线条不生硬。
+		// v0.4.26+ 用户要求「手动绘制的多边形不需要曲线化」：**闭合的多边形/区域只 simplify 抽抖动、不 Chaikin 圆滑**
+		//（画成什么样就是什么样；simplify 容差 1.2px＝去手抖不改形状）；只有开放手绘线条（画笔笔画）仍圆滑
 		if (pts.length >= 3) {
-			let sm = simplifyPolyline(pts, 1.2);
+			const sm = simplifyPolyline(pts, 1.2);
 			if (sm.length >= 3) {
-				sm = p.closed ? chaikinSmooth(sm, 2) : chaikinOpen(sm, 2);
 				p.points = sm;
-				p.smoothed = true;
+				if (!p.closed) {
+					p.points = chaikinOpen(sm, 2);
+					p.smoothed = true;
+				}
 			}
 		}
 		// 河流：平滑后加自然蜿蜒（S 形弯道），太顺直的线变得曲折
 		if (st.tool === "river") {
 			p.points = riverizePath(p.points);
+		} else if (st.zigzag) {
+			// v0.4.26+ 曲折绘制开关（用户要求「曲线化所有线条改成可选状态……像绘制河流一样，增加线和多边形的曲折状态」）：
+			// 开＝画笔笔画（已平滑）/自由区域收尾时像河流一样加自然蜿蜒；关＝画成什么样就是什么样。
+			// 只对之后绘制的生效；短路径（<60px/<3 点）riverizePath 内部自跳过、安全
+			p.points = riverizePath(p.points);
 		}
-		// 区域（自由区域）：轮廓曲折化，边界有自然蜿蜒
-		if (p.closed && p.region) {
-			p.points = regionizePath(p.points);
-		}
+		// v0.4.26+ 闭合区域的「轮廓曲折化 regionizePath」已移除（用户要求手绘多边形不变形：
+		// 旧逻辑重采样＋±6.5px 蜿蜒＝画好的形状被改得面目全非；函数保留在 map_utils 备用）
 		// 「国家」类型区域：画完即转正为正式国家（自动国名 + 国家配色 + 国名标注）
 		if (p.region === "country") {
 			this.gen.promoteRegionToCountry(p);
@@ -1192,7 +1258,6 @@ export class MapTools {
 		if (p.closed && this.onRegionClosed) this.onRegionClosed(p);
 		this.currentPath = null;
 		this.isEraser = false;
-		this.maybeResetTool(); // v0.4.26+ 用户拍板：一笔结束＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 山脉工具（单击单峰 / 拖动画山脉） ---------- */
@@ -1244,7 +1309,6 @@ export class MapTools {
 		this.mtnStart = null;
 		this.mtnLast = null;
 		this.mtnCount = 0;
-		this.maybeResetTool(); // v0.4.26+ 用户拍板：山脉落笔结束＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 直线工具 ---------- */
@@ -1277,7 +1341,6 @@ export class MapTools {
 
 	private lineUp(): void {
 		this.currentLine = null;
-		this.maybeResetTool(); // v0.4.26+ 用户拍板：直线画完＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 多边形工具（国家边界） ---------- */
@@ -1317,11 +1380,17 @@ export class MapTools {
 	}
 
 	/** v0.4.26+ 多边形闭合（点起点/双击收尾/回车收尾共用；用户要求「最后一个点自动向起点闭合」）：
-	 *  轮廓曲折化→国家类型转正→新区域场景化钩子→工具复位选择 */
+	 *  国家类型转正→新区域场景化钩子→工具复位选择。
+	 *  v0.4.26+ 用户要求「手动绘制的多边形不需要曲线化」：点击顶点**原样保留**——
+	 *  旧「轮廓曲折化 regionizePath」（重采样＋±6.5px 蜿蜒）会把画好的形状改变形，已移除 */
 	private closePolygon(): void {
 		if (!this.currentPoly || !this.polygonPoints) return;
-		// 区域轮廓曲折化：闭合后给边界加自然蜿蜒
-		this.currentPoly.points = regionizePath(this.currentPoly.points);
+		// v0.4.26+ 曲折绘制开关：开＝多边形轮廓像河流一样加自然蜿蜒（只对之后绘制的生效；
+		// 关＝点击顶点原样保留〔与「手动绘制的多边形不需要曲线化」口径一致〕。
+		// riverizePath 首尾端点固定＋幅度两端淡出＝闭合缝处自然衔接；<3 点/短线内部自跳过）
+		if (this.st.zigzag && this.currentPoly.points.length >= 3) {
+			this.currentPoly.points = riverizePath(this.currentPoly.points);
+		}
 		// 「国家」类型区域：闭合即转正为正式国家（自动国名 + 国家配色 + 国名标注）
 		if (this.currentPoly.region === "country") {
 			this.gen.promoteRegionToCountry(this.currentPoly);
@@ -1334,7 +1403,6 @@ export class MapTools {
 		this.st.polyPreview = null; // v0.4.26+ 虚边框随闭合消失（用户要求「绘制完成后消失」）
 		this.renderer.render();
 		if (this.onRegionClosed) this.onRegionClosed(closedPoly); // v0.4.25+ 新绘制区域＝新场景（用户拍板＝全部转场景）
-		this.maybeResetTool(); // v0.4.26+ 用户拍板：绘制动作收尾＝恢复成第一个工具（选择）
 	}
 
 	/** v0.4.26+ 是否正在绘制多边形（视图 Enter 键判断收尾用） */
@@ -1381,19 +1449,19 @@ export class MapTools {
 		if (this.textInput) this.textInput.remove();
 
 		const isEdit = !!existingObj;
-		const input = this.host.doc.createElement("input"); // 承载元素的 doc（prefer-active-doc）
-		input.type = "text";
-		input.className = "canvas-text-input" + (isEdit ? " editing is-centered" : "");
+		// 官方审查 prefer-create-el：createEl 自带承载元素 doc（prefer-active-doc 语义不变）
+		const input = this.host.createEl("input", { type: "text", cls: "canvas-text-input" + (isEdit ? " editing is-centered" : "") });
 		input.style.left = sx + "px";
 		input.style.top = sy + "px";
 		if (isEdit && existingObj) {
-			// 编辑模式：居中于原文字位置（.is-centered），预填内容，字号跟随对象并随缩放
+			// 编辑模式：居中于原文字位置（.is-centered），预填内容；v0.4.26+ 字号＝对象设置字号（屏幕恒定口径，
+			// 不再×zoom——渲染侧文字已不随视图缩放，输入框与画布视觉一致）
 			input.value = existingObj.text || "";
-			input.setCssProps({ fontSize: Math.max(10, (existingObj.fontSize || 16) * st.zoom) + "px" });
+			input.setCssProps({ fontSize: Math.max(10, existingObj.fontSize || 16) + "px" });
 			input.placeholder = "修改文字，回车确认…";
 			st.editingId = existingObj.id; // 画布上隐藏原文字，避免重叠
 		} else {
-			input.setCssProps({ fontSize: st.fontSize * st.zoom + "px" });
+			input.setCssProps({ fontSize: st.fontSize + "px" });
 			input.placeholder = "输入文字...";
 		}
 		this.host.appendChild(input);
@@ -1445,7 +1513,6 @@ export class MapTools {
 				});
 			}
 			this.renderer.render();
-			this.maybeResetTool(); // v0.4.26+ 用户拍板：文字落定＝使用完工具，恢复成第一个工具（选择；编辑已有文字时本就是选择工具＝守卫空转）
 		};
 
 		const cancel = (): void => {
@@ -1485,9 +1552,7 @@ export class MapTools {
 		if (this.textInput) this.textInput.remove();
 
 		const isEdit = !!existingObj;
-		const input = this.host.doc.createElement("input");
-		input.type = "text";
-		input.className = "canvas-text-input is-city" + (isEdit ? " editing is-city-edit" : "");
+		const input = this.host.createEl("input", { type: "text", cls: "canvas-text-input is-city" + (isEdit ? " editing is-city-edit" : "") });
 		input.style.left = sx + "px";
 		input.style.top = sy - 30 + "px";
 		if (isEdit && existingObj) {
@@ -1525,14 +1590,14 @@ export class MapTools {
 					x: wx,
 					y: wy,
 					name: name || "无名城",
-					radius: 5,
+					// v0.4.26+ 城市文字/图标绑「文字大小」属性（用户要求）：字号取当前属性值、半径按字号联动
+					radius: cityRadiusFor(st.fontSize),
 					fill: "#f5edd8",
 					stroke: "#2d2418",
-					fontSize: 13,
+					fontSize: st.fontSize,
 				});
 			}
 			this.renderer.render();
-			this.maybeResetTool(); // v0.4.26+ 用户拍板：城市落定＝使用完工具，恢复成第一个工具（选择；编辑已有城市时守卫空转）
 		};
 
 		const cancel = (): void => {
@@ -1578,7 +1643,6 @@ export class MapTools {
 			});
 		}
 		this.renderer.render();
-		this.maybeResetTool(); // v0.4.26+ 用户拍板：装饰落点完成＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 光标样式 ---------- */

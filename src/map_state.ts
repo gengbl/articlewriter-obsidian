@@ -3,7 +3,7 @@
 // 无 DOM 依赖——node 单测可直接跑（map_state.test.ts）；渲染在 map_renderer、交互在 map_tools。
 
 import { legendBoxSize, legendEntries } from "./map_legend";
-import { chaikinOpen, simplifyPolyline, uid } from "./map_utils";
+import { uid } from "./map_utils";
 import { emptyMapDoc, RIVER_COLOR, regionType } from "./map_types";
 import type { MapDoc, MapLayer, MapObject, MapObjectInput, MapPoint, MapPolygonObj } from "./map_types";
 
@@ -69,6 +69,10 @@ export class MapState {
 	regionTypeId = "region";
 	/** 山脉工具的基础尺寸 */
 	mountainSize = 12;
+	/** v0.4.26+ 曲折绘制开关（运行态不落盘；用户要求「曲线化所有线条改成可选状态……像绘制河流一样，增加线和多边形的曲折状态」）：
+	 *  开＝之后绘制的线条/多边形（画笔笔画/自由区域/区域多边形）收尾时加河流式自然蜿蜒；默认关＝画成什么样就是什么样。
+	 *  只影响之后绘制的对象、已绘制的不受影响；画笔的自动平滑不受此开关影响（平滑仍只对画笔线条） */
+	zigzag = false;
 
 	/** 当前激活图层 id（运行态；载入文档后落到边界层，找不到落首层） */
 	activeLayerId: string;
@@ -220,24 +224,9 @@ export class MapState {
 		return false;
 	}
 
-	/** 曲线化所有线条：手绘开放路径统一 simplify＋Chaikin 平滑（已平滑的跳过）。返回处理条数。 */
-	smoothAllPaths(): number {
-		const targets = this.doc.objects.filter(
-			(o) => o.type === "path" && o.hand && !o.closed && !o.smoothed && o.points.length >= 3,
-		);
-		if (!targets.length) return 0;
-		this.pushUndo();
-		for (const o of targets) {
-			if (o.type !== "path") continue; // 判别联合收窄（filter 后 TS 仍见联合）
-			const sm = simplifyPolyline(o.points, 1.2);
-			if (sm.length >= 3) {
-				o.points = chaikinOpen(sm, 2);
-				o.smoothed = true;
-			}
-		}
-		this.emit();
-		return targets.length;
-	}
+	/* v0.4.26+ smoothAllPaths 批量曲线化已退役——用户要求「曲线化所有线条改成可选状态」＝侧栏按钮改为
+	 * 「曲折绘制」开关（st.zigzag，只对之后绘制的线条/多边形生效、像河流一样加蜿蜒；见 map_tools penUp/closePolygon）。
+	 * 批量平滑函数随按钮移除（死代码清理）；收笔平滑/曲折管线在 map_tools、不受影响。 */
 
 	/* ---------- 动态地图范围 ---------- */
 
@@ -273,7 +262,8 @@ export class MapState {
 					y1: Math.max(o.y1, o.y2) + sw,
 				};
 			case "text": {
-				const fs = o.fontSize || 16;
+				// v0.4.26+ 文字不随视图缩放（drawText 按 fontSize÷zoom 画）＝包围盒同除 zoom，命中/选择框与视觉一致
+				const fs = (o.fontSize || 16) / this.zoom;
 				let em = 0;
 				for (const ch of String(o.text || "")) em += ch.charCodeAt(0) > 255 ? 1 : 0.62;
 				const w = em * fs;
@@ -281,12 +271,13 @@ export class MapState {
 			}
 			case "city": {
 				const r = o.radius || 5;
-				const fs = o.fontSize || 13;
+				// v0.4.26+ 城市名同文字口径除 zoom（图标半径 r 仍 world 单位、随地图缩放）
+				const fs = (o.fontSize || 13) / this.zoom;
 				let em = 0;
 				for (const ch of String(o.name || "")) em += ch.charCodeAt(0) > 255 ? 1 : 0.62;
 				const halfW = Math.max(r, (em * fs) / 2);
-				// 城市名画在圆点下方（y + r + 4，textBaseline: top）
-				return { x0: o.x - halfW, y0: o.y - r, x1: o.x + halfW, y1: o.y + r + 4 + fs };
+				// 城市名画在圆点下方（y + r + 4÷zoom，textBaseline: top——间距屏幕恒定，与 drawCity 同口径）
+				return { x0: o.x - halfW, y0: o.y - r, x1: o.x + halfW, y1: o.y + r + 4 / this.zoom + fs };
 			}
 			case "mountain": {
 				const s = o.size || 14;
@@ -423,6 +414,18 @@ export function isTopDrawn(obj: MapObject): boolean {
 	return obj.type === "mountain" || (obj.type === "path" && !obj.closed && obj.stroke === RIVER_COLOR);
 }
 
+/**
+ * v0.4.26+ 绘制/命中分层（用户要求「文字显示到所有区域之上」）：
+ * 0＝普通对象（区域/色块/城市/装饰…按文档序）→ 1＝山脉/河流（isTopDrawn，恒在区域之上）→
+ * 2＝**文字（恒最顶层）**——国名/场景名/手写字全部盖过一切区域与地形符号（标签永远可读）。
+ * drawScene / buildMapSVG 按 0→1→2 绘制、hitTest 按 2→1→0 命中（视觉层叠＝命中优先）；
+ * 组内相对顺序仍按文档序、图层显隐照常生效。
+ */
+export function drawTier(obj: MapObject): number {
+	if (obj.type === "text") return 2;
+	return isTopDrawn(obj) ? 1 : 0;
+}
+
 export function sceneKeyOf(o: MapObject): string {
 	if (o.type !== "polygon" || o.country || o.ocean) return "";
 	if (o.scene) return o.scene;
@@ -447,14 +450,22 @@ export function sceneDescendantIds(objs: MapObject[], rootId: string): Set<strin
 	return desc;
 }
 
+/** v0.4.26+ 区域类型分组（用户规则「碰撞计算前先看区域类型：国家区域参与国家区域的裁剪，其它区域类型参加其它区域类型的裁剪」）：
+ *  国家组＝带 country 标记的色块（生成/转正国家与岛屿；promoteRegionToCountry 会把 region 清空只留 country）或区域类型仍为「country」；
+ *  其它组＝其余一切（场景/伪场景/各类型区域多边形）。**跨组互不裁剪**（国家↔其它类型之间不咬）。 */
+function clipGroupOf(o: MapPolygonObj): "country" | "other" {
+	return o.country || o.region === "country" ? "country" : "other";
+}
+
 /** v0.4.26+ 场景碰撞的裁剪对象收集（selectDown 快照用；用户拍板＝物理碰撞、无视层级）：
- *  ① **全部场景/伪场景色块入列**（sceneKeyOf 非空且非被拖场景）——父子/跨分支也互碰让位（推翻旧「仅同父兄弟互碰」）；
- *  ② **国家色块也参与被裁（用户拍板）**＝带 country 标记的多边形（含岛屿）一律入列；
- *  ③ 例外一＝被拖对象自身的**后代**（sceneParent 传递闭包，sceneDescendantIds）——后代随父场景刚性随动，
- *     互碰会破坏「父区域框住子场景」的嵌套语义（拖父场景压到自己的后代上不互碰）；
- *  ④ 例外二＝被拖场景的**祖先链**（v0.4.26+ 用户要求「子区域不要对父区域有裁剪行为」）——拖子场景压到父/祖父场景上
- *     不再把父区域咬出洞（沿 sceneParent 上溯、visited 防脏数据成环）；
- *  海洋/普通无标记多边形永不入列。返回按下时待快照的多边形列表（排除被拖对象自身） */
+ *  ① **按区域类型分组互裁（v0.4.26+ 用户规则）**＝只收与被拖对象**同组**的色块：国家组只与国家组互裁、
+ *     其它区域类型（除国家外所有类型）彼此互裁；**跨组不咬**（拖场景不再咬国家色块——国家只随 redivideCountry 与国家互重划）；
+ *  ② **场景＋伪场景（手绘区域）都参与（v0.4.26+ 恢复）**＝用户拍板「手绘区域和生成地图按钮生成的区域同样对待、是一种类型的对象」，
+ *     故撤销此前「手绘区域完全退出裁剪」；伪场景键＝"#"+id（sceneKeyOf 同口径）；
+ *  ③ 例外一＝被拖对象自身的**后代**（sceneParent 传递闭包，sceneDescendantIds）——后代随父场景刚性随动，互碰会破坏嵌套语义；
+ *  ④ 例外二＝被拖场景的**祖先链**（v0.4.26+ 用户要求「子区域不要对父区域有裁剪行为」）——沿 sceneParent 上溯、visited 防脏数据成环；
+ *  ⑤ 国家色块（country 标记）属国家组：仅当被拖对象也是国家组才入列（实际国家走 redivideCountry 整组移动＋边界重算、不经本函数——
+ *     sceneKeyOf 对国家返回 ""）；海洋/普通无标记多边形永不入列（sceneKeyOf=""）。返回按下时待快照的多边形列表（排除被拖对象自身） */
 export function sceneClipTargets(objs: MapObject[], dragId: string, dragObjId: string): MapPolygonObj[] {
 	const desc = sceneDescendantIds(objs, dragId);
 	// 祖先链（sceneParent 上溯；seen 防环）：拖子场景不裁父/祖父场景
@@ -474,15 +485,27 @@ export function sceneClipTargets(objs: MapObject[], dragId: string, dragObjId: s
 		anc.add(parent);
 		cur = parent;
 	}
+	// 被拖对象的类型组（v0.4.26+ 用户规则）：决定只收同组目标（查不到＝按其它组兜底）
+	let dragGroup: "country" | "other" = "other";
+	for (const o of objs) {
+		if (o.type === "polygon" && o.id === dragObjId) {
+			dragGroup = clipGroupOf(o);
+			break;
+		}
+	}
 	const out: MapPolygonObj[] = [];
 	for (const o of objs) {
 		if (o.type !== "polygon" || o.id === dragObjId) continue;
+		// 跨组互不裁剪（v0.4.26+ 用户规则：国家只与国家互裁、其它类型只与其它类型互裁）
+		if (clipGroupOf(o) !== dragGroup) continue;
 		if (o.country) {
 			out.push(o);
 			continue;
 		}
+		// 场景/伪场景：键＝scene id 或 "#"+id（海洋/无标记普通多边形 sceneKeyOf=""＝排除）
 		const k = sceneKeyOf(o);
-		if (k && k !== dragId && !desc.has(k) && !anc.has(k)) out.push(o);
+		if (!k) continue;
+		if (k !== dragId && !desc.has(k) && !anc.has(k)) out.push(o);
 	}
 	return out;
 }

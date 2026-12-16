@@ -439,3 +439,48 @@ export function lerp(a: number, b: number, t: number): number {
 export function deepClone<T>(v: T): T {
 	return JSON.parse(JSON.stringify(v)) as T;
 }
+
+/** v0.4.26+ 雪顶山峰几何（画布渲染与 SVG 导出共用，保证两处视觉一致；用户要求「山更漂亮的形状」）：
+ *  主峰高耸、雪顶（底缘锯齿雪舌、象牙白）、右坡阴影面（山脊为界）、干净三角轮廓。
+ *  返回相对原点（山峰定位点）的有序点列（y 向下），调用方按各自绘制目标拼路径。
+ *  尺寸经验值来自预览栅格化目检：小尺寸（size≈8）仍清晰、大尺寸（≈40）优雅。 */
+export interface MountainGeom {
+	/** 轮廓三角：[左基点, 主峰, 右基点]（闭合） */
+	silhouette: Pt[];
+	/** 阴影面（山脊右侧）：[主峰, 山脊脚, 右基点]（闭合） */
+	shadow: Pt[];
+	/** 雪顶：[主峰, 左雪线, …锯齿雪舌, 右雪线]（闭合；雪线两端恰落两坡上） */
+	snow: Pt[];
+	/** 山脊线：[主峰, 山脊脚] */
+	ridge: Pt[];
+}
+export function mountainGeometry(s: number): MountainGeom {
+	const apex: Pt = { x: 0, y: -0.9 * s };
+	const bl: Pt = { x: -s, y: 0.6 * s };
+	const br: Pt = { x: s, y: 0.6 * s };
+	const ridgeFoot: Pt = { x: 0.25 * s, y: 0.6 * s };
+	const sl = -0.35 * s; // 雪线高度
+	const hw = 0.367 * s; // 雪线半宽（恰落两坡）
+	return {
+		silhouette: [bl, apex, br],
+		shadow: [apex, ridgeFoot, br],
+		snow: [
+			apex,
+			{ x: -hw, y: sl },
+			{ x: -0.24 * s, y: -0.2 * s },
+			{ x: -0.12 * s, y: -0.4 * s },
+			{ x: 0, y: -0.16 * s },
+			{ x: 0.12 * s, y: -0.4 * s },
+			{ x: 0.24 * s, y: -0.2 * s },
+			{ x: hw, y: sl },
+		],
+		ridge: [apex, ridgeFoot],
+	};
+}
+
+/** v0.4.26+ 城市图标半径按字号联动（用户要求「城市的文字和图标的大小，也要和文字大小那个属性绑定」）：
+ *  城市＝文字＋图标一体、随字号同缩放——比例 0.4（默认字号 13→半径 5，与历史默认城市观感一致）、
+ *  下限 3 保可点选；创建（map_tools）与选中改字号（map_view）两处共用。 */
+export function cityRadiusFor(fontSize: number): number {
+	return Math.max(3, Math.round(fontSize * 0.4));
+}

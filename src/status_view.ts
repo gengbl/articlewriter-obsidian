@@ -447,7 +447,9 @@ export class StatusView extends ItemView {
 			};
 			panelBtn("时间线", "history", "timeline");
 			panelBtn("人物关系", "users", "relationship");
-			panelBtn("场景地图", "map", "scene");
+			// v0.4.26+ 用户要求隐藏「场景地图」按钮（代码保留，随时可恢复）：场景面板仍可用——
+			// 命令面板「打开场景面板」/命令行照常打开（handleStatusAction "open-panel" scene 分支未动）
+			// panelBtn("场景地图", "map", "scene");
 			panelBtn("世界地图", "globe", "worldmap"); // v0.4.25+ 世界地图面板（程序化生成＋手绘编辑）
 			if (this.aiMenu) panelBtn("AI对话", "message-square", "llm"); // 开关开启才挂（与右键 AI 入口同步）
 		}

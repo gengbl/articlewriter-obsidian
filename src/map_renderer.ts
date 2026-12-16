@@ -4,9 +4,10 @@
 // drawScene 为 public：导出图片时复用它把内容画到离屏画布上（与源工程同语义）。
 
 import { legendBoxSize, legendEntries } from "./map_legend";
-import { distToSegment, PerlinNoise, pointInPolygon } from "./map_utils";
-import { hasOceanFill, isTopDrawn, screenToWorld } from "./map_state";
-import { RIVER_COLOR, regionType } from "./map_types";
+import { distToSegment, mountainGeometry, PerlinNoise, pointInPolygon } from "./map_utils";
+import type { Pt } from "./map_utils";
+import { drawTier, hasOceanFill, screenToWorld } from "./map_state";
+import { GRID_GAP, RIVER_COLOR, regionType } from "./map_types";
 import type { MapCityObj, MapCompassObj, MapLegendObj, MapLineObj, MapMountainObj, MapObject, MapPathObj, MapPoint, MapPolygonObj, MapTextObj, MapWaveObj } from "./map_types";
 import type { MapState } from "./map_state";
 
@@ -111,28 +112,62 @@ export class MapRenderer {
 	drawScene(ctx: CanvasRenderingContext2D): void {
 		const st = this.st;
 		// 海洋底色：场景中存在 → 铺满整个动态范围（罗盘/图例等把范围撑大，海洋跟着涨）
+		// 纸质背景（v0.4.26+ 三态切换＝素色/羊皮纸/宣纸；用户要求「宣纸背景也要保留、可以切换显示」）：
+		// 海洋底色优先（海铺满时纸质背景不显）；素色＝不画（画布透出面板底色、SVG 导出有素色矩形）
 		if (this.hasOcean()) {
 			const r = st.getMapRect();
 			ctx.fillStyle = regionType("sea").fill;
 			ctx.fillRect(r.x, r.y, r.w, r.h);
-		} else if (st.doc.gen.parchment) {
+		} else if (st.doc.gen.paperStyle === "parchment") {
 			this.drawParchment(ctx);
+		} else if (st.doc.gen.paperStyle === "xuan") {
+			this.drawXuanPaper(ctx);
 		}
 
 		// 按图层顺序绘制对象（海洋对象由背景铺满，不再按存储点集绘制）；
-		// v0.4.26+ 用户要求「山脉河流永远在最上层绘制」＝两遍：先普通对象、后山脉/河流（isTopDrawn 共用判定；
-		// 组内相对顺序仍按文档序、图层显隐照常；SVG 导出/命中测试同口径）
-		for (const topPass of [false, true]) {
+		// v0.4.26+ 分层绘制（drawTier 共用判定）：普通对象 → 山脉/河流（isTopDrawn 恒在区域之上）→
+		// **文字恒最顶层**（用户要求「文字显示到所有区域之上」）；
+		// 组内相对顺序仍按文档序、图层显隐照常；SVG 导出/命中测试同口径
+		for (const tier of [0, 1, 2]) {
 			for (const layer of st.doc.layers) {
 				if (!layer.visible) continue;
 				for (const obj of st.doc.objects) {
 					if (obj.layerId !== layer.id) continue;
 					if (obj.type === "polygon" && obj.ocean) continue;
-					if (isTopDrawn(obj) !== topPass) continue;
+					if (drawTier(obj) !== tier) continue;
 					this.drawObject(ctx, obj);
 				}
 			}
 		}
+
+		// v0.4.26+ 网格线覆盖层（用户要求「增加显示网络线选项，网络线显示到最上面」）：
+		// 画在**一切对象之上**（含文字层）；导出（drawScene 复用）同口径
+		if (st.doc.gen.grid) this.drawGrid(ctx);
+	}
+
+	/**
+	 * v0.4.26+ 网格线覆盖层（「显示网格线（最上层）」选项）：世界坐标等距网格（每 GRID_GAP 一格、
+	 * 随地图范围铺满），屏幕恒定细线宽（1/zoom）；只在 drawScene 末尾调用＝恒在最上层。
+	 */
+	private drawGrid(ctx: CanvasRenderingContext2D): void {
+		const st = this.st;
+		const r = st.getMapRect();
+		ctx.save();
+		ctx.strokeStyle = "rgba(90,75,50,0.18)";
+		ctx.lineWidth = 1 / st.zoom;
+		ctx.beginPath();
+		const x0 = Math.ceil(r.x / GRID_GAP) * GRID_GAP;
+		for (let x = x0; x <= r.x + r.w; x += GRID_GAP) {
+			ctx.moveTo(x, r.y);
+			ctx.lineTo(x, r.y + r.h);
+		}
+		const y0 = Math.ceil(r.y / GRID_GAP) * GRID_GAP;
+		for (let y = y0; y <= r.y + r.h; y += GRID_GAP) {
+			ctx.moveTo(r.x, y);
+			ctx.lineTo(r.x + r.w, y);
+		}
+		ctx.stroke();
+		ctx.restore();
 	}
 
 	/** 场景中是否有可见且有填充的海洋底色（委托纯函数 hasOceanFill；渲染/SVG 导出共用） */
@@ -140,7 +175,7 @@ export class MapRenderer {
 		return hasOceanFill(this.st);
 	}
 
-	/* ---------- 羊皮纸背景 ---------- */
+	/* ---------- 羊皮纸背景（v0.4.26+ 曾短暂换浅色宣纸/米白，用户要求「把羊皮纸背景加回去」＝恢复原土黄羊皮纸风格） ---------- */
 
 	private drawParchment(ctx: CanvasRenderingContext2D): void {
 		const r = this.st.getMapRect();
@@ -182,6 +217,50 @@ export class MapRenderer {
 		ctx.strokeRect(r.x + 12, r.y + 12, W - 24, H - 24);
 		ctx.lineWidth = 1;
 		ctx.strokeRect(r.x + 20, r.y + 20, W - 40, H - 40);
+	}
+
+	/**
+	 * v0.4.26+ 宣纸背景（米白纸质；用户要求「宣纸背景也要保留、可以切换显示」＝与羊皮纸并列的可切换风格）：
+	 * 浅渐变＋细颗粒＋轻暗角＋单细边框（曾短暂为默认、后恢复羊皮纸默认；本方法保留供「宣纸（米白）」选项）。
+	 */
+	private drawXuanPaper(ctx: CanvasRenderingContext2D): void {
+		const r = this.st.getMapRect();
+		const W = r.w;
+		const H = r.h;
+
+		// 基础渐变（米白宣纸：中心亮、边缘微沉）
+		const grad = ctx.createRadialGradient(r.x + W / 2, r.y + H / 2, Math.min(W, H) * 0.2, r.x + W / 2, r.y + H / 2, Math.max(W, H) * 0.75);
+		grad.addColorStop(0, "#f8f3e6");
+		grad.addColorStop(0.7, "#f3edd9");
+		grad.addColorStop(1, "#e7ddc2");
+		ctx.fillStyle = grad;
+		ctx.fillRect(r.x, r.y, W, H);
+
+		// 细颗粒纹理（用固定种子保证一致；按世界坐标采样 → 范围变化时纹理不闪烁）
+		const noise = new PerlinNoise(42);
+		ctx.save();
+		ctx.globalAlpha = 0.05;
+		const step = 8;
+		for (let y = 0; y < H; y += step) {
+			for (let x = 0; x < W; x += step) {
+				const n = noise.fbm((r.x + x) / 120, (r.y + y) / 120, 3);
+				ctx.fillStyle = n > 0.5 ? "#cfc3a2" : "#fffdf2";
+				ctx.fillRect(r.x + x, r.y + y, step, step);
+			}
+		}
+		ctx.restore();
+
+		// 边缘轻暗角（宣纸口径：比羊皮纸淡得多）
+		const vignette = ctx.createRadialGradient(r.x + W / 2, r.y + H / 2, Math.min(W, H) * 0.45, r.x + W / 2, r.y + H / 2, Math.max(W, H) * 0.72);
+		vignette.addColorStop(0, "rgba(125,108,72,0)");
+		vignette.addColorStop(1, "rgba(125,108,72,0.16)");
+		ctx.fillStyle = vignette;
+		ctx.fillRect(r.x, r.y, W, H);
+
+		// 边框单细线（宣纸素净口径）
+		ctx.strokeStyle = "rgba(122,102,62,0.4)";
+		ctx.lineWidth = 1.5;
+		ctx.strokeRect(r.x + 16, r.y + 16, W - 32, H - 32);
 	}
 
 	/* ---------- 绘制单个对象 ---------- */
@@ -277,14 +356,17 @@ export class MapRenderer {
 
 	private drawText(ctx: CanvasRenderingContext2D, obj: MapTextObj): void {
 		if (this.st.editingId === obj.id) return; // 编辑中：隐藏原文字（输入框显示内容）
-		ctx.font = `${obj.fontSize || 16}px ${obj.fontFamily || DEFAULT_FONT_FAMILY}`;
+		// v0.4.26+ 用户要求「文字设置好大小后，图形放缩时，文字要保持设置的大小」＝文字不随视图缩放：
+		// 按「设置字号÷zoom」画world坐标＝屏幕 CSS 像素恒等于设置字号（锚点位置仍随地图走）；描边宽度同除 zoom
+		const fs = (obj.fontSize || 16) / this.st.zoom;
+		ctx.font = `${fs}px ${obj.fontFamily || DEFAULT_FONT_FAMILY}`;
 		// align 落盘口径只有 左/中/右（map_doc 解析侧保证）；非法值 canvas 会静默忽略
 		ctx.textAlign = (obj.align || "center") as CanvasTextAlign;
 		ctx.textBaseline = "middle";
 		// 文字描边（让文字在地图上更清晰）
 		if (obj.halo) {
 			ctx.strokeStyle = "rgba(240,230,200,0.85)";
-			ctx.lineWidth = 3;
+			ctx.lineWidth = 3 / this.st.zoom;
 			ctx.strokeText(obj.text, obj.x, obj.y);
 		}
 		ctx.fillStyle = obj.fill || "#2d2418";
@@ -307,33 +389,54 @@ export class MapRenderer {
 		ctx.fillStyle = obj.stroke || "#2d2418";
 		ctx.fill();
 		// 城市名（编辑中隐藏名字，保留标记圆点）
+		// v0.4.26+ 城市名同文字口径不随视图缩放（屏幕恒等于设置字号）；图标本体仍随地图缩放、
+		// 名字与圆点的间距按屏幕恒定（4÷zoom）
 		if (obj.name && this.st.editingId !== obj.id) {
-			ctx.font = `${obj.fontSize || 13}px ${DEFAULT_FONT_FAMILY}`;
+			const fs = (obj.fontSize || 13) / this.st.zoom;
+			ctx.font = `${fs}px ${DEFAULT_FONT_FAMILY}`;
 			ctx.textAlign = "center";
 			ctx.textBaseline = "top";
 			ctx.strokeStyle = "rgba(240,230,200,0.85)";
-			ctx.lineWidth = 3;
-			ctx.strokeText(obj.name, obj.x, obj.y + r + 4);
+			ctx.lineWidth = 3 / this.st.zoom;
+			const ly = obj.y + r + 4 / this.st.zoom;
+			ctx.strokeText(obj.name, obj.x, ly);
 			ctx.fillStyle = "#2d2418";
-			ctx.fillText(obj.name, obj.x, obj.y + r + 4);
+			ctx.fillText(obj.name, obj.x, ly);
 		}
 	}
 
 	private drawMountain(ctx: CanvasRenderingContext2D, obj: MapMountainObj): void {
+		// v0.4.26+ 用户要求「山更漂亮的形状」：雪顶＋右坡阴影面＋山脊线＋干净轮廓（几何共用 mountainGeometry，与 SVG 导出一致）
 		const s = obj.size || 14;
-		ctx.beginPath();
-		ctx.moveTo(obj.x - s, obj.y + s * 0.6);
-		ctx.lineTo(obj.x, obj.y - s * 0.7);
-		ctx.lineTo(obj.x + s, obj.y + s * 0.6);
-		ctx.closePath();
-		ctx.strokeStyle = obj.stroke || "#5a4a35";
-		ctx.lineWidth = 1.5;
+		const stroke = obj.stroke || "#5a4a35";
+		const g = mountainGeometry(s);
+		const trace = (pts: Pt[], close: boolean): void => {
+			ctx.beginPath();
+			ctx.moveTo(obj.x + pts[0].x, obj.y + pts[0].y);
+			for (let i = 1; i < pts.length; i++) ctx.lineTo(obj.x + pts[i].x, obj.y + pts[i].y);
+			if (close) ctx.closePath();
+		};
+		// 阴影面（山脊右侧，半透明棕＝纸色透出、有深度）
+		trace(g.shadow, true);
+		ctx.fillStyle = "rgba(93,76,55,0.35)";
+		ctx.fill();
+		// 雪顶（象牙白、底缘锯齿雪舌）
+		trace(g.snow, true);
+		ctx.fillStyle = "rgba(255,253,245,0.95)";
+		ctx.fill();
+		// 山脊线（细、半透明）
+		ctx.save();
+		trace(g.ridge, false);
+		ctx.strokeStyle = stroke;
+		ctx.lineWidth = 0.8;
+		ctx.globalAlpha = 0.55;
 		ctx.stroke();
-		// 雪顶线
-		ctx.beginPath();
-		ctx.moveTo(obj.x - s * 0.3, obj.y - s * 0.25);
-		ctx.lineTo(obj.x, obj.y - s * 0.7);
-		ctx.lineTo(obj.x + s * 0.3, obj.y - s * 0.25);
+		ctx.restore();
+		// 轮廓（干净三角、圆角接合）
+		trace(g.silhouette, true);
+		ctx.strokeStyle = stroke;
+		ctx.lineWidth = 1.4;
+		ctx.lineJoin = "round";
 		ctx.stroke();
 	}
 
@@ -569,8 +672,9 @@ export class MapRenderer {
 		}
 
 		// v0.4.26+ 关键点（顶点）显示（用户要求「选中多边形后增加关键点显示、可拖动改形状」；
-		// **v0.4.26+ 河流〔开放折线、描边＝河色〕同权**——用户要求「河流的关键点也要可调整」）：
-		// 选中形状（海洋除外；闭合 ≥3 点/开放 ≥2 点）的全部顶点画小方块（比边框手柄小一号、同色系、屏幕恒定尺寸 ÷zoom）；
+		// **v0.4.26+ 河流〔开放折线、描边＝河色〕同权**——用户要求「河流的关键点也要可调整」；
+		// **v0.4.26+ 直线两端点同权**——用户要求「直线也需要调整大小，调整两端位置」）：
+		// 选中形状（海洋除外；闭合 ≥3 点/开放 ≥2 点/直线 2 端点）的全部顶点画小方块（比边框手柄小一号、同色系、屏幕恒定尺寸 ÷zoom）；
 		// **多选也画**——顶点拖拽无框间歧义（每个顶点属于各自形状，与边框手柄仅单选不同；交互在 map_tools vertexDrag）。
 		// drawSelection 只在 render() 调用、不在 drawScene() 里——导出不带关键点
 		let vpts: MapPoint[] | null = null;
@@ -578,6 +682,13 @@ export class MapRenderer {
 			if (!obj.ocean && obj.points.length >= 3) vpts = obj.points;
 		} else if (obj.type === "path" && !obj.closed && obj.stroke === RIVER_COLOR && obj.points.length >= 2) {
 			vpts = obj.points; // 河流（开放折线）
+		} else if (obj.type === "line") {
+			// v0.4.26+ 直线两端点＝关键点（用户要求「直线也需要调整大小，调整两端位置」）：
+			// 选中直线画两端小方块、拖动改端点位置＝改线的长度/角度（交互在 map_tools vertexHit/selectMove 直线分支）
+			vpts = [
+				{ x: obj.x1, y: obj.y1 },
+				{ x: obj.x2, y: obj.y2 },
+			];
 		}
 		if (vpts) {
 			ctx.setLineDash([]);
@@ -601,14 +712,15 @@ export class MapRenderer {
 		const world = screenToWorld(st, sx, sy);
 		const tol = tolerance / st.zoom;
 
-		// 从上层往下找；v0.4.26+ 山脉/河流恒在最上层绘制（isTopDrawn）＝命中同口径：先测它们、再测其它
+		// 从上层往下找；v0.4.26+ 分层命中（drawTier 与绘制同口径、反序）：先文字（恒最顶层）、
+		// 再山脉/河流、最后普通对象——视觉层叠＝命中优先
 		const objs = st.doc.objects.slice().reverse();
-		for (const topPass of [true, false]) {
+		for (const tier of [2, 1, 0]) {
 			for (const obj of objs) {
 				const layer = st.getLayer(obj.layerId);
 				if (layer && !layer.visible) continue;
 				if (obj.type === "polygon" && obj.ocean) continue; // 海洋是背景底色，不可选中
-				if (isTopDrawn(obj) !== topPass) continue;
+				if (drawTier(obj) !== tier) continue;
 
 				if (obj.type === "path" || obj.type === "polygon") {
 					const n = obj.points.length;

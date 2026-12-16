@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { extractMapSection, formatMapDoc, formatMapSection, MAP_DOC_TITLE, MAP_SECTION_TITLE, parseMapDoc, upsertMapSection } from "./map_doc";
-import { emptyMapDoc, RIVER_COLOR } from "./map_types";
+import { BACKGROUND_OPTIONS, BG_OCEAN_ID, emptyMapDoc, parsePaperStyle, RIVER_COLOR } from "./map_types";
 import type { MapDoc, MapObject } from "./map_types";
 
 /** 构造一份覆盖全部 9 种对象类型＋自定义图层的文档 */
@@ -16,7 +16,7 @@ function sampleDoc(): MapDoc {
 	doc.elasticContactPx = 80;
 	doc.gen.countryCount = 7;
 	doc.gen.rivers = false;
-	doc.gen.parchment = false;
+	doc.gen.paperStyle = "plain";
 	doc.layers.push({ id: "layer_extra", name: "附加层", visible: false });
 	doc.objects = [
 		{
@@ -250,6 +250,31 @@ void test("生成参数解析：越界夹取；开关值宽容（开/是/true/1�
 	assert.equal(doc?.gen.ocean, true);
 	assert.equal(doc?.gen.decor, true);
 	assert.equal(doc?.elasticContactPx, 42);
+});
+
+void test("纸质背景三态：新「纸底」行＋旧「羊皮纸」布尔迁移（v0.4.26+）", () => {
+	// 新行：素色/羊皮纸/宣纸（米白）
+	const mk = (line: string): string | null =>
+		parseMapDoc(["# 世界地图", "", "## 生成参数", line, ""].join("\n"))?.gen.paperStyle ?? null;
+	assert.equal(mk("- 纸底：素色"), "plain");
+	assert.equal(mk("- 纸底：羊皮纸"), "parchment");
+	assert.equal(mk("- 纸底：宣纸（米白）"), "xuan");
+	// v0.4.26+ 修「切素色后再换别的背景回不来」：下拉框 option value＝英文 id，parsePaperStyle 必须直通
+	assert.equal(parsePaperStyle("plain"), "plain");
+	assert.equal(parsePaperStyle("parchment"), "parchment");
+	assert.equal(parsePaperStyle("xuan"), "xuan");
+	// v0.4.26+ 背景下拉四选＝纸质三选＋「海洋」（合并原海洋底色勾选框）
+	assert.deepEqual(BACKGROUND_OPTIONS.map((p) => p.id), ["plain", "parchment", "xuan", BG_OCEAN_ID]);
+	assert.equal(parsePaperStyle(BG_OCEAN_ID), null); // 「海洋」不是纸质风格、由 UI 特判
+	// 旧档迁移：羊皮纸：true→parchment、false→plain
+	assert.equal(mk("- 羊皮纸：true"), "parchment");
+	assert.equal(mk("- 羊皮纸：false"), "plain");
+	// 无行＝默认羊皮纸
+	assert.equal(parseMapDoc(["# 世界地图", "", "## 生成参数", "- 国家数：5", ""].join("\n"))?.gen.paperStyle, "parchment");
+	// 写盘＝新行（停写旧「羊皮纸」行）
+	const text = formatMapDoc(emptyMapDoc());
+	assert.ok(text.includes("- 纸底：羊皮纸"));
+	assert.ok(!text.includes("- 羊皮纸："));
 });
 
 void test("图层：规范名映射规范 id；自定义名生成新 id；隐藏态保留；重名留首个", () => {

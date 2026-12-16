@@ -11,6 +11,7 @@ import {
 	distToSegment,
 	lerp,
 	makeRng,
+	mountainGeometry,
 	PerlinNoise,
 	pointInPolygon,
 	polygonArea,
@@ -290,4 +291,31 @@ void test("clamp/lerp/deepClone：夹取/插值/深拷贝隔离", () => {
 	cp.a = 99;
 	assert.equal(src.a, 1);
 	assert.equal(src.nested.b.length, 3);
+});
+
+void test("mountainGeometry：雪顶山峰四部件几何不变量（v0.4.26+「山更漂亮的形状」）", () => {
+	const s = 14;
+	const g = mountainGeometry(s);
+	const near = (a: number, b: number): boolean => Math.abs(a - b) < 1e-9;
+	// 轮廓三角＝[左基点, 主峰, 右基点]
+	assert.equal(g.silhouette.length, 3);
+	assert.ok(near(g.silhouette[0].x, -s) && near(g.silhouette[0].y, 0.6 * s));
+	assert.ok(near(g.silhouette[1].x, 0) && near(g.silhouette[1].y, -0.9 * s));
+	assert.ok(near(g.silhouette[2].x, s) && near(g.silhouette[2].y, 0.6 * s));
+	// 阴影面＝[主峰, 山脊脚(右坡内), 右基点]
+	assert.equal(g.shadow.length, 3);
+	assert.ok(near(g.shadow[0].x, 0) && near(g.shadow[0].y, -0.9 * s));
+	assert.ok(g.shadow[1].x > 0 && g.shadow[1].x < s && near(g.shadow[1].y, 0.6 * s));
+	// 雪顶＝[主峰, 左雪线, …锯齿雪舌, 右雪线]；雪线两端 y 相同、x 对称；中间锯齿交替上下
+	assert.equal(g.snow.length, 8);
+	assert.ok(near(g.snow[0].x, 0) && near(g.snow[0].y, -0.9 * s));
+	assert.ok(near(g.snow[1].x, -g.snow[7].x) && near(g.snow[1].y, g.snow[7].y));
+	assert.ok(g.snow[1].y > -0.9 * s && g.snow[1].y < 0);
+	// 雪线端点恰落两坡上：左坡 x = −s＋t·s，t=(y−0.6s)/(−1.5s)（hw=0.367s 为三位小数取整→容差 0.01s）
+	const t = (g.snow[1].y - 0.6 * s) / (-1.5 * s);
+	assert.ok(Math.abs(-(1 - t) * s - g.snow[1].x) < 0.01 * s);
+	// 山脊线＝[主峰, 山脊脚]（与阴影面共用顶点）
+	assert.equal(g.ridge.length, 2);
+	assert.ok(near(g.ridge[0].x, g.shadow[0].x) && near(g.ridge[0].y, g.shadow[0].y));
+	assert.ok(near(g.ridge[1].x, g.shadow[1].x) && near(g.ridge[1].y, g.shadow[1].y));
 });
