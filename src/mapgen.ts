@@ -1,13 +1,15 @@
 // v0.4.25+ 世界地图面板：程序化地图生成器（移植自 fantasy-map-editor js/mapgen.js）。
-// 全链路：噪声高度图 → 海洋掩码/内陆湖填充 → Marching Squares 海岸线 → 最远点采样国家种子 →
-// 地形成本 Dijkstra（或域扭曲 Voronoi）国界划分 → 国家/海岸线/国名/城市/山脉/河流/岛屿/波纹/罗盘图例。
-// 另含拖动国家后的边界重算（redivideCountry：面积守恒＋弹性接触＋碎块桥接＋海岸线重提）
+// 全链路：噪声高度图 → 海洋掩码/内陆湖填充 → 陆块轮廓 → 最远点采样国家种子 →
+// 地形成本 Dijkstra（或域扭曲 Voronoi）国界划分 → 国家/国名/城市/山脉/河流/岛屿/波纹/罗盘图例。
+// v0.4.26+ 起**不再单独绘制海岸线**（用户拍板＝没有陆地的地方就是海洋、海陆交界天然就是海岸线）：
+// 海洋底色＋国家色块的边缘即海岸线视觉，少一层描边对象、删国家也不再残留旧轮廓。
+// 另含拖动国家后的边界重算（redivideCountry：面积守恒＋弹性接触＋碎块桥接）
 // 与手绘区域转正（promoteRegionToCountry）。无 DOM 依赖——node 单测可跑（mapgen.test.ts）。
 
 import { legendBoxSize, legendEntries } from "./map_legend";
 import { chaikinSmooth, clamp, dist, makeRng, PerlinNoise, pointInPolygon, polygonArea, polygonCentroid, simplifyPolyline, uid } from "./map_utils";
 import { COUNTRY_COLORS, RIVER_COLOR, regionType } from "./map_types";
-import type { MapObject, MapPoint, MapPolygonObj } from "./map_types";
+import type { MapObject, MapPoint, MapPolygonObj, RegionType } from "./map_types";
 import type { MapState } from "./map_state";
 
 /**
@@ -213,12 +215,11 @@ export class MapGen {
 
 		const L_BG = this.layerId("layer_bg");
 		const L_TERRAIN = this.layerId("layer_terrain");
-		const L_BORDER = this.layerId("layer_border");
 		const L_LABEL = this.layerId("layer_label");
 
 		/* ---------- 0. 海洋底色 ---------- */
 		// 铺满画布的海域多边形放在场景最底部：陆地国家色块盖在上面，
-		// 露出的部分即海洋，与海岸线自动吻合，无需额外计算
+		// 露出的部分即海洋——海陆交界天然就是海岸线（v0.4.26+ 不再单独绘制海岸线对象）
 		if (gen.ocean) {
 			const sea = regionType("sea");
 			this.st.addObject({
@@ -359,7 +360,7 @@ export class MapGen {
 			}
 
 			// 强制恢复边缘洋边距：膨胀封锁可能把贴岸的窄水条误判为内陆湖，
-			// 而边缘 border 格禁止为陆，保证海岸线不贴近画布边缘
+			// 而边缘 border 格禁止为陆，保证陆地不贴近画布边缘（四周留海洋边距）
 			for (let gy = 0; gy < gh; gy++) {
 				for (let gx = 0; gx < gw; gx++) {
 					if (gx < border || gy < border || gx >= gw - border || gy >= gh - border) {
@@ -370,18 +371,13 @@ export class MapGen {
 			}
 		}
 
-		/* ---------- 3. 海岸线轮廓（平滑高度场等值线） ---------- */
-		// 保留全部陆块轮廓：大块 → 海岸线；小块（低于海岸线阈值）→ 近海岛屿候选
+		/* ---------- 3. 陆块轮廓（平滑高度场等值线；近海岛屿候选用） ---------- */
+		// v0.4.26+ 海岸线对象已废（海陆交界即海岸线）：轮廓提取只服务第 11.5 步的近海岛屿候选
 		const allContours: ContourArea[] = contourField(height, gw, gh, seaLevel).map((c) => ({ pts: c, area: polygonArea(c) }));
-		const coastContours = allContours
-			.filter((c) => c.area > gw * gh * 0.002)
-			.sort((a, b) => b.area - a.area)
-			.slice(0, 6);
 
 		// 转换为世界坐标 → 平滑 → 简化（控制顶点数）
 		const toWorld = (pts: MapPoint[]): MapPoint[] => pts.map((p) => ({ x: p.x * cell, y: p.y * cell }));
 		const smoothPoly = (pts: MapPoint[]): MapPoint[] => simplifyPolyline(chaikinSmooth(toWorld(pts), 2), 2);
-		const coastPolys = coastContours.map((c) => smoothPoly(c.pts));
 
 		/* ---------- 4. 国家种子点（最远点采样） ---------- */
 		const nCountries = gen.countryCount;
@@ -559,6 +555,7 @@ export class MapGen {
 
 		/* ---------- 6. 提取每个国家的轮廓 ---------- */
 		const countries: GenCountry[] = [];
+		const usedCountryNames = new Set<string>(); // v0.4.26+ 国名去重登记（未命名/未命名2/…序号区分）
 		for (let s = 0; s < activeSeeds.length; s++) {
 			const mask = countryMask[s];
 			const contours = contourField(mask, gw, gh, 0.5)
@@ -577,7 +574,7 @@ export class MapGen {
 				polys,
 				centroid,
 				color: COUNTRY_COLORS[s % COUNTRY_COLORS.length],
-				name: this.countryName(rng),
+				name: this.nextCountryName(usedCountryNames), // v0.4.26+ 用户要求：生成国家默认「未命名」、重复加序号
 			});
 		}
 
@@ -589,27 +586,14 @@ export class MapGen {
 					layerId: L_TERRAIN,
 					points: poly,
 					fill: country.color,
-					stroke: "rgba(61,50,38,0.55)",
+					stroke: "none", // v0.4.25+ 应要求：国家色块无轮廓（v0.4.26+ 海岸线对象已废：色块边缘即海岸线视觉）
 					strokeWidth: 1.5,
 					country: country.name,
 				});
 			}
 		}
 
-		/* ---------- 8. 海岸线 ---------- */
-		for (const poly of coastPolys) {
-			this.st.addObject({
-				type: "polygon",
-				layerId: L_BORDER,
-				points: poly,
-				fill: "none",
-				stroke: "#4a3b28",
-				strokeWidth: 2.5,
-				coast: true, // 标记：拖动国家后据此重算海岸线
-			});
-		}
-
-		/* ---------- 9. 国家名称 ---------- */
+		/* ---------- 8. 国家名称 ---------- */
 		for (const country of countries) {
 			this.st.addObject({
 				type: "text",
@@ -624,7 +608,7 @@ export class MapGen {
 			});
 		}
 
-		/* ---------- 10. 城市 ---------- */
+		/* ---------- 9. 城市 ---------- */
 		const usedNames = new Set<string>();
 		for (const country of countries) {
 			const nCities = 2 + Math.floor(rng() * 3);
@@ -648,32 +632,32 @@ export class MapGen {
 			}
 		}
 
-		/* ---------- 11. 山脉 ---------- */
+		/* ---------- 10. 山脉 ---------- */
 		if (gen.mountains) {
 			this.placeMountains(height, gw, gh, cell, landMask, seaLevel, rng, L_TERRAIN);
 		}
 
-		/* ---------- 12. 河流 ---------- */
+		/* ---------- 11. 河流 ---------- */
 		if (gen.rivers) {
 			this.placeRivers(height, gw, gh, cell, landMask, seaLevel, rng, L_TERRAIN);
 		}
 
-		/* ---------- 12.5 近海岛屿 ---------- */
-		// 岛屿 = 自然形成的小陆块（面积低于海岸线阈值）+ 近海补足的有机小岛；
+		/* ---------- 11.5 近海岛屿 ---------- */
+		// 岛屿 = 自然形成的小陆块（面积低于大陆阈值）+ 近海补足的有机小岛；
 		// 归属最近的国家、使用该国颜色（图例自动并入国家条目）；
 		// 标记 island：拖动国家时随国家刚性移动，不参与边界重划重提取；
 		// 放在波纹/装饰之前并把格子写回 landMask → 罗盘/图例/波纹自动避开岛屿
 		if (gen.islands && countries.length) {
 			const IW = gw * cell;
 			const IH = gh * cell;
-			const coastThresh = gw * gh * 0.002;
+			const islandMaxArea = gw * gh * 0.002; // 小陆块阈值（超过＝大陆、不足＝岛屿候选）
 			const MIN_ISLAND = 16; // 小于此面积为噪声碎块
 			const drawnPolys = doc.objects.filter((o): o is MapPolygonObj => o.type === "polygon" && !!o.country);
 			const islands: Array<{ pts: MapPoint[]; ctr: MapPoint; r: number }> = [];
 
 			// 1) 自然小陆块（跳过已被国家填充覆盖的飞地）
 			const cand = allContours
-				.filter((c) => c.area >= MIN_ISLAND && c.area <= coastThresh)
+				.filter((c) => c.area >= MIN_ISLAND && c.area <= islandMaxArea)
 				.sort((a, b) => b.area - a.area)
 				.map((c) => {
 					const pts = smoothPoly(c.pts);
@@ -756,7 +740,7 @@ export class MapGen {
 					layerId: L_TERRAIN,
 					points: isl.pts,
 					fill: best.color,
-					stroke: "rgba(61,50,38,0.55)",
+					stroke: "none", // v0.4.25+ 应要求：国家色块无轮廓（岛屿归属国家、同口径）
 					strokeWidth: 1.5,
 					country: best.name,
 					island: true,
@@ -782,10 +766,10 @@ export class MapGen {
 			}
 		}
 
-		/* ---------- 13. 海洋波纹 ---------- */
+		/* ---------- 12. 海洋波纹 ---------- */
 		this.placeWaves(gw, gh, cell, landMask, rng, L_BG);
 
-		/* ---------- 14. 罗盘与图例装饰 ---------- */
+		/* ---------- 13. 罗盘与图例装饰 ---------- */
 		if (gen.decor) {
 			this.placeDecorations(gw, gh, cell, landMask, L_LABEL);
 		}
@@ -794,6 +778,42 @@ export class MapGen {
 	}
 
 	/* ============ 拖动国家后：在新位置重算边界 ============ */
+
+	/** 建覆盖「基础画布 ∪ 全部给定环并集」的光栅网格（redivideCountry 用）：
+	 *  原点对齐格子边界（≤ 内容范围）、四周各留 2 格余量；格子总数超预算时逐级加大格子（边界精度下降但不会卡死） */
+	private fitContentGrid(rings: MapPoint[][]): { cell: number; gw: number; gh: number; ox: number; oy: number } {
+		const doc = this.st.doc;
+		let x0 = 0;
+		let y0 = 0;
+		let x1 = doc.canvasWidth;
+		let y1 = doc.canvasHeight;
+		for (const ring of rings) {
+			for (const p of ring) {
+				if (p.x < x0) x0 = p.x;
+				if (p.y < y0) y0 = p.y;
+				if (p.x > x1) x1 = p.x;
+				if (p.y > y1) y1 = p.y;
+			}
+		}
+		let cell = 5;
+		let gw = 0;
+		let gh = 0;
+		let ox = 0;
+		let oy = 0;
+		const fit = (): void => {
+			ox = Math.floor((x0 - cell * 2) / cell) * cell;
+			oy = Math.floor((y0 - cell * 2) / cell) * cell;
+			gw = Math.ceil((x1 + cell * 2 - ox) / cell);
+			gh = Math.ceil((y1 + cell * 2 - oy) / cell);
+		};
+		fit();
+		const CELL_BUDGET = 400000;
+		while (gw * gh > CELL_BUDGET && cell < 1280) {
+			cell *= 2;
+			fit();
+		}
+		return { cell, gw, gh, ox, oy };
+	}
 
 	/**
 	 * 把一个拖动到新位置的国家重新纳入划分（面积守恒语义）：
@@ -805,7 +825,8 @@ export class MapGen {
 	 *     拖动距离 < elasticContactPx 时，腾空中与邻国相接的条带划给邻国
 	 *     （边界弹性跟随、相接处不裂开）；≥ 阈值才让相接部分出现海洋
 	 *  4. 被拖国家永不重提取（保留刚性平移的多边形，区域大小不变）；
-	 *     格子集合有变化的其它国家重提轮廓、原位替换场景对象；海岸线按并集重提
+	 *     格子集合有变化的其它国家重提轮廓、原位替换场景对象
+	 *     （v0.4.26+ 海岸线对象已废：原「海岸线按并集重提」步骤移除）
 	 * @param name 被拖动国家名
 	 * @param oldPolys 拖动前该国所有多边形的 points（mousedown 时捕获）
 	 * @returns ok=false 表示形状退化（无有效多边形），调用方应还原
@@ -828,42 +849,10 @@ export class MapGen {
 
 		// 2. 网格覆盖并集（基础画布 ∪ 所有国家多边形 ∪ 拖动前位置）：
 		//    把国家拖出原画布时，网格随之扩张，边界重算不再局限于旧画布
-		let x0 = 0;
-		let y0 = 0;
-		let x1 = doc.canvasWidth;
-		let y1 = doc.canvasHeight;
-		const grow = (rings: MapPoint[][] | undefined): void => {
-			for (const ring of rings || []) {
-				for (const p of ring) {
-					if (p.x < x0) x0 = p.x;
-					if (p.y < y0) y0 = p.y;
-					if (p.x > x1) x1 = p.x;
-					if (p.y > y1) y1 = p.y;
-				}
-			}
-		};
-		for (const rings of polysOf.values()) grow(rings);
-		grow(oldPolys);
-
-		let cell = 5;
-		let gw = 0;
-		let gh = 0;
-		let ox = 0;
-		let oy = 0;
-		const fitGrid = (): void => {
-			// 原点对齐格子边界（≤ 内容范围），四周各留 2 格余量
-			ox = Math.floor((x0 - cell * 2) / cell) * cell;
-			oy = Math.floor((y0 - cell * 2) / cell) * cell;
-			gw = Math.ceil((x1 + cell * 2 - ox) / cell);
-			gh = Math.ceil((y1 + cell * 2 - oy) / cell);
-		};
-		fitGrid();
-		// 极端拖拽防护：格子总数超预算时逐级加大格子（边界精度下降但不会卡死）
-		const CELL_BUDGET = 400000;
-		while (gw * gh > CELL_BUDGET && cell < 1280) {
-			cell *= 2;
-			fitGrid();
-		}
+		const allRings: MapPoint[][] = [];
+		for (const rings of polysOf.values()) allRings.push(...rings);
+		allRings.push(...oldPolys);
+		const { cell, gw, gh, ox, oy } = this.fitContentGrid(allRings);
 		const N = gw * gh;
 
 		// 3. 光栅化各国（被拖动国家用捕获的旧位置 + 当前新位置分别处理）
@@ -898,7 +887,7 @@ export class MapGen {
 		//     （用户确认的语义）。例外——短距离分离的「弹性接触」：
 		//     拖动距离 < 阈值时，腾空中与邻国相接的条带划给邻国
 		//     （邻国边界弹性跟随、保持接触，相接部分不出现海洋）；
-		//     面向开阔海洋的腾空格仍留作海洋（海岸线后退不受此限制）。
+		//     面向开阔海洋的腾空格仍留作海洋。
 		//     超过阈值则条带全部变海洋——相接部分此时才裂开。
 		const dragDist = this.dragDistancePx(oldPolys, polysOf.get(name));
 		const elasticPx = doc.elasticContactPx != null ? doc.elasticContactPx : ELASTIC_CONTACT_PX;
@@ -917,8 +906,6 @@ export class MapGen {
 			}
 			if (diff) changed.push(k);
 		}
-		// 注意：不再因 changed 为空而提前返回——远距离拖动时 changed 为空，
-		// 但仍需走到第 8 步重提海岸线（旧领地已变为海洋）
 
 		// 7. 重提有变化国家的轮廓，原位替换场景对象（保持绘制顺序）
 		//    - 被拖动国家永不重提取：其最终格子恒等于刚性平移结果，重提取只会把
@@ -955,7 +942,7 @@ export class MapGen {
 			// 桥接不上的碎块（被被拖国家领土或腾空区隔开）原样保留为飞地，不删除。
 			const rBridge = Math.min(6, Math.max(2, Math.round(20 / cell)));
 			this.bridgeFragments(mask, final, gw, gh, rBridge);
-			// 桥接格写回归属网格（海洋 → 本国），海岸线重提才能跟上新形状
+			// 桥接格写回归属网格（海洋 → 本国），重提的轮廓才能跟上新形状
 			for (let i = 0; i < N; i++) if (mask[i] && final[i] === -1) final[i] = k;
 
 			// 碎块不再删除：仅滤掉单格噪点；也不再 slice(0,3) 截断——
@@ -979,7 +966,7 @@ export class MapGen {
 				: {
 						layerId: L_TERRAIN,
 						fill: COUNTRY_COLORS[k % COUNTRY_COLORS.length],
-						stroke: "rgba(61,50,38,0.55)",
+						stroke: "none", // v0.4.25+ 应要求：国家色块无轮廓（与自动生成同口径）
 						strokeWidth: 1.5,
 					};
 
@@ -1004,31 +991,8 @@ export class MapGen {
 			doc.objects.splice(insertAt, 0, ...inserted);
 		}
 
-		// 8. 海岸线按所有国家的并集重提（并集不变则保留原样）
-		//    空缺地变海洋后并集必然变化，这里统一重提，让海岸线跟到新的陆地分布。
-		//    注意：「拖动前的并集」对被拖国家必须用旧位置 oldPolys 光栅化——
-		//    masks[kMoved] 是拖动后的新位置，若用它，unionBefore 会漏掉整个腾空区域，
-		//    unionChanged 就只剩「旧位置与邻国重叠细缝」（常为 0），导致海岸线重提被
-		//    错误跳过、旧海岸线（国家边界轮廓）滞留原地不随国家移动（时走时不走）。
-		let unionChanged = false;
-		{
-			const unionBefore = new Uint8Array(N);
-			const oldMaskU = new Uint8Array(N);
-			this.rasterizePolys(oldPolys, oldMaskU, gw, gh, cell, ox, oy);
-			for (let k = 0; k < names.length; k++) {
-				const m = k === kMoved ? oldMaskU : masks[k];
-				for (let i = 0; i < N; i++) if (m[i]) unionBefore[i] = 1;
-			}
-			const unionAfter = new Uint8Array(N);
-			for (let i = 0; i < N; i++) if (final[i] >= 0) unionAfter[i] = 1;
-			for (let i = 0; i < N; i++) {
-				if (unionBefore[i] !== unionAfter[i]) {
-					unionChanged = true;
-					break;
-				}
-			}
-		}
-		if (unionChanged) this.reextractCoast(final, gw, gh, cell, ox, oy);
+		// v0.4.26+ 海岸线对象已废（海陆交界即海岸线）：原第 8 步「海岸线按并集重提」移除——
+		// 腾空领地变海洋后国家色块边缘自然就是新海岸线，无需重提描边对象
 
 		return { ok: true, changed: changed.length };
 	}
@@ -1280,53 +1244,23 @@ export class MapGen {
 		return null;
 	}
 
-	/** 从归属网格的并集重提海岸线，替换带海岸标记的对象 */
-	private reextractCoast(finalGrid: Int32Array, gw: number, gh: number, cell: number, ox = 0, oy = 0): void {
-		const doc = this.st.doc;
-		const union = new Uint8Array(gw * gh);
-		for (let i = 0; i < union.length; i++) union[i] = finalGrid[i] >= 0 ? 1 : 0;
-
-		const contours = contourField(union, gw, gh, 0.5)
-			.map((c) => ({ pts: c, area: polygonArea(c) }))
-			.filter((c) => c.area > gw * gh * 0.002)
-			.sort((a, b) => b.area - a.area)
-			.slice(0, 6);
-
-		const oldCoasts = doc.objects.filter((o): o is MapPolygonObj => o.type === "polygon" && !!o.coast);
-		if (!oldCoasts.length) return; // 无海岸线标记（旧工程文件）→ 不动
-		const proto = oldCoasts[0];
-		const style = { layerId: proto.layerId, stroke: proto.stroke, strokeWidth: proto.strokeWidth };
-		const firstIdx = doc.objects.indexOf(proto);
-
-		doc.objects = doc.objects.filter((o) => !(o.type === "polygon" && o.coast));
-		if (!contours.length) return;
-
-		const toWorld = (pts: MapPoint[]): MapPoint[] => pts.map((p) => ({ x: ox + p.x * cell, y: oy + p.y * cell }));
-		const insertAt = firstIdx >= 0 ? Math.min(firstIdx, doc.objects.length) : doc.objects.length;
-		const inserted: MapPolygonObj[] = contours.map((c) => ({
-			id: uid(),
-			type: "polygon" as const,
-			layerId: style.layerId,
-			stroke: style.stroke,
-			strokeWidth: style.strokeWidth,
-			points: simplifyPolyline(chaikinSmooth(toWorld(c.pts), 2), 2),
-			fill: "none",
-			coast: true,
-		}));
-		doc.objects.splice(insertAt, 0, ...inserted);
-	}
-
 	/* ============ 生成辅助 ============ */
 
 	/** 国名生成（前缀＋可选中缀＋后缀，源工程词库原样移植） */
-	private countryName(rng: () => number): string {
-		const pre = ["埃", "卡", "贝", "洛", "萨", "瓦", "达", "莫", "瑟", "艾", "伽", "希"];
-		const mid = ["尔", "兰", "多", "亚", "尼亚", "斯塔", "迪亚", "泽", "利亚"];
-		const suf = ["王国", "公国", "帝国", "共和国", "联邦", "汗国", "领", "邦联"];
-		const s = suf[Math.floor(rng() * suf.length)];
-		let name = pre[Math.floor(rng() * pre.length)];
-		if (rng() > 0.4) name += mid[Math.floor(rng() * mid.length)];
-		return name + s;
+	/**
+	 * v0.4.26+ 国名命名（用户要求「生成国家时默认使用未命名；重复的未命名在后面加序号区分」）：
+	 * 首个＝「未命名」、其后依次「未命名2」「未命名3」…（跳过已用名）；用过的名字登记进 used 集合。
+	 * 生成（generate）与转正（promoteRegionToCountry）共用；旧随机译名词库已废。
+	 */
+	private nextCountryName(used: Set<string>): string {
+		let name = "未命名";
+		let i = 2;
+		while (used.has(name)) {
+			name = "未命名" + String(i);
+			i++;
+		}
+		used.add(name);
+		return name;
 	}
 
 	/** 城市名生成（字＋地貌＋可选后缀，源工程词库原样移植） */
@@ -1647,12 +1581,8 @@ export class MapGen {
 				if (o.fill && o.fill !== "none") usedFills.add(o.fill);
 			}
 		}
-		let name: string | null = null;
-		for (let i = 0; i < 60 && !name; i++) {
-			const cand = this.countryName(Math.random);
-			if (!existingNames.has(cand)) name = cand;
-		}
-		if (!name) name = this.countryName(Math.random) + "·" + (existingNames.size + 1);
+		// v0.4.26+ 转正国名（用户要求）＝默认「未命名」、重复加序号（与生成同一命名函数；旧随机译名已废）
+		const name = this.nextCountryName(existingNames);
 		const color = COUNTRY_COLORS.find((c) => !usedFills.has(c)) || COUNTRY_COLORS[existingNames.size % COUNTRY_COLORS.length];
 
 		// 转正：path → polygon、去掉区域/手绘标记、国家色块样式。
@@ -1673,7 +1603,7 @@ export class MapGen {
 		poly.label = undefined;
 		poly.dash = null;
 		poly.fill = color;
-		poly.stroke = "rgba(61,50,38,0.55)";
+		poly.stroke = "none"; // v0.4.25+ 应要求：国家色块无轮廓（与自动生成同口径）
 		poly.strokeWidth = 1.5;
 		poly.country = name;
 
@@ -1692,5 +1622,73 @@ export class MapGen {
 			align: "center",
 		});
 		return name;
+	}
+
+	/**
+	 * v0.4.26+ 国家降级为区域（用户反馈「类型改成国家后无法再修改类型」＝promoteRegionToCountry 的逆操作）：
+	 *  选中多边形去掉国家/岛屿标记（**只降级选中的这一块**——同国其它色块/岛屿不受影响）、
+	 *  套用目标区域类型样式（region/dash/fill/stroke＝none/strokeWidth，与绘制同口径）；
+	 *  该国**不再有任何其它色块**时顺带删除国名标注（恰等于国名的文字；用户改名过的文字是另一对象、不误删）。
+	 * 就地变更、不压撤销栈（调用方先 pushUndo）。返回 false＝入参不是带国家标记的多边形。
+	 */
+	demoteCountryToRegion(obj: MapObject, target: RegionType): boolean {
+		if (obj.type !== "polygon" || !obj.country) return false;
+		const name = obj.country;
+		// 国名标注只在「该国最后一块色块被降级」时删除（多块国家降级其中一块＝国还在、标注保留）
+		const hasOthers = this.st.doc.objects.some((o) => o !== obj && o.type === "polygon" && o.country === name);
+		if (!hasOthers) {
+			this.st.doc.objects = this.st.doc.objects.filter((o) => !(o.type === "text" && o.text === name));
+		}
+		obj.country = undefined;
+		obj.island = undefined;
+		obj.attached = undefined; // v0.4.26+ 归属标注随降级清除（残留会落盘无主的「标记=归属」）
+		obj.region = target.id;
+		obj.label = undefined;
+		obj.dash = target.dash;
+		obj.fill = target.fill;
+		obj.stroke = "none"; // v0.4.25+ 应要求：区域形状无边界轮廓（与绘制同口径）
+		obj.strokeWidth = target.strokeWidth;
+		return true;
+	}
+
+	/**
+	 * v0.4.26+ 国名标注自愈（用户要求「如果地图上没有某个国家的名字的文字，就在国家的中心靠上的位置创建一个」）：
+	 * 扫描全部国家（带 country 标记的多边形；归属标注块 attached 不算国家）——某国名缺对应文字标注
+	 * （名字被橡皮擦/Delete 删掉、或旧地图数据本就缺失）时，在该国**主体色块（大陆优先、面积最大）
+	 * 质心上方 30px** 补建一条，样式与自动生成/转正完全一致。返回补建条数（0＝所有国家都有名字；
+	 * 调用方据此决定是否 render/落盘）。addObject 不压撤销栈——载入后自愈属一致性修复、不是用户手势。
+	 */
+	ensureCountryLabels(): number {
+		const st = this.st;
+		let created = 0;
+		const seen = new Set<string>();
+		for (const o of st.doc.objects) {
+			if (o.type !== "polygon" || !o.country || o.attached) continue;
+			const name = o.country;
+			if (seen.has(name)) continue;
+			seen.add(name);
+			if (st.doc.objects.some((t) => t.type === "text" && t.text === name)) continue; // 已有名字文字
+			// 国家色块（归属标注除外）：大陆（非岛屿）优先、取面积最大者的质心
+			const polys = st.doc.objects.filter((p): p is MapPolygonObj => p.type === "polygon" && p.country === name && !p.attached);
+			if (!polys.length) continue;
+			const mainland = polys.filter((p) => !p.island);
+			const pool = mainland.length ? mainland : polys;
+			let main = pool[0];
+			for (const p of pool) if (polygonArea(p.points) > polygonArea(main.points)) main = p;
+			const c = polygonCentroid(main.points);
+			st.addObject({
+				type: "text",
+				layerId: this.layerId("layer_label"),
+				x: c.x,
+				y: c.y - 30,
+				text: name,
+				fontSize: 22,
+				fill: "#3d3226",
+				halo: true,
+				align: "center",
+			});
+			created++;
+		}
+		return created;
 	}
 }

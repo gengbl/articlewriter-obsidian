@@ -1,4 +1,6 @@
-// v0.4.25+ 世界地图面板：《案头资料/世界地图.md》的解析与格式化（纯函数，node 单测可跑）。
+// v0.4.25+ 世界地图面板：地图数据的解析与格式化（纯函数，node 单测可跑）。
+// 存储位（v0.4.25+ 起）＝书级《案头资料/场景.md》「## @世界地图」段（《世界地图.md》已废除、旧文件自动迁移）：
+// formatMapSection 把整份文档降级为段内文（H1 去掉、`## ` 段标题→`### `）；extractMapSection/upsertMapSection 负责段提取/替换/追加。
 // 格式＝用户确认的「场景属性行风格」变体：H1＋画布属性行＋三个 H2 段（生成参数/图层/对象）；
 // 对象一行一个：首段 `类型[：名称]`，其后 `键=值` 以「；」分隔；顶点＝空格分隔的 `x,y` 对（取整）。
 // 设计要点：
@@ -208,29 +210,37 @@ function parseObjectLine(line: string, layerIdByName: Record<string, string>, fa
 		if (points.length < 2) return null;
 		const regionKey = get("类型");
 		const ocean = flags.has("海洋") || head === "海洋";
+		// v0.4.26+ 海岸线系统移除（用户拍板＝海陆交界天然就是海岸线、不再单独绘制）：
+		// 存量文档里的旧海岸线行（头部词「海岸线」/标记=海岸）解析时一律丢弃＝自动迁移
 		const coast = flags.has("海岸") || flags.has("海岸线") || head === "海岸线";
+		if (coast) return null;
 		const island = flags.has("岛屿") || flags.has("小岛") || flags.has("飞地");
 		const country = get("国家") || (head === "国家" ? headName : "");
 		const fillText = get("填充");
+		const scenePoly = !!(get("场景") || "").trim(); // v0.4.25+ 场景同步多边形＝与手绘区域同等待遇（无轮廓）
 		const obj: MapPolygonObj = {
 			type: "polygon",
 			id: uid(),
 			layerId,
 			points,
-			fill: fillText || (ocean ? regionType("sea").fill : coast ? "none" : regionKey ? regionType(regionIdFromName(regionKey)).fill : "#8fae6a"),
-			stroke: get("描边") || (coast ? "#4a3b28" : "#3d3226"),
-			strokeWidth: parseNum(get("线宽") || "") ?? (coast ? 2.5 : 2),
+			fill: fillText || (ocean ? regionType("sea").fill : regionKey ? regionType(regionIdFromName(regionKey)).fill : "#8fae6a"),
+			// v0.4.25+ 应要求：国家/区域/场景同步步块一律无轮廓（描边强制 "none"，落盘旧描边也剥掉＝存量地图打开即生效；填充 none＝只要轮廓线的除外）
+			stroke:
+				country || ((regionKey || scenePoly) && (fillText || "") !== "none")
+					? "none"
+					: get("描边") || "#3d3226",
+			strokeWidth: parseNum(get("线宽") || "") ?? 2,
 		};
 		if (dash) obj.dash = dash;
 		if (regionKey) obj.region = regionIdFromName(regionKey);
 		if (country) obj.country = country;
 		if (headName && head !== "国家") obj.label = sanitizeInline(headName);
 		if (ocean) obj.ocean = true;
-		if (coast) obj.coast = true;
 		if (island) obj.island = true;
+		if (flags.has("归属")) obj.attached = true; // v0.4.26+ 归属标注（与「国家=」配对往返）
 		const sceneMark = get("场景"); // v0.4.25+ 场景导入标记（幂等重导入按 scene_id 找对象）
 		if (sceneMark && sceneMark.trim()) obj.scene = sceneMark.trim();
-		const parentMark = get("父场景"); // v0.4.25+ 场景父级（同级碰撞判定：仅同父兄弟互碰）
+		const parentMark = get("父场景"); // v0.4.25+ 场景父级（层级随动；v0.4.26+ 碰撞排除被拖对象的后代）
 		if (parentMark && parentMark.trim()) obj.sceneParent = parentMark.trim();
 		return obj;
 	}
@@ -239,18 +249,23 @@ function parseObjectLine(line: string, layerIdByName: Record<string, string>, fa
 		const points = parsePoints(get("顶点") || "");
 		if (points.length < 2) return null;
 		const isRiver = head === "河流" || get("描边") === RIVER_COLOR;
+		const closedPath = parseBool(get("闭合") || "");
+		const regionKey = get("类型");
 		const obj: MapPathObj = {
 			type: "path",
 			id: uid(),
 			layerId,
 			points,
-			closed: parseBool(get("闭合") || ""),
+			closed: closedPath,
 			fill: get("填充") || "none",
-			stroke: get("描边") || (isRiver ? RIVER_COLOR : "#3d3226"),
+			// v0.4.25+ 应要求：闭合区域无边界轮廓（noFill 闭合＝只要轮廓线的除外；存量地图打开即生效）
+			stroke:
+				closedPath && regionKey && (get("填充") || "none") !== "none"
+					? "none"
+					: get("描边") || (isRiver ? RIVER_COLOR : "#3d3226"),
 			strokeWidth: parseNum(get("线宽") || "") ?? 2,
 		};
 		if (dash) obj.dash = dash;
-		const regionKey = get("类型");
 		if (regionKey) obj.region = regionIdFromName(regionKey);
 		if (flags.has("手绘") || head === "手绘线") obj.hand = true;
 		if (flags.has("曲线")) obj.smoothed = true;
@@ -365,7 +380,7 @@ export function parseMapDoc(text: string): MapDoc | null {
 	for (const raw of lines) {
 		const line = raw.trim();
 		if (!line) continue;
-		const h2 = /^##\s+(.+)$/.exec(line);
+		const h2 = /^#{2,3}\s+(.+)$/.exec(line); // v0.4.25+ 兼容 ###：地图数据内嵌《场景.md》「## @世界地图」段时标题降级为 ###（h2Blocks 裸切分会把 ## 行当场景标题）
 		if (h2) {
 			section = h2[1].trim();
 			if (section === "生成参数" || section === "图层" || section === "对象") sawSection = true;
@@ -465,10 +480,9 @@ function formatObjectLine(obj: MapObject, layerNameOf: (id: string) => string | 
 	if (obj.type === "polygon") {
 		const marks: string[] = [];
 		if (obj.ocean) marks.push("海洋");
-		if (obj.coast) marks.push("海岸");
 		if (obj.island) marks.push("岛屿");
+		if (obj.attached) marks.push("归属"); // v0.4.26+ 归属标注（纯属性：不随国拖动/改色、保持自己的颜色）
 		if (obj.ocean) segs.push("海洋");
-		else if (obj.coast) segs.push("海岸线");
 		else if (obj.country) segs.push("国家：" + obj.country);
 		else if (obj.region && obj.region !== "country") segs.push(obj.label ? "区域：" + obj.label : "区域");
 		else segs.push(obj.label ? "多边形：" + obj.label : "多边形");
@@ -481,7 +495,7 @@ function formatObjectLine(obj: MapObject, layerNameOf: (id: string) => string | 
 		if (obj.country) segs.push("国家=" + obj.country);
 		for (const m of marks) segs.push("标记=" + m);
 		if (obj.scene && !obj.scene.includes("；")) segs.push("场景=" + obj.scene); // v0.4.25+ 场景导入标记（含分段符的 id 导入侧已拒收，此处兜底防写坏行）
-		if (obj.sceneParent && !obj.sceneParent.includes("；")) segs.push("父场景=" + obj.sceneParent); // v0.4.25+ 场景父级（同级碰撞判定；同兜底防写坏行）
+		if (obj.sceneParent && !obj.sceneParent.includes("；")) segs.push("父场景=" + obj.sceneParent); // v0.4.25+ 场景父级（层级随动；同兜底防写坏行）
 		segs.push("顶点=" + fmtPoints(obj.points));
 		return "- " + segs.join("；");
 	}
@@ -599,4 +613,50 @@ export function formatMapDoc(doc: MapDoc): string {
 		if (line) lines.push(line);
 	}
 	return lines.join("\n").replace(/\s+$/, "") + "\n";
+}
+
+// ---------- v0.4.25+ 《场景.md》内嵌地图数据段（《世界地图.md》彻底废除后的唯一存储位）----------
+
+/** 书级《案头资料/场景.md》里地图数据段的保留标题（`## ` 前缀 @ ＝场景面板解析器跳过；段内标题一律降级 ###，避免 h2Blocks 裸切分误判） */
+export const MAP_SECTION_TITLE = "@世界地图";
+
+/** MapDoc → 内嵌段正文（formatMapDoc 去 H1 主标题、`## ` 段标题降级 `### `；parseMapDoc 两级标题都收＝往返一致） */
+export function formatMapSection(doc: MapDoc): string {
+	const out: string[] = [];
+	for (const l of formatMapDoc(doc).split("\n")) {
+		if (/^#\s+/.test(l)) continue; // H1 主标题不嵌（段标题已是 ## @世界地图）
+		out.push(l.replace(/^##\s+/, "### "));
+	}
+	return out.join("\n").replace(/^\n+/, "").replace(/\s+$/, "") + "\n";
+}
+
+/** 从《场景.md》全文提取地图数据段正文（`## @世界地图` 之后、下一条 `## ` 标题或文末之前；### 行属段内）。无段/空段返回 null */
+export function extractMapSection(text: string): string | null {
+	const lines = String(text ?? "").split(/\r?\n/);
+	const start = lines.findIndex((l) => /^##\s+@世界地图\s*$/.test(l.trim()));
+	if (start < 0) return null;
+	let end = lines.length;
+	for (let i = start + 1; i < lines.length; i++) {
+		if (/^##\s+/.test(lines[i].trim())) { end = i; break; }
+	}
+	const body = lines.slice(start + 1, end).join("\n").replace(/^\n+/, "").replace(/\s+$/, "");
+	return body.trim() ? body : null;
+}
+
+/** 把地图数据段正文写回《场景.md》全文：已有段＝原位整段替换；无段＝文末追加（空文本按 "# 场景" 起底）。正文内的 `### ` 标题不影响切块 */
+export function upsertMapSection(text: string, body: string): string {
+	const src = String(text ?? "");
+	const lines = src.split(/\r?\n/);
+	const start = lines.findIndex((l) => /^##\s+@世界地图\s*$/.test(l.trim()));
+	const section = ["## " + MAP_SECTION_TITLE, "", ...body.replace(/\s+$/, "").split("\n"), ""];
+	if (start >= 0) {
+		let end = lines.length;
+		for (let i = start + 1; i < lines.length; i++) {
+			if (/^##\s+/.test(lines[i].trim())) { end = i; break; }
+		}
+		lines.splice(start, end - start, ...section);
+		return lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") + "\n";
+	}
+	const base = src.trim() ? src.replace(/\s+$/, "") : "# 场景";
+	return `${base}\n\n${section.join("\n")}`.replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") + "\n";
 }

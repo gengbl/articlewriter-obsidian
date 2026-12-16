@@ -9,12 +9,13 @@ import {
 	autoLayoutSceneMaps,
 	buildScenePolygons,
 	orderScenePolygons,
+	planSceneWriteBacks,
 	sceneFillFor,
 	SCENE_RECT_DEFAULT,
 	SCENE_REGION_PAD,
 	type MapSceneInput,
 } from "./map_scene_import";
-import { emptyMapDoc, type MapObject } from "./map_types";
+import { emptyMapDoc, type MapObject, type MapPolygonObj } from "./map_types";
 
 const W = 1600;
 const H = 1200;
@@ -138,7 +139,7 @@ void test("build：分段符拒收＋成环保护＋文字在质心＋写回清�
 	assert.equal(built.writes.length, 1);
 	assert.equal(built.writes[0].sceneId, "D");
 	assert.equal(built.writes[0].sourcePath, "书/场景.md");
-	assert.equal(built.writes[0].expectOld, null);
+	assert.ok(built.writes[0].mapX != null && built.writes[0].mapY != null); // v0.4.25+ 写回条目＝SceneFieldWrite（mapX/mapY 布点坐标）
 });
 
 void test("map_doc：scene 标记往返（多边形＋文字）", () => {
@@ -154,7 +155,7 @@ void test("map_doc：scene 标记往返（多边形＋文字）", () => {
 				{ x: 5, y: 10 },
 			],
 			fill: "#123456",
-			stroke: "#3d3226",
+			stroke: "none", // v0.4.25+ 场景多边形与手绘区域同等待遇＝无轮廓
 			strokeWidth: 1.5,
 			label: "山洞",
 			scene: "山洞",
@@ -247,3 +248,167 @@ void test("orderScenePolygons：祖父链深度排序＋环保护＋不足两个
 	doc.objects = [poly("only", "独苗")];
 	assert.equal(orderScenePolygons(doc), false);
 });
+
+// ---------- v0.4.25+ flush 写回规划（地图 → 《场景.md》条目） ----------
+
+/** 矩形场景多边形（中心＋尺寸；默认填充＝无地形无颜色时的默认色） */
+function sceneRect(cx: number, cy: number, w = 80, h = 60, fill = "#b8a888"): MapPolygonObj {
+	return {
+		type: "polygon",
+		id: "p1",
+		layerId: "layer_terrain",
+		points: [
+			{ x: cx - w / 2, y: cy - h / 2 },
+			{ x: cx + w / 2, y: cy - h / 2 },
+			{ x: cx + w / 2, y: cy + h / 2 },
+			{ x: cx - w / 2, y: cy + h / 2 },
+		],
+		fill,
+		stroke: "#3d3226",
+		strokeWidth: 1.5,
+		scene: "S1",
+		label: "S1",
+	};
+}
+
+void test("planSceneWriteBacks：无改动＝零写回；纯移动/形变都写显式边界（与手绘区域同构）", () => {
+	const rows: MapSceneInput[] = [{ sceneId: "S1", name: "S1", mapX: 400, mapY: 300, sourcePath: "书/场景.md" }];
+	const doc = emptyMapDoc();
+	doc.canvasWidth = W;
+	doc.canvasHeight = H;
+	// ① 与文件状态一致＝无写回（打开面板不产生落盘）
+	doc.objects = [sceneRect(400, 300)];
+	assert.deepEqual(planSceneWriteBacks(doc, rows), []);
+	// ② 纯移动（整体平移）＝写位置＋写边界（v0.4.25+ 用户拍板：显式边界是绝对坐标，
+	//    不写会在重载时按旧边界弹回；写入＝该场景迁移为手绘区域同构）
+	doc.objects = [sceneRect(500, 350)];
+	let writes = planSceneWriteBacks(doc, rows);
+	assert.equal(writes.length, 1);
+	assert.ok(Math.abs((writes[0].mapX ?? 0) - 500) < 0.01 && Math.abs((writes[0].mapY ?? 0) - 350) < 0.01);
+	assert.ok(writes[0].mapBoundary && writes[0].mapBoundary.length === 4, "纯移动＝写边界（迁移显式边界）");
+	assert.equal(writes[0].mapBoundary?.[0].x, 460);
+	// ③ 形变（虚线框放大/碰撞咬痕）＝写边界（顶点原样）
+	doc.objects = [sceneRect(500, 350, 120, 90)];
+	writes = planSceneWriteBacks(doc, rows);
+	assert.ok(writes[0].mapBoundary && writes[0].mapBoundary.length === 4, "形变＝写边界");
+	assert.equal(writes[0].mapBoundary?.[0].x, 440);
+});
+
+void test("planSceneWriteBacks：改名/文字位置/改色写回；地图上无对象＝不写回", () => {
+	const rows: MapSceneInput[] = [{ sceneId: "S1", name: "S1", mapX: 400, mapY: 300, sourcePath: "书/场景.md" }];
+	const doc = emptyMapDoc();
+	doc.canvasWidth = W;
+	doc.canvasHeight = H;
+	// 双击改名＋拖文字＋改填充色（一次写回三条字段）
+	doc.objects = [
+		{ ...sceneRect(400, 300), label: "新名字", fill: "#ff0000" },
+		{ type: "text", id: "t1", layerId: "layer_label", x: 410, y: 310, text: "新名字", fontSize: 14, fill: "#3d3226", halo: true, align: "center", scene: "S1" },
+	];
+	const writes = planSceneWriteBacks(doc, rows);
+	assert.equal(writes.length, 1);
+	assert.equal(writes[0].title, "新名字");
+	assert.ok(Math.abs((writes[0].mapTextX ?? 0) - 410) < 0.01 && Math.abs((writes[0].mapTextY ?? 0) - 310) < 0.01);
+	assert.equal(writes[0].color, "#ff0000");
+	// 地图上无该场景对象（未导入/已删）＝不写回
+	const doc2 = emptyMapDoc();
+	doc2.canvasWidth = W;
+	doc2.canvasHeight = H;
+	doc2.objects = [];
+	assert.deepEqual(planSceneWriteBacks(doc2, rows), []);
+});
+
+void test("planSceneWriteBacks：派生父场景形变/移动也写显式边界（v0.4.25+ 与手绘区域同构、咬痕不再被重算冲回）", () => {
+	const kidPts = [
+		{ x: 360, y: 270 },
+		{ x: 440, y: 270 },
+		{ x: 440, y: 330 },
+		{ x: 360, y: 330 },
+	];
+	const rows: MapSceneInput[] = [
+		{ sceneId: "P", name: "P", mapX: 400, mapY: 300, sourcePath: "书/场景.md" },
+		{ sceneId: "C", name: "C", mapX: 400, mapY: 300, parent: "P", sourcePath: "书/场景.md", mapBoundary: kidPts },
+	];
+	const doc = emptyMapDoc();
+	doc.canvasWidth = W;
+	doc.canvasHeight = H;
+	// 派生父矩形（文件态）＝子场景包围盒＋外扩；中心 (400,300)
+	const parentPts = (cx: number, cy: number) => {
+		const w = 80 + 2 * SCENE_REGION_PAD;
+		const h = 60 + 2 * SCENE_REGION_PAD;
+		return [
+			{ x: cx - w / 2, y: cy - h / 2 },
+			{ x: cx + w / 2, y: cy - h / 2 },
+			{ x: cx + w / 2, y: cy + h / 2 },
+			{ x: cx - w / 2, y: cy + h / 2 },
+		];
+	};
+	// 子场景被拖（平移 dx,dy）＋父场景随动（同平移量）＝位置＋显式边界都写（迁移为手绘区域同构）
+	const dx = 50;
+	const dy = 40;
+	const kidMoved: MapPolygonObj = {
+		type: "polygon",
+		id: "p1",
+		layerId: "layer_terrain",
+		points: kidPts.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+		fill: "#b8a888",
+		stroke: "#3d3226",
+		strokeWidth: 1.5,
+		scene: "C",
+		label: "C",
+		sceneParent: "P",
+	};
+	const parentMoved: MapPolygonObj = {
+		type: "polygon",
+		id: "p0",
+		layerId: "layer_terrain",
+		points: parentPts(400 + dx, 300 + dy),
+		fill: "#b8a888",
+		stroke: "#3d3226",
+		strokeWidth: 1.5,
+		scene: "P",
+		label: "P",
+	};
+	doc.objects = [parentMoved, kidMoved];
+	const writes = planSceneWriteBacks(doc, rows);
+	assert.equal(writes.length, 2, "P/C 各写一条");
+	for (const w of writes) {
+		assert.ok(w.mapBoundary && w.mapBoundary.length >= 3, "移动/派生父＝写显式边界（手绘区域同构）");
+		assert.equal(w.title, undefined);
+	}
+	const pw = writes.find((w) => w.sceneId === "P");
+	const cw = writes.find((w) => w.sceneId === "C");
+	assert.ok(pw && Math.abs((pw.mapX ?? 0) - 450) < 0.01 && Math.abs((pw.mapY ?? 0) - 340) < 0.01, "父场景位置随子场景动");
+	assert.ok(cw && Math.abs((cw.mapX ?? 0) - 450) < 0.01 && Math.abs((cw.mapY ?? 0) - 340) < 0.01);
+
+	// 派生父被碰撞咬痕（非平移形变）＝写边界（旧行为＝跳过→下次同步被「随子重算」冲回＝用户报告的 bug）
+	const doc2 = emptyMapDoc();
+	doc2.canvasWidth = W;
+	doc2.canvasHeight = H;
+	const bitten = parentPts(400, 300).map((p, i) => (i === 0 ? { x: p.x + 17, y: p.y + 9 } : p)); // 咬掉一角
+	doc2.objects = [
+		{ ...parentRectObj("P"), points: bitten },
+		{ ...parentRectObj("C2"), points: kidPts },
+	];
+	const writes2 = planSceneWriteBacks(doc2, [
+		{ sceneId: "P", name: "P", sourcePath: "书/场景.md" },
+		{ sceneId: "C2", name: "C2", parent: "P", sourcePath: "书/场景.md", mapBoundary: kidPts },
+	]);
+	const pw2 = writes2.find((w) => w.sceneId === "P");
+	assert.ok(pw2 && pw2.mapBoundary && pw2.mapBoundary.length === 4, "派生父形变＝写边界（咬痕持久化）");
+	assert.equal(pw2?.mapBoundary?.[0].x, parentPts(400, 300)[0].x + 17);
+});
+
+/** 派生父测试的对象工厂（位置无关，仅填字段） */
+function parentRectObj(scene: string): MapPolygonObj {
+	return {
+		type: "polygon",
+		id: "p_" + scene,
+		layerId: "layer_terrain",
+		points: [],
+		fill: "#b8a888",
+		stroke: "none",
+		strokeWidth: 1.5,
+		scene,
+		label: scene,
+	};
+}

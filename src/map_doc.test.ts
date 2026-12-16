@@ -1,9 +1,10 @@
-// v0.4.25+ 世界地图面板：《案头资料/世界地图.md》双向序列化测试（map_doc）——
-// 全对象类型往返、图层名称映射、内容净化、默认值省略、宽容解析与非法输入。
+// v0.4.25+ 世界地图面板：地图数据序列化测试（map_doc）——
+// 全对象类型往返、图层名称映射、内容净化、默认值省略、宽容解析与非法输入；
+// 《场景.md》内嵌段（formatMapSection/extractMapSection/upsertMapSection，《世界地图.md》废除后的唯一存储位）。
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { formatMapDoc, MAP_DOC_TITLE, parseMapDoc } from "./map_doc";
+import { extractMapSection, formatMapDoc, formatMapSection, MAP_DOC_TITLE, MAP_SECTION_TITLE, parseMapDoc, upsertMapSection } from "./map_doc";
 import { emptyMapDoc, RIVER_COLOR } from "./map_types";
 import type { MapDoc, MapObject } from "./map_types";
 
@@ -43,22 +44,9 @@ function sampleDoc(): MapDoc {
 				{ x: 280, y: 300 },
 			],
 			fill: "#8fae6a",
-			stroke: "rgba(61,50,38,0.55)",
+			stroke: "none", // v0.4.25+ 国家色块一律无轮廓（解析时强制，旧描边剥掉）
 			strokeWidth: 1.5,
 			country: "艾瑟兰",
-		},
-		{
-			type: "polygon",
-			id: "p_coast",
-			layerId: "layer_terrain",
-			points: [
-				{ x: 100, y: 100 },
-				{ x: 300, y: 120 },
-			],
-			fill: "none",
-			stroke: "#4a3b28",
-			strokeWidth: 2.5,
-			coast: true,
 		},
 		{
 			type: "polygon",
@@ -71,7 +59,7 @@ function sampleDoc(): MapDoc {
 				{ x: 390, y: 260 },
 			],
 			fill: "#7a9ebd",
-			stroke: "#46648a",
+			stroke: "none",
 			strokeWidth: 1.2,
 			dash: [7, 4],
 			region: "lake",
@@ -118,7 +106,7 @@ function sampleDoc(): MapDoc {
 			],
 			closed: true,
 			fill: "#d6c08a",
-			stroke: "#a48c58",
+			stroke: "none",
 			strokeWidth: 1.2,
 			region: "desert",
 		},
@@ -379,22 +367,21 @@ void test("悬空图层对象写盘跳过（外部删改图层后不写悬空引
 	assert.equal(back?.objects.length, doc.objects.length - 2);
 });
 
-void test("标记与头部语义：海洋/海岸线/国家/区域 的头部词与标记位互转", () => {
+void test("标记与头部语义：海洋/国家/区域 的头部词与标记位互转；存量海岸线行解析丢弃（v0.4.26+ 自动迁移）", () => {
 	const text = [
 		"# 世界地图",
 		"",
 		"## 对象",
 		"- 海洋；图层=地形；填充=#8caac8；描边=#8caac8；线宽=1；标记=海洋；顶点=0,0 10,0 10,10",
-		"- 海岸线；图层=地形；填充=none；描边=#4a3b28；线宽=2.5；标记=海岸；顶点=0,0 10,0",
+		"- 海岸线；图层=地形；填充=none；描边=#4a3b28；线宽=2.5；标记=海岸；顶点=0,0 10,0", // v0.4.26+ 废弃系统 → 解析丢弃
 		"- 国家：艾瑟兰；图层=地形；填充=#8fae6a；描边=#3d3226；线宽=1.5；国家=艾瑟兰；顶点=0,0 10,0 10,10",
 		"- 区域：澄湖；图层=地形；类型=湖泊；填充=#7a9ebd；描边=#46648a；线宽=1.2；顶点=0,0 10,0 10,10",
 		"",
 	].join("\n");
 	const doc = parseMapDoc(text);
-	assert.equal(doc?.objects.length, 4);
-	const [ocean, coast, country, region] = doc.objects;
+	assert.equal(doc?.objects.length, 3); // 海岸线行被丢弃＝存量地图打开即自动迁移
+	const [ocean, country, region] = doc.objects;
 	assert.equal(ocean.type === "polygon" && ocean.ocean === true ? true : false, true);
-	assert.equal(coast.type === "polygon" && coast.coast === true ? true : false, true);
 	assert.equal(country.type === "polygon" && country.country === "艾瑟兰" ? true : false, true);
 	assert.equal(region.type === "polygon" && region.region === "lake" ? true : false, true);
 	assert.equal(region.type === "polygon" && region.label === "澄湖" ? true : false, true);
@@ -416,4 +403,48 @@ void test("虚线解析：「无」/不足两段＝实线；两段以上保留",
 	assert.equal(objs[0].type === "polygon" && objs[0].dash == null ? true : false, true);
 	assert.equal(objs[1].type === "polygon" && objs[1].dash == null ? true : false, true);
 	assert.deepEqual(objs[2].type === "polygon" ? objs[2].dash : null, [7, 4]);
+});
+
+void test("v0.4.25+ 《场景.md》内嵌段：formatMapSection 降级标题、extractMapSection 提取、upsertMapSection 替换/追加往返", () => {
+	const doc = sampleDoc();
+	const section = formatMapSection(doc);
+	// 段内无 H1 主标题；段标题降级 ###（避免 h2Blocks 裸切分误判为场景）
+	assert.equal(/^#\s+/.test(section), false);
+	assert.equal(/^##\s+/.test(section), false);
+	assert.ok(section.includes("### 生成参数") && section.includes("### 图层") && section.includes("### 对象"));
+	// 段内容可被 parseMapDoc 解析（两级标题兼容）＝往返一致
+	const rt = parseMapDoc(section);
+	assert.ok(rt);
+	assert.equal(rt.canvasWidth, doc.canvasWidth);
+	assert.equal(rt.objects.length, doc.objects.length);
+
+	// 提取：场景条目之后、下一条 ## 之前
+	const scenes = `# 场景
+
+## 山洞
+- 描述：幽深潮湿
+
+## @世界地图
+
+${section}
+## 后续场景
+- 描述：xxx
+`;
+	const got = extractMapSection(scenes);
+	assert.ok(got);
+	assert.equal(parseMapDoc(got)?.objects.length, doc.objects.length);
+	assert.equal(extractMapSection("# 场景\n\n## 山洞\n"), null, "无段＝null");
+
+	// upsert：已有段＝原位整段替换（前后场景条目不动）
+	const replaced = upsertMapSection(scenes, formatMapSection(emptyMapDoc()));
+	assert.ok(replaced.includes("## 山洞") && replaced.includes("## 后续场景"), "段外内容原样保留");
+	assert.ok(replaced.indexOf("@世界地图") < replaced.indexOf("## 后续场景"), "段仍在原位置");
+	assert.equal(parseMapDoc(extractMapSection(replaced) ?? "")?.objects.length, 0, "替换后段内容生效");
+	// upsert：无段＝文末追加（空文档按 "# 场景" 起底）
+	const appended = upsertMapSection("", formatMapSection(doc));
+	assert.ok(appended.startsWith("# 场景"));
+	assert.equal(parseMapDoc(extractMapSection(appended) ?? "")?.objects.length, doc.objects.length);
+	// 段标题常量＝解析器跳过口径（@ 前缀）
+	assert.equal(MAP_SECTION_TITLE, "@世界地图");
+	assert.ok(formatMapDoc(doc).includes("# " + MAP_DOC_TITLE), "独立文件口径不受影响");
 });

@@ -18,6 +18,7 @@ import {
 	regionizePath,
 	resamplePolyline,
 	riverizePath,
+	simplifyClosedRing,
 	simplifyPolyline,
 	uid,
 	type Pt,
@@ -139,6 +140,40 @@ void test("simplifyPolyline：容差内的抖动被抹平为端点连线", () =>
 	];
 	assert.equal(simplifyPolyline(zig, 1).length, 3);
 	assert.equal(simplifyPolyline(pts.slice(0, 2), 1.5).length, 2); // ≤2 点原样
+});
+
+void test("simplifyClosedRing：闭环简化剥重复尾点；过强返回 null；≤3 点原样", () => {
+	// 正方形环（不存重复首点）＋每边中点抖动＝8 点
+	const sq: Pt[] = [
+		{ x: 0, y: 0 },
+		{ x: 10, y: 0.2 },
+		{ x: 20, y: 0 },
+		{ x: 20.1, y: 10 },
+		{ x: 20, y: 20 },
+		{ x: 10, y: 19.8 },
+		{ x: 0, y: 20 },
+		{ x: -0.1, y: 10 },
+	];
+	const light = simplifyClosedRing(sq, 0.5);
+	assert.ok(light);
+	assert.ok(light.length < sq.length && light.length >= 4); // 轻度：抹平抖动、保留转角
+	assert.deepEqual(light[0], sq[0]);
+	// 尾点不得与首点重复（环语义）
+	const lastP = light[light.length - 1];
+	assert.ok(!(lastP.x === sq[0].x && lastP.y === sq[0].y));
+	// 深度容差（对角线量级）＝简化过强 → null
+	assert.equal(simplifyClosedRing(sq, 30), null);
+	// 零容差＝原样（不动点）
+	const zero = simplifyClosedRing(sq, 0);
+	assert.ok(zero);
+	assert.equal(zero.length, sq.length);
+	// ≤3 点原样返回（无可简）
+	const tri: Pt[] = [
+		{ x: 0, y: 0 },
+		{ x: 10, y: 0 },
+		{ x: 0, y: 10 },
+	];
+	assert.deepEqual(simplifyClosedRing(tri, 5), tri);
 });
 
 void test("chaikinOpen：保留首尾端点、迭代加长；点不足不动", () => {

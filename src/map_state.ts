@@ -4,8 +4,8 @@
 
 import { legendBoxSize, legendEntries } from "./map_legend";
 import { chaikinOpen, simplifyPolyline, uid } from "./map_utils";
-import { emptyMapDoc, regionType } from "./map_types";
-import type { MapDoc, MapLayer, MapObject, MapObjectInput, MapPoint } from "./map_types";
+import { emptyMapDoc, RIVER_COLOR, regionType } from "./map_types";
+import type { MapDoc, MapLayer, MapObject, MapObjectInput, MapPoint, MapPolygonObj } from "./map_types";
 
 /** 轴对齐包围盒（世界坐标） */
 export interface MapBox {
@@ -33,9 +33,21 @@ export class MapState {
 	doc: MapDoc;
 
 	// ---- 选择态（运行态，不落盘） ----
-	selectedId: string | null = null;
+	/** v0.4.26+ 多选：选中对象 id 集合（有序＝选择顺序；框选/整组拖动/批量删除）。单选＝长度 1 */
+	selectedIds: string[] = [];
+	/** v0.4.26+ 框选进行中（世界坐标矩形；renderer.render 画虚线框；松开/取消置 null） */
+	marqueeRect: { x0: number; y0: number; x1: number; y1: number } | null = null;
+	/** v0.4.26+ 多边形绘制中的虚边框预览（世界坐标点列＝已落点＋鼠标橡皮筋；renderer.render 画**闭合**虚线框；
+	 *  闭合/取消置 null——用户要求「绘制时显示虚边框、完成后消失」；运行态不落盘） */
+	polyPreview: MapPoint[] | null = null;
 	/** 正在编辑内容的对象 id（编辑时画布隐藏其原文字，输入框接管显示） */
 	editingId: string | null = null;
+
+	/** v0.4.26+ 单选语义辅助：恰选 1 个时返回该对象，否则 null（属性面板改类型/手柄拉伸/双击编辑只对单选生效） */
+	singleSelected(): MapObject | null {
+		if (this.selectedIds.length !== 1) return null;
+		return this.getObject(this.selectedIds[0]) ?? null;
+	}
 
 	// ---- 视图变换（运行态，不落盘） ----
 	zoom = 1;
@@ -46,14 +58,15 @@ export class MapState {
 
 	// ---- 当前工具与属性（运行态，不落盘） ----
 	tool = "select";
-	fill = "#8fae6a";
+	// v0.4.26+ 默认填充＝中性「区域」土色（与默认区域类型/场景默认色一致；此前＝国家绿）
+	fill = "#b8a888";
 	stroke = "#3d3226";
 	strokeWidth = 2;
 	brushSize = 4;
 	fontSize = 16;
 	noFill = false;
-	/** 区域类型预设 id（多边形/闭合区域绘制时的预设） */
-	regionTypeId = "country";
+	/** 区域类型预设 id（多边形/闭合区域绘制时的预设；v0.4.26+ 默认＝中性「区域」＝闭合转场景不转正成国家） */
+	regionTypeId = "region";
 	/** 山脉工具的基础尺寸 */
 	mountainSize = 12;
 
@@ -91,7 +104,9 @@ export class MapState {
 	loadDoc(doc: MapDoc): void {
 		this.doc = doc;
 		this.activeLayerId = this.pickDefaultActiveLayer();
-		this.selectedId = null;
+		this.selectedIds = [];
+		this.marqueeRect = null;
+		this.polyPreview = null;
 		this.editingId = null;
 		this.undoStack = [];
 		this.redoStack = [];
@@ -151,7 +166,12 @@ export class MapState {
 	}
 	removeObject(id: string): void {
 		this.doc.objects = this.doc.objects.filter((o) => o.id !== id);
-		if (this.selectedId === id) this.selectedId = null;
+		this.selectedIds = this.selectedIds.filter((x) => x !== id);
+	}
+	/** v0.4.26+ 按下标插入对象（橡皮擦「保留条目」取消路径把被擦场景图形按原 z 序位置放回；index 越界自动收敛到数组边界） */
+	insertObject(index: number, obj: MapObject): void {
+		const i = Math.max(0, Math.min(index, this.doc.objects.length));
+		this.doc.objects.splice(i, 0, obj);
 	}
 	getObject(id: string): MapObject | undefined {
 		return this.doc.objects.find((o) => o.id === id);
@@ -355,7 +375,7 @@ export class MapState {
 		const snap: UndoSnap = JSON.parse(this.undoStack.pop() as string) as UndoSnap;
 		this.doc.objects = snap.objects;
 		this.doc.layers = snap.layers;
-		this.selectedId = null;
+		this.selectedIds = [];
 		this.emit();
 	}
 	/** 还原到给定快照（不触碰撤销/重做栈），用于取消一次失败的拖动 */
@@ -363,7 +383,7 @@ export class MapState {
 		const data: UndoSnap = typeof snap === "string" ? (JSON.parse(snap) as UndoSnap) : snap;
 		this.doc.objects = data.objects;
 		this.doc.layers = data.layers;
-		this.selectedId = null;
+		this.selectedIds = [];
 		this.emit();
 	}
 	redo(): void {
@@ -372,7 +392,7 @@ export class MapState {
 		const snap: UndoSnap = JSON.parse(this.redoStack.pop() as string) as UndoSnap;
 		this.doc.objects = snap.objects;
 		this.doc.layers = snap.layers;
-		this.selectedId = null;
+		this.selectedIds = [];
 		this.emit();
 	}
 
@@ -380,7 +400,7 @@ export class MapState {
 	clear(): void {
 		this.pushUndo();
 		this.doc.objects = [];
-		this.selectedId = null;
+		this.selectedIds = [];
 		this.emit();
 	}
 }
@@ -391,6 +411,80 @@ export function screenToWorld(st: MapState, sx: number, sy: number): MapPoint {
 }
 export function worldToScreen(st: MapState, wx: number, wy: number): MapPoint {
 	return { x: wx * st.zoom + st.panX, y: wy * st.zoom + st.panY };
+}
+
+/** v0.4.25+ 场景口径（碰撞变形用）：带场景标记的多边形＋**手绘区域多边形同等待遇**（用户拍板）——
+ *  有 region 标记且非国家/海洋的多边形＝「伪场景」（伪 id＝"#"+对象id，永不与真实场景 id 撞）；
+ *  返回空串＝不参与场景碰撞（国家/海洋/岛屿/普通线条等） */
+/** v0.4.26+ 用户要求「山脉河流永远在最上层绘制」：山脉＋河流（描边＝河色的开放路径）恒画在最上层——
+ *  渲染（drawScene）/SVG 导出（buildMapSVG）/命中测试（hitTest 优先）三处共用本判定；
+ *  组内相对顺序仍按文档序；图层显隐照常生效（只是不再被色块盖住） */
+export function isTopDrawn(obj: MapObject): boolean {
+	return obj.type === "mountain" || (obj.type === "path" && !obj.closed && obj.stroke === RIVER_COLOR);
+}
+
+export function sceneKeyOf(o: MapObject): string {
+	if (o.type !== "polygon" || o.country || o.ocean) return "";
+	if (o.scene) return o.scene;
+	return o.region ? "#" + o.id : "";
+}
+
+/** v0.4.26+ 场景后代 id 传递闭包（sceneParent 链；visited 防脏数据成环死循环）：
+ *  「层级随动组」（拖父场景＝全部后代刚性随动）与「裁剪名单排除后代」两处共用 */
+export function sceneDescendantIds(objs: MapObject[], rootId: string): Set<string> {
+	const desc = new Set<string>();
+	const queue: string[] = [rootId];
+	while (queue.length > 0) {
+		const cur = queue.pop();
+		if (cur === undefined) break;
+		for (const o of objs) {
+			if (o.type === "polygon" && o.scene && o.sceneParent === cur && !desc.has(o.scene)) {
+				desc.add(o.scene);
+				queue.push(o.scene);
+			}
+		}
+	}
+	return desc;
+}
+
+/** v0.4.26+ 场景碰撞的裁剪对象收集（selectDown 快照用；用户拍板＝物理碰撞、无视层级）：
+ *  ① **全部场景/伪场景色块入列**（sceneKeyOf 非空且非被拖场景）——父子/跨分支也互碰让位（推翻旧「仅同父兄弟互碰」）；
+ *  ② **国家色块也参与被裁（用户拍板）**＝带 country 标记的多边形（含岛屿）一律入列；
+ *  ③ 例外一＝被拖对象自身的**后代**（sceneParent 传递闭包，sceneDescendantIds）——后代随父场景刚性随动，
+ *     互碰会破坏「父区域框住子场景」的嵌套语义（拖父场景压到自己的后代上不互碰）；
+ *  ④ 例外二＝被拖场景的**祖先链**（v0.4.26+ 用户要求「子区域不要对父区域有裁剪行为」）——拖子场景压到父/祖父场景上
+ *     不再把父区域咬出洞（沿 sceneParent 上溯、visited 防脏数据成环）；
+ *  海洋/普通无标记多边形永不入列。返回按下时待快照的多边形列表（排除被拖对象自身） */
+export function sceneClipTargets(objs: MapObject[], dragId: string, dragObjId: string): MapPolygonObj[] {
+	const desc = sceneDescendantIds(objs, dragId);
+	// 祖先链（sceneParent 上溯；seen 防环）：拖子场景不裁父/祖父场景
+	const anc = new Set<string>();
+	const seen = new Set<string>();
+	let cur: string | undefined = dragId;
+	while (cur !== undefined && !seen.has(cur)) {
+		seen.add(cur);
+		let parent: string | undefined;
+		for (const o of objs) {
+			if (o.type === "polygon" && o.scene === cur) {
+				parent = o.sceneParent;
+				break;
+			}
+		}
+		if (parent === undefined || seen.has(parent)) break;
+		anc.add(parent);
+		cur = parent;
+	}
+	const out: MapPolygonObj[] = [];
+	for (const o of objs) {
+		if (o.type !== "polygon" || o.id === dragObjId) continue;
+		if (o.country) {
+			out.push(o);
+			continue;
+		}
+		const k = sceneKeyOf(o);
+		if (k && k !== dragId && !desc.has(k) && !anc.has(k)) out.push(o);
+	}
+	return out;
 }
 
 /** 场景中是否有可见且有填充的海洋底色（渲染背景铺法与 SVG 导出共用；图层缺失视为可见） */

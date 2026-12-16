@@ -6,12 +6,13 @@
 // - 缩放指示器/选中变化走回调钩子（onZoomChange/onSelectionChange），不直接摸 DOM 查询；
 // - 内联输入框用 host.doc.createElement（obsidianmd prefer-active-doc：承载元素的 doc）。
 
+import { Menu, Notice } from "obsidian";
 import { MapGen } from "./mapgen";
-import { polygonDifference } from "./map_clip"; // v0.4.25+ 场景碰撞变形（GH 多边形差：邻居被拖拽场景咬出弹性让位）
-import { chaikinOpen, chaikinSmooth, clamp, deepClone, dist, pointInPolygon, regionizePath, riverizePath, simplifyPolyline } from "./map_utils";
+import { eraseStampClip, polygonDifference } from "./map_clip"; // v0.4.25+ 场景碰撞变形（GH 多边形差：邻居被拖拽场景咬出弹性让位）；v0.4.26+ 橡皮擦局部咬除
+import { chaikinOpen, chaikinSmooth, clamp, deepClone, dist, distToSegment, pointInPolygon, regionizePath, riverizePath, simplifyClosedRing, simplifyPolyline } from "./map_utils";
 import { RIVER_COLOR, regionType } from "./map_types";
 import type { MapCityObj, MapLineObj, MapObject, MapPathObj, MapPoint, MapPolygonObj, MapTextObj } from "./map_types";
-import { screenToWorld, worldToScreen } from "./map_state";
+import { sceneClipTargets, sceneDescendantIds, sceneKeyOf, screenToWorld, worldToScreen } from "./map_state";
 import type { MapState } from "./map_state";
 import type { MapRenderer } from "./map_renderer";
 
@@ -22,6 +23,13 @@ interface CountryMove {
 	oldPolys: MapPoint[][];
 }
 
+/** v0.4.26+ 用户要求「拖手柄＝所有关键点按距离梯度偏移」：最远端（手柄轴对侧）顶点的偏移权重下限；
+ *  手柄侧恒＝1（包围盒极值顶点全量位移＝虚线框始终跟手），中间按按下时包围盒归一化位置线性插值 */
+const BOX_DRAG_FAR_WEIGHT = 0.25;
+
+/** 轴向接近度 t（手柄侧＝1、最远端＝0）→ 偏移权重（手柄侧＝1、最远端＝BOX_DRAG_FAR_WEIGHT） */
+const boxDragWeight = (t: number): number => BOX_DRAG_FAR_WEIGHT + (1 - BOX_DRAG_FAR_WEIGHT) * t;
+
 export class MapTools {
 	private st: MapState;
 	private renderer: MapRenderer;
@@ -31,8 +39,19 @@ export class MapTools {
 
 	/** 缩放变化回调（视图同步缩放指示器） */
 	onZoomChange: ((pct: number) => void) | null = null;
-	/** 选中变化回调（视图同步属性面板；null＝点了空白） */
-	onSelectionChange: ((obj: MapObject | null) => void) | null = null;
+	/** 选中变化回调（视图同步属性面板；参数＝当前选中对象列表〔v0.4.26+ 多选，空数组＝无选中〕） */
+	onSelectionChange: ((objs: MapObject[]) => void) | null = null;
+	/** v0.4.25+ 新绘制区域闭合回调（多边形工具点起点闭合／自由区域松手闭合）：视图把区域转场景条目（用户拍板＝全部转场景） */
+	onRegionClosed: ((obj: MapPolygonObj | MapPathObj) => void) | null = null;
+	/** v0.4.26+ 橡皮擦场景擦除回调（用户拍板「擦掉场景色块后重开不要重建」）：一笔结束若擦过场景标记图形，
+	 *  带场景 id 列表回调视图走确认＋连删《场景.md》条目；返回＝条目是否删除成功（false＝取消/失败→本侧把被擦图形按原 z 序恢复） */
+	onEraseScenes: ((sceneIds: string[]) => Promise<boolean>) | null = null;
+	/** v0.4.26+ 工具复位回调（用户拍板「当前工具不是第一个时，右键或使用完工具后恢复成第一个」）：
+	 *  非选择工具在 右键单击（未拖动）/绘制动作收尾 时回调，视图把工具切回第一个（选择）；选择工具自身不触发（maybeResetTool 守卫） */
+	onToolReset: (() => void) | null = null;
+	/** v0.4.26+ 区域右键菜单「删除区域」回调（用户要求）：带对象 id 回调视图＝置单选后走 Delete 键同一条删除流程
+	 *  （场景标记对象＝确认连删《场景.md》条目；普通对象＝直删＋一条撤销档） */
+	onDeleteRegion: ((id: string) => void) | null = null;
 
 	// ---- 运行态（不落盘） ----
 	private drawing = false;
@@ -44,7 +63,10 @@ export class MapTools {
 	private dragging = false;
 	private dragMoved = false;
 	private dragStart: MapPoint | null = null;
-	private snapshotObj: MapObject | null = null;
+	/** v0.4.26+ 多选整组拖动：全部选中对象的按下时快照（selectMove 按同一 delta 各自平移；单选＝1 项组） */
+	private multiMove: { id: string; snap: MapObject }[] = [];
+	/** v0.4.26+ 框选进行中（空白处按下拖动；松开＝选中框内全部对象、小框＝点空白清空） */
+	private marquee: { x0: number; y0: number; x1: number; y1: number } | null = null;
 	private dragUndoSnap: string | null = null;
 	private countryMove: CountryMove | null = null;
 	/** v0.4.25+ 场景碰撞变形：被拖场景多边形 id＋同父兄弟的原始点集快照（每帧从快照重算变形，不增量累加） */
@@ -52,7 +74,13 @@ export class MapTools {
 	/** v0.4.25+ 场景层级随动：拖场景多边形时快照本场景文字＋全部后代场景的多边形与文字（sceneParent 传递闭包）成组移动；拖文字本身＝独立移动不建组 */
 	private sceneGroup: { id: string; snap: MapObject }[] | null = null;
 	/** v0.4.25+ 虚线边框调整：手柄方向（dirX/dirY ∈ {-1,0,1}、不同时为 0＝四角或四边中点）＋按下时框中心与全部顶点快照；每帧重算＝该侧一半顶点随动、对侧不动 */
-	private boxDrag: { id: string; dirX: -1 | 0 | 1; dirY: -1 | 0 | 1; cx: number; cy: number; snap: MapPoint[] } | null = null;
+	private boxDrag: { id: string; dirX: -1 | 0 | 1; dirY: -1 | 0 | 1; x0: number; x1: number; y0: number; y1: number; snap: MapPoint[] } | null = null;
+	/** v0.4.26+ 顶点编辑：正在拖动的关键点（选中多边形顶点跟随鼠标改形状；其它顶点不动、不触发随动/碰撞） */
+	private vertexDrag: { id: string; index: number } | null = null;
+	/** v0.4.26+ 右键按下屏幕位置（所有右键按下都记；contextmenu 据此判拖拽阈值：>4px＝平移手势不弹菜单不复位工具。原 rightMenuCandidate 泛化） */
+	private rightPress: { x: number; y: number } | null = null;
+	/** v0.4.26+ 橡皮擦当前笔画擦掉的场景标记图形（快照＋原下标；笔画结束确认取消/条目删除失败时按原 z 序恢复） */
+	private erasedSceneObjs: { obj: MapPolygonObj | MapTextObj; index: number }[] = [];
 	private lastPoint: MapPoint | null = null;
 	private isEraser = false;
 	private polygonPoints: MapPoint[] | null = null;
@@ -104,15 +132,41 @@ export class MapTools {
 			this.drawing = false;
 		}
 		this.previewPoint = null;
+		this.st.polyPreview = null; // v0.4.26+ 虚边框预览随取消丢弃
 		this.mtnStart = null;
 		this.mtnLast = null;
 		this.mtnCount = 0;
+		// v0.4.26+ 框选取消：选择框丢弃（已选对象不动）
+		this.marquee = null;
+		this.st.marqueeRect = null;
+		// v0.4.26+ 顶点拖动取消：进行中的顶点编辑丢弃（已拖位置保留在对象上，与框调整同口径）
+		this.vertexDrag = null;
+		// v0.4.26+ 右键按下记录丢弃（进行中的右键手势不再弹菜单/复位工具）
+		this.rightPress = null;
 	}
 
 	// ---- 事件处理（箭头属性＝this 绑定，监听器注销需同引用） ----
 
+	/** v0.4.26+ 恢复成第一个工具（选择）：仅当前非选择工具时回调（用户拍板条件「当前选中的工具不是第一个」；平移工具无收尾点、不参与自动复位） */
+	private maybeResetTool(): void {
+		if (this.st.tool !== "select") this.onToolReset?.();
+	}
+
 	private onContextMenu = (e: MouseEvent): void => {
 		e.preventDefault();
+		// v0.4.26+ 右键处理：仅当右键按在画布上（onMouseDown 记了 rightPress）且未按拖超过阈值；
+		// >4px＝右键拖平移手势（不弹菜单、不复位工具）；空白处右键原＝平移（无位移＝无实际操作）
+		const press = this.rightPress;
+		this.rightPress = null;
+		if (!press) return;
+		if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4) return;
+		// v0.4.26+ 用户拍板：右键单击（未拖动）＝恢复成第一个工具（选择）——任何工具下都生效；
+		// 按在区域上再弹区域菜单（与选择工具右键同口径，不再限制工具）
+		this.maybeResetTool();
+		const pos = this.getPos(e);
+		const world = screenToWorld(this.st, pos.x, pos.y);
+		const hit = this.regionHitAt(world);
+		if (hit) this.openRegionMenu(e, world, hit);
 	};
 
 	private getPos(e: { clientX: number; clientY: number }): MapPoint {
@@ -126,6 +180,14 @@ export class MapTools {
 		const pos = this.getPos(e);
 		const world = screenToWorld(this.st, pos.x, pos.y);
 		const st = this.st;
+
+		// v0.4.26+ 右键按下都记录屏幕位置（contextmenu 判拖拽阈值）；选择工具＋按在区域上＝不启动平移
+		// （等 contextmenu 弹菜单），其它右键（空白处/非选择工具）照走平移分支＝右键拖动平移不变；
+		// 右键单击（未拖动）＝恢复成第一个工具（onContextMenu 里 maybeResetTool）
+		if (e.button === 2 && !st.spaceKey) {
+			this.rightPress = { x: e.clientX, y: e.clientY };
+			if (st.tool === "select" && this.regionHitAt(world)) return;
+		}
 
 		// 右键或中键或平移工具或空格按住 → 平移画布
 		if (e.button === 1 || e.button === 2 || st.tool === "pan" || st.spaceKey) {
@@ -234,6 +296,19 @@ export class MapTools {
 
 		switch (st.tool) {
 			case "select": {
+				// v0.4.26+ 框选收尾：选中框内（包围盒相交）全部可选对象；小框（屏幕 <4px）＝点空白清空选择。
+				// 框选只改选择态、不改文档＝不压撤销档
+				if (this.marquee) {
+					const m = this.marquee;
+					const tiny = Math.abs(m.x1 - m.x0) * st.zoom < 4 && Math.abs(m.y1 - m.y0) * st.zoom < 4;
+					st.selectedIds = tiny ? [] : this.objectsInMarquee(m);
+					this.marquee = null;
+					st.marqueeRect = null;
+					this.dragging = false;
+					if (this.onSelectionChange) this.onSelectionChange(this.selectedObjects());
+					this.renderer.render();
+					break;
+				}
 				// 只有真正拖动过才记录撤销点（用拖动前的快照）
 				if (this.dragging && this.dragMoved && this.dragUndoSnap) {
 					if (this.countryMove) {
@@ -252,10 +327,12 @@ export class MapTools {
 					}
 				}
 				this.dragging = false;
+				this.multiMove = []; // v0.4.26+ 多选整组移动收尾（位移已留在对象上；撤销由 dragUndoSnap 覆盖）
 				this.countryMove = null;
 				this.sceneGroup = null; // v0.4.25+ 场景层级随动收尾（位移已留在对象上；撤销由 dragUndoSnap 覆盖）
 				this.sceneDrag = null; // v0.4.25+ 场景碰撞变形收尾（变形已留在对象点集；撤销由 dragUndoSnap 覆盖）
 				this.boxDrag = null; // v0.4.25+ 虚线边框调整收尾（新顶点已留在对象点集；撤销由 dragUndoSnap 覆盖）
+				this.vertexDrag = null; // v0.4.26+ 顶点拖动收尾（新位置已留在对象点集；撤销由 dragUndoSnap 覆盖）
 				break;
 			}
 			case "pen":
@@ -300,23 +377,41 @@ export class MapTools {
 	/* ---------- 双击编辑 ---------- */
 
 	private onDblClick = (e: MouseEvent): void => {
+		// v0.4.26+ 双击收尾多边形绘制（用户要求「最后一个点自动向起点闭合」）：最后一点自动连回起点；
+		// 双击的第二下已经 mousedown 加过一点——与前一点几乎重合（双击常态）先去重再闭合；去重后不足 3 点＝finishPolygon 按中止清理
+		if (this.isPolygonDrawing()) {
+			e.preventDefault();
+			const pts = this.polygonPoints;
+			if (pts && this.currentPoly && pts.length > 1) {
+				const a = pts[pts.length - 1];
+				const b = pts[pts.length - 2];
+				if (dist(a.x, a.y, b.x, b.y) < 8 / this.st.zoom) {
+					pts.pop();
+					this.currentPoly.points.pop();
+				}
+			}
+			this.finishPolygon();
+			return;
+		}
 		if (this.st.tool !== "select") return;
 		e.preventDefault();
 		const pos = this.getPos(e);
-		const obj = this.renderer.hitTest(pos.x, pos.y);
+		// v0.4.26+ 标签优先命中（用户反馈「有的国家名双击后没反应」）：双击＝改名手势，
+		// 跳过盖在标注上的山脉/河流/城市/图例等不可改名对象直达 text/city（hitTestLabel）；
+		// 单击选择仍走 hitTest 视觉层叠口径、不受影响
+		const obj = this.renderer.hitTestLabel(pos.x, pos.y);
 		if (!obj) return;
 		if (obj.type === "text" || obj.type === "city") {
-			this.st.selectedId = obj.id;
+			this.st.selectedIds = [obj.id];
 			if (obj.type === "text") this.startTextEdit(obj);
 			else this.startCityEdit(obj);
 			this.renderer.render();
 		}
 	};
 
-	/** 快捷键 Enter：编辑当前选中的文字 / 城市名（返回是否消费了按键） */
+	/** 快捷键 Enter：编辑当前选中的文字 / 城市名（返回是否消费了按键；仅单选生效） */
 	editSelected(): boolean {
-		if (!this.st.selectedId) return false;
-		const obj = this.st.getObject(this.st.selectedId);
+		const obj = this.st.singleSelected();
 		if (!obj) return false;
 		if (obj.type === "text") {
 			this.startTextEdit(obj);
@@ -333,14 +428,15 @@ export class MapTools {
 
 	/**
 	 * v0.4.25+ 虚线边框手柄命中测试：只测当前选中多边形虚线选择框的四角＋四边中点手柄
-	 * （海洋/海岸线自动生成形状无手柄、<3 点无面积）。返回命中手柄方向（dirX/dirY ∈ {-1,0,1}、不同时为 0）；未命中返回 null。
+	 * （海洋自动生成形状无手柄、<3 点无面积；**v0.4.26+ 仅单选生效**——多选时各框手柄会歧义、一律不命中）。
+	 * 返回命中手柄方向（dirX/dirY ∈ {-1,0,1}、不同时为 0）；未命中返回 null。
 	 * 容差 7px（屏幕像素÷zoom，与手柄 4px 半宽留抓取余量）；框位置＝objBounds 外扩 6/zoom（与 drawSelection 画框同一口径）。
 	 */
 	private boxHandleHit(world: MapPoint): { dirX: -1 | 0 | 1; dirY: -1 | 0 | 1 } | null {
 		const st = this.st;
-		if (!st.selectedId) return null;
-		const obj = st.getObject(st.selectedId);
-		if (!obj || obj.type !== "polygon" || obj.ocean || obj.coast || obj.points.length < 3) return null;
+		if (st.selectedIds.length !== 1) return null; // v0.4.26+ 手柄只对单选生效（多选各框独立、手柄会歧义）
+		const obj = st.getObject(st.selectedIds[0]);
+		if (!obj || obj.type !== "polygon" || obj.ocean || obj.points.length < 3) return null;
 		const b = st.objBounds(obj);
 		if (!b) return null;
 		const pad = 6 / st.zoom;
@@ -365,113 +461,340 @@ export class MapTools {
 		return null;
 	}
 
+	/** v0.4.26+ 用户要求「河流的关键点也要可调整、可添加、可简化」：河流＝开放路径（描边＝河色，与 map_doc 序列化判定同口径）。
+	 *  河流与闭合多边形共享全部关键点编辑权限（顶点拖动/右键删除·添加·简化） */
+	private isRiverObj(obj: MapObject): obj is MapPathObj {
+		return obj.type === "path" && !obj.closed && obj.stroke === RIVER_COLOR;
+	}
+
+	/**
+	 * v0.4.26+ 关键点（顶点）命中测试：选中多边形/**河流（开放折线）**（海洋除外）的全部顶点，容差 7px÷zoom（与边框手柄同口径）。
+	 * **多选也可命中**——顶点拖拽无框间歧义（每个顶点属于各自多边形，与边框手柄仅单选不同）；
+	 * 扫描序＝doc 倒序（与 hitTest 同「从上往下」），最上层多边形的顶点优先。返回 {id, index}；未命中 null。
+	 */
+	private vertexHit(world: MapPoint): { id: string; index: number } | null {
+		const st = this.st;
+		if (st.selectedIds.length === 0) return null;
+		const sel = new Set(st.selectedIds);
+		const tol = 7 / st.zoom;
+		const objs = st.doc.objects.slice().reverse();
+		for (const obj of objs) {
+			if (!sel.has(obj.id)) continue;
+			if (obj.type === "polygon") {
+				if (obj.ocean) continue;
+			} else if (!this.isRiverObj(obj)) continue;
+			for (let i = 0; i < obj.points.length; i++) {
+				const p = obj.points[i];
+				if (Math.hypot(world.x - p.x, world.y - p.y) <= tol) return { id: obj.id, index: i };
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * v0.4.26+ 右键区域命中：自上而下找最上层可编辑形状（闭合多边形/**河流开放折线**；海洋/隐藏层除外；
+	 * 闭合 <3 点、开放 <2 点除外），并判定命中模式——关键点（7px＝左键顶点拖动同容差）＞边界（8px＝hitTest 同容差）
+	 * ＞内部（需有填充＝hitTest 同口径、仅闭合）。**v0.4.26+ 开放折线（河流）同权支持**：边界扫描不连「尾点→首点」的假闭合段。
+	 * 不限选中态——右键是直接操作入口，点中谁就操作谁。
+	 */
+	private regionHitAt(world: MapPoint): { obj: MapPolygonObj | MapPathObj; mode: "vertex" | "edge" | "inside"; index: number } | null {
+		const st = this.st;
+		const objs = st.doc.objects.slice().reverse();
+		for (const obj of objs) {
+			const layer = st.getLayer(obj.layerId);
+			if (layer && !layer.visible) continue;
+			const isPoly = obj.type === "polygon";
+			if (isPoly) {
+				if (obj.ocean) continue;
+			} else if (!this.isRiverObj(obj)) continue;
+			if (obj.points.length < (isPoly ? 3 : 2)) continue;
+			for (let i = 0; i < obj.points.length; i++) {
+				const p = obj.points[i];
+				if (Math.hypot(world.x - p.x, world.y - p.y) <= 7 / st.zoom) return { obj, mode: "vertex", index: i };
+			}
+			const n = obj.points.length;
+			const segEnd = isPoly ? n : n - 1; // 开放折线＝逐段扫描、不围合
+			for (let i = 0; i < segEnd; i++) {
+				const a = obj.points[i];
+				const b = obj.points[(i + 1) % n];
+				if (distToSegment(world.x, world.y, a.x, a.y, b.x, b.y) < 8 / st.zoom) return { obj, mode: "edge", index: i };
+			}
+			if (isPoly && obj.fill && obj.fill !== "none" && pointInPolygon(world.x, world.y, obj.points)) return { obj, mode: "inside", index: -1 };
+		}
+		return null;
+	}
+
+	/**
+	 * v0.4.26+ 区域右键菜单（用户要求）：三种命中模式各有专属项——
+	 * 关键点＝「删除关键点」、边界＝「添加关键点」（点击处落最近边上）；**所有区域右键菜单都带「简化关键点」三档**
+	 * （轻度/中度/深度＝容差为区域包围盒对角线 ×0.004/0.012/0.03，尺度无关）。
+	 * **v0.4.26+ 开放折线（河流）同权**：删除下限＝闭合 3 点/开放 2 点；简化走开放 Douglas-Peucker。
+	 * 操作全部走 pushUndo（各一条撤销档）＋onUndoPush→flushSave 防抖落盘（场景色块经 diff 同步写回《场景.md》地图边界）。
+	 */
+	private openRegionMenu(e: MouseEvent, world: MapPoint, hit: { obj: MapPolygonObj | MapPathObj; mode: "vertex" | "edge" | "inside"; index: number }): void {
+		const menu = new Menu();
+		const sec = "aw-map-region";
+		if (hit.mode === "vertex") {
+			const minPts = hit.obj.type === "polygon" ? 3 : 2; // 闭合环至少 3 点、开放折线（河流）至少 2 点
+			const canDelete = hit.obj.points.length > minPts;
+			menu.addItem((it) =>
+				it
+					.setSection(sec)
+					.setTitle(canDelete ? "删除关键点" : `删除关键点（至少保留 ${minPts} 个）`)
+					.setIcon("trash")
+					.setDisabled(!canDelete)
+					.onClick(() => this.deleteVertexAt(hit.obj.id, hit.index)),
+			);
+		} else if (hit.mode === "edge") {
+			const at = { x: world.x, y: world.y };
+			menu.addItem((it) => it.setSection(sec).setTitle("添加关键点").setIcon("plus").onClick(() => this.insertVertexOn(hit.obj.id, at)));
+		}
+		// 分隔线由 section 变化自动生成（sec → sec-simplify，Obsidian 只在 section 变化处画线）＝无需 addSeparator
+		for (const lv of [
+			{ title: "轻度", ratio: 0.004 },
+			{ title: "中度", ratio: 0.012 },
+			{ title: "深度", ratio: 0.03 },
+		]) {
+			menu.addItem((it) =>
+				it
+					.setSection(`${sec}-simplify`)
+					.setTitle(`简化关键点：${lv.title}`)
+					.setIcon("shrink")
+					.onClick(() => this.simplifyRegionAt(hit.obj.id, lv.ratio)),
+			);
+		}
+		// v0.4.26+ 用户要求「区域的右键菜单上增加删除区域」：整块删除＝视图 Delete 键同一流程
+		// （场景标记对象＝确认连删《场景.md》条目、普通对象＝直删＋撤销档）；河流命中时文案随对象
+		menu.addItem((it) =>
+			it
+				.setSection(`${sec}-delete`)
+				.setTitle(hit.obj.type === "path" ? "删除河流" : "删除区域")
+				.setIcon("trash")
+				.onClick(() => this.onDeleteRegion?.(hit.obj.id)),
+		);
+		menu.showAtPosition({ x: e.clientX, y: e.clientY });
+	}
+
+	/** v0.4.26+ 删除关键点（右键菜单）：删指定多边形/**河流**指定顶点（闭合至少保留 3 点、开放折线至少 2 点；一条撤销档） */
+	private deleteVertexAt(id: string, index: number): void {
+		const st = this.st;
+		const poly = st.getObject(id);
+		if (!poly || (poly.type !== "polygon" && !this.isRiverObj(poly))) return;
+		if (index < 0 || index >= poly.points.length) return;
+		if (poly.points.length <= (poly.type === "polygon" ? 3 : 2)) return;
+		st.pushUndo();
+		poly.points.splice(index, 1);
+		this.renderer.render();
+	}
+
+	/** v0.4.26+ 添加关键点（边界右键菜单）：在离点击处最近的边上插入该点（一条撤销档）；
+	 *  开放折线（河流）＝只扫真实段、不连「尾点→首点」假闭合段 */
+	private insertVertexOn(id: string, at: MapPoint): void {
+		const st = this.st;
+		const poly = st.getObject(id);
+		if (!poly || (poly.type !== "polygon" && !this.isRiverObj(poly))) return;
+		let best = 0;
+		let bestD = Infinity;
+		const n = poly.points.length;
+		const segEnd = poly.type === "polygon" ? n : n - 1;
+		for (let i = 0; i < segEnd; i++) {
+			const a = poly.points[i];
+			const b = poly.points[(i + 1) % n];
+			const d = distToSegment(at.x, at.y, a.x, a.y, b.x, b.y);
+			if (d < bestD) {
+				bestD = d;
+				best = i;
+			}
+		}
+		st.pushUndo();
+		poly.points.splice(best + 1, 0, { x: at.x, y: at.y });
+		this.renderer.render();
+	}
+
+	/** v0.4.26+ 简化关键点（右键菜单三档）：闭合环 Douglas-Peucker／开放折线（河流）DP（容差＝对角线×ratio）；
+	 *  结果不足下限（闭合 3 点/开放 2 点）＝保留原形并提示；无可简＝不压空撤销档 */
+	private simplifyRegionAt(id: string, ratio: number): void {
+		const st = this.st;
+		const poly = st.getObject(id);
+		if (!poly || (poly.type !== "polygon" && !this.isRiverObj(poly))) return;
+		const isPoly = poly.type === "polygon";
+		if (poly.points.length <= (isPoly ? 3 : 2)) return;
+		const b = st.objBounds(poly);
+		if (!b) return;
+		const diag = Math.hypot(b.x1 - b.x0, b.y1 - b.y0);
+		let out: MapPoint[] | null;
+		if (isPoly) {
+			out = simplifyClosedRing(poly.points, diag * ratio);
+		} else {
+			const s = simplifyPolyline(poly.points, diag * ratio); // DP 恒保留首尾点＝天然 ≥2 点
+			out = s.length >= 2 ? s : null;
+		}
+		if (!out) {
+			new Notice("简化过强：该形状的关键点将不足，已取消", 5000);
+			return;
+		}
+		if (out.length === poly.points.length && out.every((p, i) => p.x === poly.points[i].x && p.y === poly.points[i].y)) return;
+		st.pushUndo();
+		poly.points = out;
+		this.renderer.render();
+	}
+
 	private selectDown(world: MapPoint): void {
 		const st = this.st;
 
 		// v0.4.25+ 虚线边框调整：选中多边形虚线框的四角/边中点手柄优先于对象命中（手柄画在选择框上）——
-		// 命中＝拉伸该侧（该侧一半的顶点随鼠标动、对侧顶点不动）；不触发整组随动/碰撞变形
+		// 命中＝拉伸（v0.4.26+ 梯度口径：全部顶点按接近手柄程度偏移，见 selectMove boxDrag 分支）；不触发整组随动/碰撞变形
 		const handle = this.boxHandleHit(world);
-		if (handle && st.selectedId) {
-			const poly = st.getObject(st.selectedId);
+		if (handle) {
+			const poly = this.st.singleSelected();
 			if (poly && poly.type === "polygon") {
 				const b = st.objBounds(poly);
 				this.dragging = true;
 				this.drawing = true; // 让 mousemove/mouseup 进入拖动分支
 				this.dragStart = { x: world.x, y: world.y };
 				this.dragMoved = false;
-				this.snapshotObj = null; // 框调整不走整对象平移
 				this.dragUndoSnap = st.snapshot();
 				this.countryMove = null;
 				this.sceneDrag = null;
 				this.sceneGroup = null;
+				this.boxDrag = null;
+				this.multiMove = []; // 框调整不走整组平移
+				this.marquee = null;
 				this.boxDrag = b
-					? { id: poly.id, dirX: handle.dirX, dirY: handle.dirY, cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2, snap: deepClone(poly.points) }
+					? { id: poly.id, dirX: handle.dirX, dirY: handle.dirY, x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, snap: deepClone(poly.points) }
 					: null;
 				this.renderer.render();
 				return;
 			}
 		}
 
-		const sp = worldToScreen(st, world.x, world.y);
-		let obj = this.renderer.hitTest(sp.x, sp.y);
-
-		// 海岸线是自动生成的描边轮廓（画在国家色块之上、只测边线）：
-		// 在国界附近点击会先命中共海岸线——若直接拖它，国家不动、海岸线还被拖歪。
-		// 因此命中共海岸线时落到其下的国家，按整国拖动处理；其下无国家视为点空白。
-		if (obj && obj.type === "polygon" && obj.coast) {
-			let host: MapObject | null = null;
-			for (let i = st.doc.objects.length - 1; i >= 0; i--) {
-				const o = st.doc.objects[i];
-				if (o.type === "polygon" && o.country && o.fill && o.fill !== "none" && pointInPolygon(world.x, world.y, o.points)) {
-					host = o;
-					break;
-				}
-			}
-			obj = host;
-		}
-
-		if (obj) {
-			st.selectedId = obj.id;
+		// v0.4.26+ 关键点（顶点）编辑：选中多边形的顶点命中优先于对象命中（顶点画在轮廓上、选择工具可见）——
+		// 命中＝单顶点跟随鼠标改形状（其它顶点不动；不触发整组随动/碰撞变形/框选；多选也可拖——顶点无框间歧义）
+		const vt = this.vertexHit(world);
+		if (vt) {
 			this.dragging = true;
 			this.drawing = true; // 让 mousemove/mouseup 进入拖动分支
 			this.dragStart = { x: world.x, y: world.y };
 			this.dragMoved = false;
-			this.snapshotObj = deepClone(obj);
-			// 记录拖动前的状态快照，拖动真正发生后用它做撤销点
 			this.dragUndoSnap = st.snapshot();
-
-			// 国家：准备整组移动（填充块 + 国名 + 主体在境内的手绘内容，见 collectCountryMove）
 			this.countryMove = null;
 			this.sceneDrag = null;
 			this.sceneGroup = null;
 			this.boxDrag = null;
-			if (obj.type === "polygon" && obj.country) {
-				this.countryMove = this.collectCountryMove(obj.country);
-			} else if (obj.type === "text" && st.doc.objects.some((o) => o.type === "polygon" && o.country === obj.text)) {
-				// 国名标注代表整个国家：拖动它应整国随动（只挪文字会让国家「不跟着动」）；
-				// 双击改名走 onDblClick，不受影响
-				this.countryMove = this.collectCountryMove(obj.text);
+			this.multiMove = [];
+			this.marquee = null;
+			this.vertexDrag = vt;
+			this.renderer.render();
+			return;
+		}
+
+		const sp = worldToScreen(st, world.x, world.y);
+		const obj = this.renderer.hitTest(sp.x, sp.y);
+
+		if (obj) {
+			// v0.4.26+ 多选：点未选中对象＝单选它；点多选集合内对象＝**保留多选**（整组拖动）
+			if (!st.selectedIds.includes(obj.id)) st.selectedIds = [obj.id];
+			this.dragging = true;
+			this.drawing = true; // 让 mousemove/mouseup 进入拖动分支
+			this.dragStart = { x: world.x, y: world.y };
+			this.dragMoved = false;
+			// v0.4.26+ 整组拖动快照：全部选中对象各存按下时形态（selectMove 按同一 delta 平移；单选＝1 项组）
+			this.multiMove = [];
+			for (const id of st.selectedIds) {
+				const o = st.getObject(id);
+				if (o) this.multiMove.push({ id, snap: deepClone(o) });
 			}
+			// 记录拖动前的状态快照，拖动真正发生后用它做撤销点
+			this.dragUndoSnap = st.snapshot();
+			this.marquee = null;
+
+			// 国家：准备整组移动（填充块 + 国名 + 主体在境内的手绘内容，见 collectCountryMove）；
+			// v0.4.26+ 归属标注区域（attached）除外＝拖它只动它自己（用户要求「也能单独拖动」）
+			this.countryMove = null;
+			this.sceneDrag = null;
+			this.sceneGroup = null;
+			this.boxDrag = null;
+			if (obj.type === "polygon" && obj.country && !obj.attached) {
+				this.countryMove = this.collectCountryMove(obj.country);
+			}
+			// v0.4.26+ 用户要求「单独拖动国家名字时，国家名字可以改变位置」：拖国名文字＝只挪文字自己
+			//（旧「拖国名＝整国随动」特例已废；拖国家色块等国名仍随国而动〔collectCountryMove 含国名标注〕；
+			// 双击改名走 onDblClick，不受影响）
 			// v0.4.25+ 场景随动（用户拍板＝单向＋层级）：文字从属于场景区域——拖场景多边形时本场景文字
 			// 与**全部后代场景**（多边形＋各自场景名文字，sceneParent 传递闭包）成组刚性随动；
-			// 拖子场景不带动父场景（只向下收集、不向上）；拖文字本身＝独立移动、区域不动（不建组、不触发碰撞）
-			if (obj.type === "polygon" && obj.scene) {
-				const dragId = obj.scene;
-				// 后代场景 id 传递闭包（visited 防脏数据成环死循环）
-				const desc = new Set<string>();
-				const queue: string[] = [dragId];
-				while (queue.length > 0) {
-					const cur = queue.pop();
-					if (cur === undefined) break;
+			// 拖子场景不带动父场景（只向下收集、不向上）；拖文字本身＝独立移动、区域不动（不建组、不触发碰撞）。
+			// v0.4.25+ 场景口径泛化（用户拍板）：手绘区域多边形（region、未转场景条目）＝伪场景同等待遇
+			if (obj.type === "polygon") {
+				const dragKey = sceneKeyOf(obj);
+				if (dragKey) {
+					const dragId = obj.scene || dragKey; // 真实场景 id 或伪场景 id（"#"+对象id）
+					// 后代场景 id 传递闭包（公共函数；visited 防脏数据成环死循环）
+					const desc = sceneDescendantIds(st.doc.objects, dragId);
+					// 组＝本场景文字＋后代场景的多边形与文字（按下时快照；selectMove 按同一 delta 平移）
+					const group: { id: string; snap: MapObject }[] = [];
 					for (const o of st.doc.objects) {
-						if (o.type === "polygon" && o.scene && o.sceneParent === cur && !desc.has(o.scene)) {
-							desc.add(o.scene);
-							queue.push(o.scene);
-						}
+						if (o.type === "text" && o.scene && (o.scene === dragId || desc.has(o.scene))) group.push({ id: o.id, snap: deepClone(o) });
+						else if (o.type === "polygon" && o.scene && desc.has(o.scene)) group.push({ id: o.id, snap: deepClone(o) });
 					}
+					if (group.length) this.sceneGroup = group;
+					// v0.4.26+ 场景碰撞变形（用户拍板＝物理碰撞、无视层级）：快照**全部场景/伪场景＋国家色块**的原始点集
+					//（selectMove 每帧重算变形）。收集口径见 sceneClipTargets：全部场景互碰让位（含父子/跨分支），
+					// ＋国家多边形（含岛屿）；排除＝被拖对象自己的后代（随组刚性随动）＋祖先链（v0.4.26+ 用户要求：子区域不裁父区域）。
+					const sibs: { obj: MapPolygonObj; snap: MapPoint[] }[] = [];
+					for (const t of sceneClipTargets(st.doc.objects, dragId, obj.id)) {
+						sibs.push({ obj: t, snap: deepClone(t.points) });
+					}
+					if (sibs.length) this.sceneDrag = { id: obj.id, sibs };
 				}
-				// 组＝本场景文字＋后代场景的多边形与文字（按下时快照；selectMove 按同一 delta 平移）
-				const group: { id: string; snap: MapObject }[] = [];
-				for (const o of st.doc.objects) {
-					if (o.type === "text" && o.scene && (o.scene === dragId || desc.has(o.scene))) group.push({ id: o.id, snap: deepClone(o) });
-					else if (o.type === "polygon" && o.scene && desc.has(o.scene)) group.push({ id: o.id, snap: deepClone(o) });
-				}
-				if (group.length) this.sceneGroup = group;
-				// v0.4.25+ 场景碰撞变形：快照**同父兄弟**的原始点集（selectMove 每帧重算变形）。
-				// 兄弟口径＝sceneParent（缺省＝顶层空串）相同且场景不同：父子/跨分支可重叠不互碰；两个都无父＝顶层互碰。
-				// clip＝被拖场景当前点集；后代场景随组刚性移动、不单独咬邻居（常规布局下后代⊂父区域，父的咬痕已覆盖）
-				const parent = obj.sceneParent ?? "";
-				const sibs: { obj: MapPolygonObj; snap: MapPoint[] }[] = [];
-				for (const o of st.doc.objects) {
-					if (o.type === "polygon" && o.scene && o.id !== obj.id && o.scene !== dragId && (o.sceneParent ?? "") === parent) sibs.push({ obj: o, snap: deepClone(o.points) });
-				}
-				if (sibs.length) this.sceneDrag = { id: obj.id, sibs };
 			}
 		} else {
-			st.selectedId = null;
+			// v0.4.26+ 空白处按下＝框选开始：拖出选择框、松开选中框内全部对象（小框＝点空白清空选择）
+			this.dragging = true;
+			this.drawing = true;
+			this.dragStart = { x: world.x, y: world.y };
+			this.dragMoved = false;
+			this.marquee = { x0: world.x, y0: world.y, x1: world.x, y1: world.y };
+			st.marqueeRect = this.marquee;
+			this.multiMove = [];
+			this.countryMove = null;
+			this.sceneDrag = null;
+			this.sceneGroup = null;
+			this.boxDrag = null;
 		}
-		if (this.onSelectionChange) this.onSelectionChange(obj || null);
+		if (this.onSelectionChange) this.onSelectionChange(this.selectedObjects());
 		this.renderer.render();
+	}
+
+	/** v0.4.26+ 当前选中对象列表（按 selectedIds 顺序；已不存在的 id 跳过）——回调整/属性面板共用 */
+	private selectedObjects(): MapObject[] {
+		const out: MapObject[] = [];
+		for (const id of this.st.selectedIds) {
+			const o = this.st.getObject(id);
+			if (o) out.push(o);
+		}
+		return out;
+	}
+
+	/**
+	 * v0.4.26+ 框选收集：包围盒与选择框**相交**（含擦边）的全部对象 id。
+	 * 排除＝海洋底色（背景不可选，与 hitTest 同口径）＋隐藏图层的对象。
+	 */
+	private objectsInMarquee(m: { x0: number; y0: number; x1: number; y1: number }): string[] {
+		const st = this.st;
+		const x0 = Math.min(m.x0, m.x1);
+		const x1 = Math.max(m.x0, m.x1);
+		const y0 = Math.min(m.y0, m.y1);
+		const y1 = Math.max(m.y0, m.y1);
+		const ids: string[] = [];
+		for (const o of st.doc.objects) {
+			if (o.type === "polygon" && o.ocean) continue;
+			const layer = st.getLayer(o.layerId);
+			if (layer && !layer.visible) continue;
+			const b = st.objBounds(o);
+			if (!b) continue;
+			if (b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1) ids.push(o.id);
+		}
+		return ids;
 	}
 
 	/**
@@ -481,7 +804,7 @@ export class MapTools {
 	 * - 显式归属该国的对象（属性面板「归属国家」）
 	 * - 触及该国领土的手绘内容：城市、山脉、文字标注、河流、手绘区域、
 	 *   直线等（任一顶点/端点在境内即随动，跨边界对象整体跟随）
-	 * 不随动：海洋/海岸线（自动生成）、罗盘/图例（地图装饰）、归属他国的对象。
+	 * 不随动：海洋（自动生成）、罗盘/图例（地图装饰）、归属他国的对象。
 	 * 同时快照各国形旧位置（重算边界用）→ 排除岛屿：岛屿随国家刚性移动，不参与重划。
 	 */
 	private collectCountryMove(name: string): CountryMove {
@@ -501,11 +824,11 @@ export class MapTools {
 
 		for (const o of objs) {
 			if (moveIds.has(o.id)) continue;
-			if (o.type === "polygon" && (o.ocean || o.coast)) continue; // 自动生成的底色/海岸轮廓
+			if (o.type === "polygon" && o.ocean) continue; // 自动生成的海洋底色
 			if (o.type === "compass" || o.type === "legend") continue; // 地图装饰不随国家移动
 			if (o.type === "polygon" && o.country) {
-				// 显式归属某国：本国 → 随动；他国 → 不动
-				if (o.country === name) moveIds.add(o.id);
+				// 显式归属某国：本国 → 随动；他国/归属标注（attached，v0.4.26+ 用户要求单独拖动）→ 不动
+				if (o.country === name && !o.attached) moveIds.add(o.id);
 				continue;
 			}
 			if (o.type === "text" && o.text === name) {
@@ -574,9 +897,19 @@ export class MapTools {
 
 	private selectMove(world: MapPoint): void {
 		const st = this.st;
-		if (!this.dragging || !st.selectedId || !this.dragStart) return;
-		const obj = st.getObject(st.selectedId);
-		if (!obj) return;
+		if (!this.dragging || !this.dragStart) return;
+
+		// v0.4.26+ 框选进行中：只更新选择框（不动对象、不压撤销），松开时统一收集选中
+		if (this.marquee) {
+			this.marquee.x1 = world.x;
+			this.marquee.y1 = world.y;
+			st.marqueeRect = this.marquee;
+			this.renderer.render();
+			return;
+		}
+		// v0.4.26+ 手柄拉伸/顶点拖动都不走整组平移（selectDown 对应分支置空 multiMove）——守卫须放行 boxDrag/vertexDrag，
+		// 否则拖小方块/拖关键点早退不生效（前者曾致回归：拖手柄无法改变大小）
+		if (this.multiMove.length === 0 && !this.boxDrag && !this.vertexDrag) return;
 
 		const dx = world.x - this.dragStart.x;
 		const dy = world.y - this.dragStart.y;
@@ -588,21 +921,41 @@ export class MapTools {
 		}
 
 		// v0.4.25+ 虚线边框调整：每帧从「顶点按下时快照＋当前位移」重算（不增量累加）——
-		// **按轴分别分界**：边手柄＝单侧顶点沿该轴动（另轴不动）；角手柄＝相邻两边各自沿自己的轴拉伸
-		// （角部顶点双轴动、仅上/下半区的顶点只动 y、仅左/右半区的顶点只动 x）——
-		// 这样两个方向的包围盒极值顶点总在动，虚线框始终跟手（旧「象限 AND」分类拖角向内收时极值顶点不动、框不缩）；
-		// 不触发整组随动/碰撞变形（提前返回）
+		// **v0.4.26+ 用户要求「拖手柄＝所有关键点按距离梯度偏移」**：不再以包围盒中线二分（旧二分＝中线两侧相邻顶点
+		// 偏移差一整份 Δ、形状在中线处起折）；现在全部顶点沿手柄轴动，偏移＝接近度权重×位移——按下时包围盒归一化
+		// 位置→权重：手柄侧＝1（极值顶点全量位移、虚线框始终跟手）、最远端＝BOX_DRAG_FAR_WEIGHT（0.25＝「远偏移小」），
+		// 中间线性插值（近大远小、平滑无折痕）；角手柄＝两轴各走各的梯度（角部顶点双轴皆 1＝全量位移）；
+		// dirX/dirY＝0 的轴不贡献位移；该轴包围盒宽/高为 0（退化）＝全部顶点权重 1；不触发整组随动/碰撞变形（提前返回）
 		if (this.boxDrag) {
 			const poly = st.getObject(this.boxDrag.id);
 			if (poly && poly.type === "polygon") {
-				const { dirX, dirY, cx, cy, snap } = this.boxDrag;
+				const { dirX, dirY, x0, x1, y0, y1, snap } = this.boxDrag;
 				const pts = poly.points;
+				const sx = x1 - x0;
+				const sy = y1 - y0;
 				for (let i = 0; i < pts.length; i++) {
 					const sp = snap[i];
 					if (!sp) continue;
-					const inX = dirX === 0 ? false : dirX === -1 ? sp.x <= cx : sp.x >= cx;
-					const inY = dirY === 0 ? false : dirY === -1 ? sp.y <= cy : sp.y >= cy;
-					pts[i] = { x: sp.x + (inX ? dx : 0), y: sp.y + (inY ? dy : 0) };
+					// 接近度 t∈[0,1]（手柄侧＝1）→ 权重；t 超界（浮点误差）夹回 [0,1]
+					const tx = dirX === 0 ? 0 : sx > 0 ? clamp(dirX === -1 ? (x1 - sp.x) / sx : (sp.x - x0) / sx, 0, 1) : 1;
+					const ty = dirY === 0 ? 0 : sy > 0 ? clamp(dirY === -1 ? (y1 - sp.y) / sy : (sp.y - y0) / sy, 0, 1) : 1;
+					pts[i] = {
+						x: sp.x + (dirX === 0 ? 0 : dx * boxDragWeight(tx)),
+						y: sp.y + (dirY === 0 ? 0 : dy * boxDragWeight(ty)),
+					};
+				}
+			}
+			this.renderer.render();
+			return;
+		}
+
+		// v0.4.26+ 顶点拖动：单顶点跟随鼠标（绝对定位——单点拖拽最直接，不做 delta 累积）；
+		// 其它顶点/整组/碰撞一概不动；dragMoved 由上方 dx/dy 块置位、松手撤销由 dragUndoSnap 覆盖
+		if (this.vertexDrag) {
+			const poly = st.getObject(this.vertexDrag.id);
+			if (poly && (poly.type === "polygon" || this.isRiverObj(poly))) {
+				if (this.vertexDrag.index < poly.points.length) {
+					poly.points[this.vertexDrag.index] = { x: world.x, y: world.y };
 				}
 			}
 			this.renderer.render();
@@ -616,9 +969,12 @@ export class MapTools {
 				if (!o) continue;
 				this.applyDelta(o, snap, dx, dy);
 			}
-		} else if (this.snapshotObj) {
-			// 移动对象所有点
-			this.applyDelta(obj, this.snapshotObj, dx, dy);
+		}
+		// v0.4.26+ 多选整组移动（单选＝1 项组）：每个选中对象基于自己的按下时快照按同一 delta 平移
+		//（applyDelta＝绝对定位非增量，与被拖对象同时出现在 countryMove 里也不冲突——同 delta 幂等）
+		for (const m of this.multiMove) {
+			const o = st.getObject(m.id);
+			if (o) this.applyDelta(o, m.snap, dx, dy);
 		}
 		// v0.4.25+ 场景层级随动：拖场景多边形时本场景文字＋全部后代场景（多边形＋文字）按同一位移刚性随动（快照＝按下时位置）
 		if (this.sceneGroup) {
@@ -665,6 +1021,78 @@ export class MapTools {
 
 	/* ---------- 画笔 / 区域 / 河流工具 ---------- */
 
+	/**
+	 * v0.4.26+ 橡皮擦单点擦除（penDown/penMove 共用）：面状对象（polygon 区域／closed path 自由区域）
+	 * ＝只咬掉橡皮碰过的部分（12px 圆形图章多边形差、与命中容差同口径；用户拍板「不要把整个区域擦没」）；
+	 * 其余对象（开放线条/文字/城市/山脉/装饰）无「局部擦除」语义＝整对象删除。
+	 * 被整块删除的场景标记图形（polygon/text 的 scene）额外记快照＋原下标——笔画结束走 onEraseScenes
+	 * 确认连删《场景.md》条目，取消/失败时按原 z 序恢复（用户拍板「擦掉场景色块后重开不要重建」）。
+	 */
+	private eraseAt(world: MapPoint): void {
+		const st = this.st;
+		const sp = worldToScreen(st, world.x, world.y);
+		const hit = this.renderer.hitTest(sp.x, sp.y, 12);
+		if (!hit) return;
+		if (hit.type === "polygon" || (hit.type === "path" && hit.closed)) {
+			this.biteErase(hit, world);
+			return;
+		}
+		if (hit.type === "text" && hit.scene) {
+			this.erasedSceneObjs.push({ obj: deepClone(hit), index: st.doc.objects.indexOf(hit) });
+		}
+		st.removeObject(hit.id);
+		this.renderer.render();
+	}
+
+	/**
+	 * v0.4.26+ 橡皮擦局部咬除（用户拍板「只去掉橡皮碰过的内容」）：以擦除点为心、12px 屏幕半径（÷zoom，
+	 * 与 hitTest 容差同口径）的圆形图章对面状对象做 polygonDifference——图章全盖／顶点不足＝整块删除
+	 * （eraseWhole：场景标记走确认连删链路）；原引用返回＝本点没咬动（相离/图章全在环内＝挖洞/完全横断
+	 * ＝GH 多分量保护）＝跳过继续；新数组＝咬除结果写回 points（同 id 同场景标记，几何变化照常经
+	 * scheduleSave→planSceneWriteBacks 写回《场景.md》，重开不重建）。
+	 */
+	private biteErase(obj: MapPolygonObj | MapPathObj, world: MapPoint): void {
+		const st = this.st;
+		const next = eraseStampClip(obj.points, world.x, world.y, 12 / Math.max(st.zoom, 1e-6));
+		if (next === null) {
+			this.eraseWhole(obj);
+			return;
+		}
+		if (next === obj.points) return; // 本点没咬动
+		obj.points = next;
+		this.renderer.render();
+	}
+
+	/** v0.4.26+ 橡皮擦整块删除：场景标记多边形记快照＋原下标（笔画结束 onEraseScenes 确认连删《场景.md》条目；取消按原 z 序恢复） */
+	private eraseWhole(obj: MapPolygonObj | MapPathObj): void {
+		const st = this.st;
+		if (obj.type === "polygon" && obj.scene) {
+			this.erasedSceneObjs.push({ obj: deepClone(obj), index: st.doc.objects.indexOf(obj) });
+		}
+		st.removeObject(obj.id);
+		this.renderer.render();
+	}
+
+	/**
+	 * v0.4.26+ 橡皮擦笔画收尾：本笔擦过场景标记图形 → 回调视图确认＋连删《场景.md》条目（一笔只问一次、不打断擦除手势）；
+	 * 确认且删除成功＝结束（重开不重建）；取消/删除失败＝被擦场景图形按原下标（升序插入）恢复——地图与条目一致、同样不重建。
+	 * 恢复不另压撤销档：整笔（擦除＋恢复）归 penDown 那一档，Ctrl+Z＝整笔回退到笔画前。
+	 */
+	private async finishEraseScenes(): Promise<void> {
+		const st = this.st;
+		const erased = this.erasedSceneObjs;
+		this.erasedSceneObjs = [];
+		if (!erased.length || !this.onEraseScenes) return;
+		const ids: string[] = [];
+		for (const e of erased) {
+			if (e.obj.scene && !ids.includes(e.obj.scene)) ids.push(e.obj.scene);
+		}
+		const deleted = await this.onEraseScenes(ids);
+		if (deleted) return;
+		for (const e of [...erased].sort((a, b) => a.index - b.index)) st.insertObject(e.index, e.obj);
+		this.renderer.render();
+	}
+
 	private penDown(world: MapPoint, closed = false, river = false): void {
 		const st = this.st;
 		st.pushUndo();
@@ -672,13 +1100,8 @@ export class MapTools {
 		this.isEraser = st.tool === "eraser";
 
 		if (this.isEraser) {
-			// 橡皮擦：直接删除命中的对象
-			const sp = worldToScreen(st, world.x, world.y);
-			const hit = this.renderer.hitTest(sp.x, sp.y, 12);
-			if (hit) {
-				st.removeObject(hit.id);
-				this.renderer.render();
-			}
+			// 橡皮擦：面状对象局部咬除、其余整对象删除（eraseAt）
+			this.eraseAt(world);
 			return;
 		}
 
@@ -689,7 +1112,8 @@ export class MapTools {
 			points: [{ x: world.x, y: world.y }],
 			closed,
 			fill: closed ? (st.noFill ? "none" : st.fill) : "none",
-			stroke: river ? RIVER_COLOR : st.stroke,
+			// v0.4.25+ 应要求：闭合区域无边界轮廓（纯色块；noFill 闭合＝只要轮廓线的除外）
+			stroke: river ? RIVER_COLOR : closed && !st.noFill ? "none" : st.stroke,
 			strokeWidth: river ? st.strokeWidth : closed ? st.strokeWidth : st.brushSize,
 			hand: true, // 手绘线条：可被「曲线化所有线条」处理
 		};
@@ -709,12 +1133,7 @@ export class MapTools {
 	private penMove(world: MapPoint): void {
 		const st = this.st;
 		if (this.isEraser) {
-			const sp = worldToScreen(st, world.x, world.y);
-			const hit = this.renderer.hitTest(sp.x, sp.y, 12);
-			if (hit) {
-				st.removeObject(hit.id);
-				this.renderer.render();
-			}
+			this.eraseAt(world);
 			return;
 		}
 		if (!this.currentPath || !this.lastPoint) return;
@@ -731,7 +1150,11 @@ export class MapTools {
 		const p = this.currentPath;
 		if (this.isEraser || !p) {
 			this.currentPath = null;
+			const wasEraser = this.isEraser;
 			this.isEraser = false;
+			// v0.4.26+ 橡皮擦笔画结束：本笔擦过场景标记图形→确认连删《场景.md》条目（取消/失败恢复图形）
+			if (wasEraser) void this.finishEraseScenes();
+			this.maybeResetTool(); // v0.4.26+ 用户拍板：使用完工具＝恢复成第一个工具（选择）
 			return;
 		}
 		const pts = p.points;
@@ -765,8 +1188,11 @@ export class MapTools {
 		if (p.region === "country") {
 			this.gen.promoteRegionToCountry(p);
 		}
+		// v0.4.25+ 自由区域闭合＝新场景（用户拍板＝全部转场景；国家类型已被 promoteRegionToCountry 就地转 polygon）
+		if (p.closed && this.onRegionClosed) this.onRegionClosed(p);
 		this.currentPath = null;
 		this.isEraser = false;
+		this.maybeResetTool(); // v0.4.26+ 用户拍板：一笔结束＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 山脉工具（单击单峰 / 拖动画山脉） ---------- */
@@ -818,6 +1244,7 @@ export class MapTools {
 		this.mtnStart = null;
 		this.mtnLast = null;
 		this.mtnCount = 0;
+		this.maybeResetTool(); // v0.4.26+ 用户拍板：山脉落笔结束＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 直线工具 ---------- */
@@ -850,6 +1277,7 @@ export class MapTools {
 
 	private lineUp(): void {
 		this.currentLine = null;
+		this.maybeResetTool(); // v0.4.26+ 用户拍板：直线画完＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 多边形工具（国家边界） ---------- */
@@ -867,7 +1295,8 @@ export class MapTools {
 				layerId: "",
 				points: [{ x: world.x, y: world.y }],
 				fill: st.noFill ? "none" : st.fill,
-				stroke: st.stroke,
+				// v0.4.25+ 应要求：区域多边形无边界轮廓（纯色块＋配色区分；noFill＝只要轮廓线的除外）
+				stroke: st.noFill ? st.stroke : "none",
 				strokeWidth: st.strokeWidth,
 				region: st.regionTypeId, // 区域类型（图例聚合 / 属性面板改类型）
 				dash: regionType(st.regionTypeId).dash,
@@ -875,20 +1304,10 @@ export class MapTools {
 			st.addObject(obj);
 			this.currentPoly = obj;
 		} else {
-			// 检查是否点击起点闭合
+			// 检查是否点击起点闭合（v0.4.26+ 双击/回车收尾也走 closePolygon＝最后一点自动向起点闭合）
 			const first = this.polygonPoints[0];
 			if (dist(world.x, world.y, first.x, first.y) < 12 / st.zoom && this.polygonPoints.length > 2) {
-				// 区域轮廓曲折化：闭合后给边界加自然蜿蜒
-				this.currentPoly.points = regionizePath(this.currentPoly.points);
-				// 「国家」类型区域：闭合即转正为正式国家（自动国名 + 国家配色 + 国名标注）
-				if (this.currentPoly.region === "country") {
-					this.gen.promoteRegionToCountry(this.currentPoly);
-				}
-				// 闭合多边形
-				this.polygonPoints = null;
-				this.currentPoly = null;
-				this.drawing = false;
-				this.renderer.render();
+				this.closePolygon();
 				return;
 			}
 			this.polygonPoints.push({ x: world.x, y: world.y });
@@ -897,31 +1316,51 @@ export class MapTools {
 		this.renderer.render();
 	}
 
+	/** v0.4.26+ 多边形闭合（点起点/双击收尾/回车收尾共用；用户要求「最后一个点自动向起点闭合」）：
+	 *  轮廓曲折化→国家类型转正→新区域场景化钩子→工具复位选择 */
+	private closePolygon(): void {
+		if (!this.currentPoly || !this.polygonPoints) return;
+		// 区域轮廓曲折化：闭合后给边界加自然蜿蜒
+		this.currentPoly.points = regionizePath(this.currentPoly.points);
+		// 「国家」类型区域：闭合即转正为正式国家（自动国名 + 国家配色 + 国名标注）
+		if (this.currentPoly.region === "country") {
+			this.gen.promoteRegionToCountry(this.currentPoly);
+		}
+		const closedPoly = this.currentPoly;
+		this.polygonPoints = null;
+		this.currentPoly = null;
+		this.drawing = false;
+		this.previewPoint = null;
+		this.st.polyPreview = null; // v0.4.26+ 虚边框随闭合消失（用户要求「绘制完成后消失」）
+		this.renderer.render();
+		if (this.onRegionClosed) this.onRegionClosed(closedPoly); // v0.4.25+ 新绘制区域＝新场景（用户拍板＝全部转场景）
+		this.maybeResetTool(); // v0.4.26+ 用户拍板：绘制动作收尾＝恢复成第一个工具（选择）
+	}
+
+	/** v0.4.26+ 是否正在绘制多边形（视图 Enter 键判断收尾用） */
+	isPolygonDrawing(): boolean {
+		return !!this.currentPoly && !!this.polygonPoints;
+	}
+
+	/** v0.4.26+ 收尾多边形绘制（回车/双击触发；用户要求「最后一个点自动向起点闭合」）：
+	 *  以当前点集闭合＝最后一点自动连回起点；不足 3 点不成面＝按中止清理（与 Esc 取消同口径）。返回是否消费 */
+	finishPolygon(): boolean {
+		if (!this.currentPoly || !this.polygonPoints) return false;
+		if (this.polygonPoints.length < 3) {
+			this.cancelTransient(); // 不足 3 点：清理半截多边形
+			return true;
+		}
+		this.closePolygon();
+		return true;
+	}
+
 	private polygonMove(world: MapPoint): void {
 		if (!this.currentPoly || !this.polygonPoints) return;
 		// 预览线：从最后一个点到鼠标
 		this.previewPoint = { x: world.x, y: world.y };
+		// v0.4.26+ 虚边框预览改走 renderer.render 常态绘制（含「鼠标→起点」闭合边；此前=渲染后叠加、任意再渲染即丢）
+		this.st.polyPreview = this.polygonPoints.concat([this.previewPoint]);
 		this.renderer.render();
-		this.drawPreview();
-	}
-
-	/** 橡皮筋预览线（渲染之后叠加绘制，不触发全量重绘） */
-	private drawPreview(): void {
-		if (!this.previewPoint || !this.polygonPoints) return;
-		const st = this.st;
-		const ctx = this.renderer.ctx;
-		ctx.save();
-		ctx.translate(st.panX, st.panY);
-		ctx.scale(st.zoom, st.zoom);
-		ctx.beginPath();
-		const pts = this.polygonPoints.concat([this.previewPoint]);
-		ctx.moveTo(pts[0].x, pts[0].y);
-		for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-		ctx.strokeStyle = "#c9a227";
-		ctx.lineWidth = 1.5 / st.zoom;
-		ctx.setLineDash([5 / st.zoom, 5 / st.zoom]);
-		ctx.stroke();
-		ctx.restore();
 	}
 
 	/* ---------- 文字工具 ---------- */
@@ -974,7 +1413,21 @@ export class MapTools {
 				// 内容为空或与原文相同：保持原样，不污染撤销栈
 				if (text && text !== existingObj.text) {
 					st.pushUndo();
+					const oldText = existingObj.text;
 					existingObj.text = text;
+					// v0.4.26+ 国名标注改名联动：旧文字＝某国国名 → 全国色块（含归属标注）country 字段同步改名
+					//（否则改名后拖国名不带动国家、拖国家不带动新国名、删末块不清标注——三处按文字匹配全断链）
+					if (st.doc.objects.some((o) => o.type === "polygon" && o.country === oldText)) {
+						for (const o of st.doc.objects) {
+							if (o.type === "polygon" && o.country === oldText) o.country = text;
+						}
+					}
+					// v0.4.26+ 场景名文字改名联动：写poly.label → planSceneWriteBacks① 标题写回《场景.md》
+					//（否则改名不落盘、且下次场景同步 existing.text=spec.name 又把文字冲回旧名）
+					if (existingObj.scene) {
+						const poly = st.doc.objects.find((o): o is MapPolygonObj => o.type === "polygon" && o.scene === existingObj.scene);
+						if (poly) poly.label = text;
+					}
 				}
 			} else if (text) {
 				st.pushUndo();
@@ -992,6 +1445,7 @@ export class MapTools {
 				});
 			}
 			this.renderer.render();
+			this.maybeResetTool(); // v0.4.26+ 用户拍板：文字落定＝使用完工具，恢复成第一个工具（选择；编辑已有文字时本就是选择工具＝守卫空转）
 		};
 
 		const cancel = (): void => {
@@ -1078,6 +1532,7 @@ export class MapTools {
 				});
 			}
 			this.renderer.render();
+			this.maybeResetTool(); // v0.4.26+ 用户拍板：城市落定＝使用完工具，恢复成第一个工具（选择；编辑已有城市时守卫空转）
 		};
 
 		const cancel = (): void => {
@@ -1123,19 +1578,39 @@ export class MapTools {
 			});
 		}
 		this.renderer.render();
+		this.maybeResetTool(); // v0.4.26+ 用户拍板：装饰落点完成＝使用完工具，恢复成第一个工具（选择）
 	}
 
 	/* ---------- 光标样式 ---------- */
 
 	private updateCursor(sx: number, sy: number): void {
+		const st = this.st;
 		let cursor = "crosshair";
-		switch (this.st.tool) {
+		switch (st.tool) {
 			case "pan":
 				cursor = "grab";
 				break;
-			case "select":
-				cursor = this.renderer.hitTest(sx, sy) ? "move" : "default";
+			case "select": {
+				// v0.4.25+ 手柄悬停显示对应拉伸方向光标（与 boxHandleHit 同一命中口径）：
+				// 上下边＝ns-resize、左右边＝ew-resize、角＝nwse/nesw-resize；不在手柄上才走对象 move/default
+				const w = screenToWorld(st, sx, sy);
+				const handle = this.boxHandleHit(w);
+				if (handle) {
+					cursor =
+						handle.dirX === 0
+							? "ns-resize"
+							: handle.dirY === 0
+								? "ew-resize"
+								: handle.dirX === handle.dirY
+									? "nwse-resize"
+									: "nesw-resize";
+				} else if (this.vertexHit(w)) {
+					cursor = "crosshair"; // v0.4.26+ 关键点（顶点）悬停＝十字标（用户要求：不要手形；可拖拽改形状）
+				} else {
+					cursor = this.renderer.hitTest(sx, sy) ? "move" : "default";
+				}
 				break;
+			}
 			case "text":
 			case "city":
 				cursor = "text";

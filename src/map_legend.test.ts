@@ -50,6 +50,18 @@ void test("fill=none 的国家块不进图例", () => {
 	assert.equal(entries.filter((e) => e.kind === "color").length, 0);
 });
 
+void test("归属标注（attached）不提供国家色样＝落到区域类型聚合（v0.4.26+ 用户要求：归属＝纯属性、颜色独立）", () => {
+	// attached 区域排在中国土之前——旧行为会顶着自己的颜色抢先占据「艾瑟兰」条目
+	const attached: MapPolygonObj = { ...countryPoly("att", "艾瑟兰", "#7fa8a0"), attached: true, region: "forest" };
+	const objects: MapObject[] = [attached, countryPoly("a", "艾瑟兰", "#8fae6a")];
+	const entries = legendEntries(emptyMapDoc().layers, objects);
+	const colorEntries = entries.filter((e) => e.kind === "color");
+	assert.equal(colorEntries.length, 1);
+	assert.deepEqual(colorEntries[0], { kind: "color", label: "艾瑟兰", color: "#8fae6a" }); // 国家条目＝真正国土色
+	// attached 自己的颜色按区域类型（forest）聚合进 region 条目
+	assert.ok(entries.some((e) => e.kind === "region" && e.label === "森林"));
+});
+
 void test("海域条目：存在可见海洋底色才追加（国家条目之后）", () => {
 	const layers = emptyMapDoc().layers;
 	const noOcean = legendEntries(layers, [countryPoly("a", "艾瑟兰", "#8fae6a")]);

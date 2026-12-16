@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { polygonDifference } from "./map_clip";
+import { eraseStampClip, polygonDifference } from "./map_clip";
+import { pointInPolygon } from "./map_utils";
 import type { MapPoint } from "./map_types";
 
 const rect = (x0: number, y0: number, x1: number, y1: number): MapPoint[] => [
@@ -105,4 +106,37 @@ void test("退化输入：顶点不足＝原样返回", () => {
 	];
 	assert.equal(polygonDifference(a, degenerate), a);
 	assert.equal(polygonDifference(degenerate, a), degenerate);
+});
+
+/* ---------- v0.4.26+ 橡皮擦单点局部咬除（eraseStampClip 三态：null＝整删／原引用＝无变化／新数组＝咬除结果） ---------- */
+
+void test("橡皮图章咬角：区域只掉碰过的角、主体保留", () => {
+	const a = rect(0, 0, 10, 10);
+	const r = eraseStampClip(a, 10, 10, 3);
+	assert.ok(Array.isArray(r) && r !== a, "咬角＝新数组");
+	assert.ok(area(r) < 100 && area(r) > 90, `咬掉一角≈圆四分之一：${String(area(r))}`);
+	assert.ok(!pointInPolygon(9.5, 9.5, r), "角部被咬掉");
+	assert.ok(pointInPolygon(5, 5, r), "主体保留");
+});
+
+void test("橡皮图章咬边：边界内缩、内部不动", () => {
+	const a = rect(0, 0, 10, 10);
+	const r = eraseStampClip(a, 10, 5, 2);
+	assert.ok(Array.isArray(r) && r !== a);
+	assert.ok(area(r) < 100 && area(r) > 90, `咬掉半圆≈2π：${String(area(r))}`);
+	assert.ok(!pointInPolygon(9.5, 5, r), "边内侧被咬掉");
+	assert.ok(pointInPolygon(5, 5, r));
+});
+
+void test("橡皮图章全盖＝null（整块删除信号）；顶点不足/r≤0 同", () => {
+	const a = rect(0, 0, 10, 10);
+	assert.equal(eraseStampClip(a, 5, 5, 100), null, "图章全盖＝null");
+	assert.equal(eraseStampClip([{ x: 0, y: 0 }, { x: 1, y: 1 }], 0, 0, 3), null, "顶点 <3＝null");
+	assert.equal(eraseStampClip(a, 5, 5, 0), null, "r≤0＝null");
+});
+
+void test("橡皮图章无变化＝原引用（相离／全在环内＝挖洞不做）", () => {
+	const a = rect(0, 0, 10, 10);
+	assert.equal(eraseStampClip(a, 50, 50, 1), a, "相离＝同一引用");
+	assert.equal(eraseStampClip(a, 5, 5, 1), a, "图章全在环内（带洞差）＝同一引用");
 });

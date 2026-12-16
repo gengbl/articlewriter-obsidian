@@ -1,6 +1,6 @@
 // v0.4.25+ 世界地图面板（移植自 fantasy-map-editor）：数据模型与常量。
 // 事实源＝原 js/state.js＋js/utils.js 的对象结构；字段名去掉原 `_` 前缀内部标记（_ocean→ocean 等），
-// md 落盘（map_doc.ts）负责与《世界地图.md》的「标记=」属性行互转。
+// md 落盘（map_doc.ts）负责与《场景.md》「@世界地图」段（原《世界地图.md》）的「标记=」属性行互转。
 // 纯类型与常量，不做 IO、不依赖 DOM——渲染/交互在 map_renderer/map_tools/map_view。
 
 /** 平面坐标点（世界坐标＝画布像素坐标系） */
@@ -35,15 +35,16 @@ export interface MapPolygonObj {
 	label?: string;
 	/** 所属国家名（国家填充多边形；拖动整国/边界重算/图例聚合的口径） */
 	country?: string;
-	/** 海岸线标记（拖动国家后据此重算海岸线） */
-	coast?: boolean;
 	/** 海洋底色标记（整幅海面，动态范围特殊处理） */
 	ocean?: boolean;
 	/** 国家飞地/小岛标记（不参与整国拖动的陆地重算） */
 	island?: boolean;
-	/** v0.4.25+ 场景导入标记＝场景 scene_id（幂等重导入按它找到本对象更新；地图侧唯一编辑入口、不写回场景.md） */
+	/** v0.4.26+ 归属标注标记（用户要求：手工区域设「归属国家」后**保持自己的颜色、可单独拖动**）＝纯归属属性——
+	 *  不复制国家配色、拖它不整国随动、国家被拖/整国改色也不带它；落盘「标记=归属」 */
+	attached?: boolean;
+	/** v0.4.25+ 场景导入标记＝场景 scene_id（幂等重导入按它找到本对象更新；v0.4.25+ 起双向：地图侧改动落盘时写回《场景.md》条目） */
 	scene?: string;
-	/** v0.4.25+ 场景父级＝父场景 scene_id（缺省＝顶层）。同级碰撞判定用：拖动场景多边形时只有**同父兄弟**互相挤让（用户拍板）；随场景导入写入/更新 */
+	/** v0.4.25+ 场景父级＝父场景 scene_id（缺省＝顶层）。层级随动用（拖父场景＝后代成组随动）；v0.4.26+ 碰撞＝物理互碰、仅排除被拖对象的后代；随场景导入写入/更新 */
 	sceneParent?: string;
 }
 
@@ -239,7 +240,10 @@ export interface RegionType {
 }
 
 export const REGION_TYPES: RegionType[] = [
-	{ id: "country", name: "国家", fill: "#8fae6a", stroke: "#3d3226", strokeWidth: 1.5, dash: null },
+	// v0.4.26+ 中性「区域」类型＝默认（用户拍板）：手绘区域闭合即转场景、不转正成国家——
+	// 「国家」保留为显式选择（选中即闭合转正）；此前默认「国家」致用户把手绘区域画成国家（拖之只走国界重划、不裁场景）
+	{ id: "region", name: "区域", fill: "#b8a888", stroke: "none", strokeWidth: 1.5, dash: null },
+	{ id: "country", name: "国家", fill: "#8fae6a", stroke: "none", strokeWidth: 1.5, dash: null }, // v0.4.25+ 应要求：国家色块无轮廓
 	{ id: "lake", name: "湖泊", fill: "#7a9ebd", stroke: "#46648a", strokeWidth: 1.2, dash: null },
 	{ id: "forest", name: "森林", fill: "#608a54", stroke: "#3a5c36", strokeWidth: 1.2, dash: [7, 4] },
 	{ id: "desert", name: "沙漠", fill: "#d6c08a", stroke: "#a48c58", strokeWidth: 1.2, dash: [2, 4] },
@@ -248,7 +252,7 @@ export const REGION_TYPES: RegionType[] = [
 	{ id: "sea", name: "海域", fill: "#8caac8", stroke: "#5a7896", strokeWidth: 1.2, dash: [9, 5] },
 ];
 
-/** 按 id 取区域类型（找不到回退到国家） */
+/** 按 id 取区域类型（找不到回退到首个＝中性「区域」） */
 export function regionType(id: string): RegionType {
 	return REGION_TYPES.find((t) => t.id === id) || REGION_TYPES[0];
 }

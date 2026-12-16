@@ -14,8 +14,10 @@ import { RelationshipView, REL_SCOPE_WORDS, type RelCharInfo, type RelEdgeEditIn
 import { TimelineView, tlRowName, type TlDocRef, type TlLane, type TlRow, type TlSnapshot } from "./timeline_view"; // v0.3.3+ 合并大事件：面板承担事件增删改，构造第三参＝编辑弹窗人物候选；v0.4.7+ TlLane＝多时间线泳道汇总；v0.4.8+ tlRowName＝条目事件名口径（场景挂事件候选/索引共用）
 import { SceneView, sceneDisplayName, type SceneRow, type SceneSnapshot, type SceneScope } from "./scene_view"; // v0.4.7+ 场景面板（卡片画布三层《场景.md》）
 import { WorldMapView, type WorldMapIO } from "./map_view"; // v0.4.25+ 世界地图面板（fantasy-map-editor 全量移植：程序化生成＋13 种手绘工具＋国家/区域系统＋SVG/PNG/JPG 导出）
-import { formatMapDoc, parseMapDoc } from "./map_doc"; // v0.4.25+ 《案头资料/世界地图.md》双向序列化（持久化格式见 map_doc 头注）
-import type { MapSceneInput, ScenePlacementWrite } from "./map_scene_import"; // v0.4.25+ 场景导入（纯函数在 map_scene_import；main.ts 只做快照映射与落盘）
+import { extractMapSection, formatMapSection, parseMapDoc, upsertMapSection } from "./map_doc"; // v0.4.25+ 地图数据内嵌书级《场景.md》「## @世界地图」段（《世界地图.md》已废除；旧文件自动迁移）
+import { planSceneWriteBacks, type MapSceneInput, type SceneFieldWrite } from "./map_scene_import"; // v0.4.25+ 场景双向同步（纯函数在 map_scene_import；main.ts 只做快照映射与落盘）
+import type { MapDoc } from "./map_types"; // v0.4.25+ 旧《世界地图.md》迁移返回值类型
+import { polygonCentroid } from "./map_utils"; // v0.4.25+ 新绘制区域成场景：质心＝`- 地图位置：`
 import { sceneDescendantIds } from "./scene_tree"; // v0.4.11+ 场景编辑弹窗「父场景」防环的后代闭包＝与弹窗树形候选同一口径
 import { TOUCH_TIP_SKIP_SELECTOR, touchTipOptions, touchTipShouldShow } from "./touch_tips"; // v0.4.11+ 触屏 Tip 通道判定口径（平板/手机核心悬停 Tip 不弹＝点按补弹，见该文件头注）
 import { MAX_TYPE_DELTA, PAUSE_MS, SEGMENT_MIN_DEFAULT, SEGMENT_MIN_MAX, SEGMENT_MIN_MIN, TYPE_STATS_HEADER, dayKeyOf, diffStats, fmtDate, idleMs, liveSegStats, nextSegmentStart, normalizeSegmentMinutes, renderStatsRow, segActiveMs, segNetChars, segmentMs, segmentStartOf, summarizeStatsByDay, summarizeStatsFile, type TypeSeg } from "./typing_stats"; // v0.4.5+ 打字统计纯计算（段长可配/停顿/表格渲染/文件汇总/窗口活跃时长）；采集与落盘在本文件接线。v0.4.14+ dayKeyOf/fmtDate/summarizeStatsByDay＝码字日历按天聚合，PAUSE_MS＝「此刻在敲字吗」判定阈值
@@ -52,8 +54,8 @@ import { assemblePromptFiles, type AssembledPrompt, type PromptFileReader, type 
 import { detectChatAutoRefs } from "./chat_refs";
 import { CHAT_TOOLS, parseToolArgs, TOOL_RESULT_MAX_CHARS, READ_FILE_PAGE_CHARS, CHAT_WRITING_TOOLS, CHAT_GENERATION_TOOLS, resolveToolName, unknownToolHint, pickStringArg, pickNumberArg, pickStringArrayArg, pickLiteralEdits, normalizeDocName, normalizeFilePath, paginateFileText, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_START_ARG_KEYS, LINE_END_ARG_KEYS, SEARCH_KEYWORD_ARG_KEYS, SCOPE_ARG_KEYS, CHAPTER_NUM_ARG_KEYS, VOL_NAME_ARG_KEYS } from "./chat_tools";
 import { appendMdDoc, applyLiteralEdits, chatEditBackupDir, chatEditBlockReason, renderEditDiff, updateMdSection, type SectionMode } from "./doc_edit";
-import { applyCharacterMerge, cnToNum, deleteRelationshipBlock, deleteSceneBlock, DOC_SCOPE_WORDS, docLocationLabel, docRelPath, extractPlannedChapterCount, formatCharacterBlock, formatRelationshipBlock, formatTimelineBlock, insertSceneBlock, insertTimelineBlock, maxDeclaredVolumeNum, mergeBulletsIntoSection, mergeVolOutlineChapters, parseChapterSelection, parseCharacters, parseRelationships, parseScenes, parseTimelines, parseVolumeDeclarations, renameSceneBlock, renameSceneRefs, rewriteSceneMapPosition, rewriteScenePosition, sliceVolOutlineChapters, splitList, splitOutlineByStructure, splitVolOutlineByChapter, stripComments, stripForeshadowMarks, timelineGenIssues, type TimelineGenIssue, timelineTimeText, updateRelationshipBlock, updateSceneBlock, updateTimelineBlock, upsertCharacterBlock, type CharacterMergeSource, type OutlineSplitBasis, type SceneBlockInput, type TimelineEntry, type VolumeDeclaration, type VolumeInfo } from "./md_docs";
-import type { CharacterDoc, RelationshipEntry, SceneBlockEdit, TimelineEntryInput, ForeshadowItem } from "./md_docs";
+import { applyCharacterMerge, cnToNum, collectSceneDescendants, deleteRelationshipBlock, deleteSceneBlock, DOC_SCOPE_WORDS, docLocationLabel, docRelPath, extractPlannedChapterCount, formatCharacterBlock, formatRelationshipBlock, formatTimelineBlock, insertSceneBlock, insertTimelineBlock, maxDeclaredVolumeNum, mergeBulletsIntoSection, mergeVolOutlineChapters, parseChapterSelection, parseCharacters, parseRelationships, parseScenes, parseTimelines, parseVolumeDeclarations, renameSceneBlock, renameSceneRefs, rewriteScenePosition, sliceVolOutlineChapters, splitList, splitOutlineByStructure, splitVolOutlineByChapter, stripComments, stripForeshadowMarks, timelineGenIssues, type TimelineGenIssue, timelineTimeText, updateRelationshipBlock, updateSceneBlock, updateTimelineBlock, upsertCharacterBlock, type CharacterMergeSource, type OutlineSplitBasis, type SceneBlockEdit, type SceneBlockInput, type TimelineEntry, type VolumeDeclaration, type VolumeInfo } from "./md_docs";
+import type { CharacterDoc, RelationshipEntry, TimelineEntryInput, ForeshadowItem } from "./md_docs";
 import { CAST_ANALYZE_SYSTEM_PROMPT, CAST_JSON_RETRY_NOTE, aggregateCastAnalyses, buildCastChapterPrompt, buildCharacterWritePlan, buildRelationshipWritePlan, buildSceneWritePlan, castStableChars, parseCastChapterAnalysis, relPairKey } from "./cast_analyzer";
 import { OUTLINE_CAST_APPENDIX_MARK, OutlineCastTracker, outlineCastAppendixInstruction, splitOutlineCastAppendix } from "./outline_cast";
 import type { CastChapterAnalysis } from "./cast_analyzer";
@@ -456,7 +458,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("relationship-panel", "打开人物关系面板（汇总书/卷/章三层关系，按类型·状态带图标展示，点击打开来源文档）", () => void this.openRelationshipPanel());
 		this.awCmd("timeline-panel", "打开时间线面板（汇总书/卷/章三层《时间线.md》事件流，按时间点数值升序自上而下展示，支持节点增删改与关联跳转）", () => void this.openTimelinePanel());
 		this.awCmd("scene-panel", "打开场景面板（汇总书/卷/章三层《场景.md》，卡片式展示）", () => void this.openScenePanel()); // v0.4.7+ 场景面板
-		this.awCmd("worldmap-panel", "打开世界地图面板（程序化生成奇幻地图＋13 种手绘工具＋国家/区域系统；工程存《案头资料/世界地图.md》，支持导出 SVG/PNG/JPG）", () => void this.openWorldMapPanel()); // v0.4.25+
+		this.awCmd("worldmap-panel", "打开世界地图面板（程序化生成奇幻地图＋13 种手绘工具＋国家/区域系统；工程存书级《案头资料/场景.md》「@世界地图」段，支持导出 SVG/PNG/JPG）", () => void this.openWorldMapPanel()); // v0.4.25+
 		this.awCmd("cli", "命令行", () => this.openCliPalette()); // v0.4.13+（cli-driver）命令面板同款输入框，见 cli_palette.ts 头注。v0.4.15+ 起＝系统命令面板里本插件唯一一条，名字保持短（用法提示在模态框 placeholder 与候选 hint 里）
 		this.retirePaletteCommands(); // v0.4.15+ 清掉老版本注册进 Ctrl+P 的其余 ArticleWriter 命令（白名单只剩「命令行」）
 		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
@@ -468,7 +470,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.registerView(RelationshipView.VIEW_TYPE, (leaf) => new RelationshipView(leaf, () => this.getRelationshipSnapshot(), () => this.openAddCharacterDialog(), (seed) => this.openAddRelationshipDialog(seed), (info) => this.openEditRelationshipDialog(info), (info) => this.deleteRelationshipFlow(info), (name) => this.renameCharacterFlow(name), (name) => this.openEditCharacterDialog(name), (name) => this.deleteCharacterFlow(name), (name) => this.openMergeCharacterFlow(name))); // v0.1.9+：人物关系面板（v0.2.0+ 头部「添加人物」；v0.4.11+ 头部「＋ 关系」＝添加人物关系弹窗、人物菜单「合并 N 处登记」＝合并人物弹窗，均由 main.ts 注入写动作）
 		this.registerView(TimelineView.VIEW_TYPE, (leaf) => new TimelineView(leaf, () => this.getTimelineSnapshot(), () => this.getTimelineCharOptions())); // v0.2.x+：时间线面板；v0.3.3+ 合并大事件：可编辑（节点增删改写回《时间线.md》），人物候选走 getTimelineCharOptions
 		this.registerView(SceneView.VIEW_TYPE, (leaf) => new SceneView(leaf, () => this.getSceneSnapshot(), (moved) => this.moveSceneFlow(moved), (at) => this.addSceneFlow(undefined, at), (row) => this.editSceneFlow(row), (row) => this.deleteSceneFlow(row), (row, at) => this.addSceneFlow(row, at), (name) => this.openTimelineEventFlow(name))); // v0.4.7+：场景面板（卡片画布；写回＝整组位置拖动/新增/编辑/删除/添加子场景五流程；v0.4.9+ 新增可带画布落点＝空白处右键「在此添加场景」；v0.4.8+ 卡片「🕐」区事件点击＝跳时间线面板定位）
-		this.registerView(WorldMapView.VIEW_TYPE, (leaf) => new WorldMapView(leaf, this.worldMapIO())); // v0.4.25+：世界地图面板（vault 读写/导出经 WorldMapIO 注入＝视图不直接摸路径；工程《案头资料/世界地图.md》防抖自动落盘）
+		this.registerView(WorldMapView.VIEW_TYPE, (leaf) => new WorldMapView(leaf, this.worldMapIO())); // v0.4.25+：世界地图面板（vault 读写/导出经 WorldMapIO 注入＝视图不直接摸路径；工程＝书级《场景.md》「@世界地图」段，防抖自动落盘＋场景条目写回）
 		// v0.4.14+ LLM 对话／人物关系／时间线／场景四面板的 ribbon 图标均已移除＝入口收口到写字台「面板快捷行」（＋「命令行」）
 		// v0.4.20+ 曾把 ribbon 换成自绘品牌图标（addIcon＋status_view.getIcon），用户看过后要求换回系统图标＝不再自绘；
 		//   设计稿仍留在 res/icons/articlewriter-ribbon.svg（想接回＝恢复 addIcon＋两处 AW_ICON_ID，一行即可）
@@ -835,7 +837,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		await this.saveSettings();
 		await this.loadBookWorkspace(target, closeIfNoArchive);
 		this.refreshDashboardViews(); // v0.4.19+ 仪表盘打开时切书立即换成新书（写字台下拉框/命令等外部切书）
-		this.refreshWorldMapViews(); // v0.4.25+ 世界地图面板重载为新书（无《世界地图.md》＝空白画布）
+		this.refreshWorldMapViews(); // v0.4.25+ 世界地图面板重载为新书（无地图数据＝空白画布）
 		void this.wordsDriftCheck(target); // v0.4.23+
 		// v0.4.19+：**显式切书**（写字台下拉框／switch-story 命令／选择目录／新建小说，即 closeIfNoArchive=true 的入口）后把仪表盘显示出来——
 		// 已打开则激活并刷新成新书，未打开则新开一个标签；隐式解析当前书（生成命令等内部路径）不弹，避免打断写作。
@@ -4714,30 +4716,38 @@ async cmdRenameChapterFile(): Promise<void> {
 	}
 
 	/**
-	 * v0.4.25+ 世界地图面板的 vault IO：工程＝当前书《案头资料/世界地图.md》，导出落《案头资料/地图导出/》。
-	 * 三个回调都在**调用时**按当前激活书解析路径（切书前置 flushWorldMapPanels 把旧书待写回清账，见 applyStorySwitch）。
+	 * v0.4.25+ 世界地图面板的 vault IO：工程持久化＝当前书书级《案头资料/场景.md》的「## @世界地图」段
+	 * （《世界地图.md》已废除：首次载入检测到旧文件＝自动迁移——地图现状写回场景条目＋内嵌数据段＋旧文件进回收站）。
+	 * 导出落《案头资料/地图导出/》。回调都在**调用时**按当前激活书解析路径（切书前置 flushWorldMapPanels 把旧书待写回清账，见 applyStorySwitch）。
 	 */
 	private worldMapIO(): WorldMapIO {
-		const docPath = (): string => {
+		const deskPaths = (): { scenesPath: string; oldMapPath: string } => {
 			const story = (this.settings.lastStory || "").trim();
 			if (!story) throw new Error("尚未激活小说，请先在写字台激活一本书");
-			return `${this.manager.deskDocsPath(story)}/世界地图.md`;
+			const desk = this.manager.deskDocsPath(story);
+			return { scenesPath: `${desk}/场景.md`, oldMapPath: `${desk}/世界地图.md` };
 		};
 		return {
 			load: async () => {
-				const path = docPath();
-				if (!(await this.app.vault.adapter.exists(path))) return null;
-				const text = await this.app.vault.adapter.read(path);
-				const doc = parseMapDoc(text);
-				if (!doc) throw new Error("文件内容不是世界地图格式（缺「# 世界地图」标题或画布行）");
+				const { scenesPath, oldMapPath } = deskPaths();
+				// ① 旧《世界地图.md》迁移（一次性；解析失败抛错＝视图按空白打开、旧文件不动）
+				if (await this.app.vault.adapter.exists(oldMapPath)) return await this.migrateWorldMapDoc(oldMapPath, scenesPath);
+				// ② 书级《场景.md》「## @世界地图」段（唯一存储位）
+				if (!(await this.app.vault.adapter.exists(scenesPath))) return null;
+				const text = await this.app.vault.adapter.read(scenesPath);
+				const section = extractMapSection(text);
+				if (!section) return null;
+				const doc = parseMapDoc(section);
+				if (!doc) throw new Error("《场景.md》「@世界地图」段内容不是世界地图格式");
 				return doc;
 			},
 			save: async (doc) => {
-				const path = docPath();
-				const text = formatMapDoc(doc);
-				const existing = this.app.vault.getAbstractFileByPath(path);
-				if (existing instanceof TFile) await this.app.vault.modify(existing, text);
-				else await this.app.vault.create(path, text); // vault.create 自动补建父目录（案头资料/）
+				const { scenesPath } = deskPaths();
+				const exists = await this.app.vault.adapter.exists(scenesPath);
+				const text = exists ? await this.app.vault.adapter.read(scenesPath) : "";
+				const next = upsertMapSection(text, formatMapSection(doc));
+				if (!exists) await ensureParentFolders(this.app, scenesPath);
+				await this.app.vault.adapter.write(scenesPath, next);
 			},
 			writeExport: async (fileName, data) => {
 				const story = (this.settings.lastStory || "").trim();
@@ -4758,55 +4768,201 @@ async cmdRenameChapterFile(): Promise<void> {
 				const story = (this.settings.lastStory || "").trim();
 				if (!story) throw new Error("尚未激活小说，请先在写字台激活一本书");
 				const snap = await this.getSceneSnapshot(); // 三层《场景.md》扁平化（书/卷/章文档序，与场景面板同一口径）
-				return snap.rows.map((r) => ({
-					sceneId: r.scene_id,
-					name: r.title && r.title.trim() ? r.title.trim() : r.scene_id, // 显示名＝`- 标题：` 优先、回落场景名
-					x: r.x,
-					y: r.y,
-					parent: r.parent,
-					terrain: r.terrain,
-					color: r.color,
-					mapX: r.mapX,
-					mapY: r.mapY,
-					mapBoundary: r.mapBoundary,
-					mapW: r.mapW,
-					mapH: r.mapH,
-					sourcePath: r.sourcePath,
-				}));
+				return snap.rows.map((r) => this.mapSceneRow(r));
 			},
-			writeSceneMapPositions: async (writes: ScenePlacementWrite[]): Promise<number> => {
-				// 按来源文档合并（同文档多条一次落盘）；单条定位/校验失败＝该场景块被外部改过，跳过不拦整组（引导性写回，幂等可重跑）
-				const byDoc = new Map<string, ScenePlacementWrite[]>();
-				for (const w of writes) {
-					const list = byDoc.get(w.sourcePath) ?? [];
-					list.push(w);
-					byDoc.set(w.sourcePath, list);
+			writeSceneBacks: async (writes: SceneFieldWrite[]): Promise<number> => this.writeSceneFieldWrites(writes, true),
+			sceneLevels: async () => {
+				const story = (this.settings.lastStory || "").trim();
+				if (!story) return { options: [{ value: "book", label: "书级" }], value: "book" }; // 未激活书＝书级兜底
+				const choices = await this.sceneScopeChoices(story); // 同场景弹窗级别口径：书级恒在、卷/章级有激活卷/章才在
+				return { options: choices.options.map((o) => ({ value: o.value, label: o.label })), value: choices.value };
+			},
+			createSceneForRegion: async (region, levelValue) => {
+				const story = (this.settings.lastStory || "").trim();
+				if (!story) return "尚未激活小说，请先在写字台激活一本书";
+				if (!region.points || region.points.length < 3) return "区域顶点不足 3 个，未创建场景";
+				const choices = await this.sceneScopeChoices(story);
+				const path = choices.paths.get(levelValue) ?? choices.paths.get(choices.value) ?? choices.paths.get("book");
+				if (!path) return "没有可用的《场景.md》层级";
+				const snap = await this.getSceneSnapshot();
+				// sceneId＝场景N（N＝最小未用号；用户可双击区域改名＝写 `- 标题：`）
+				const used = new Set(snap.rows.map((r) => r.scene_id));
+				let n = 1;
+				while (used.has(`场景${String(n)}`)) n++;
+				const sceneId = `场景${String(n)}`;
+				const c = polygonCentroid(region.points);
+				const input: SceneBlockInput = {
+					scene_id: sceneId,
+					chapter_num: 0,
+					characters: [],
+					mapX: c.x,
+					mapY: c.y,
+					mapBoundary: region.points,
+					color: region.fill !== "none" ? region.fill : undefined, // 填充色一次写全（下次同步不被地形色板冲掉）
+					created_at: new Date().toISOString().slice(0, 10),
+				};
+				let created = false;
+				const done = await this.mutateSceneDoc(`已创建场景「${sceneId}」`, path, (text) => {
+					const next = insertSceneBlock(text, input);
+					if (next === null) return null;
+					created = true;
+					return next;
+				}, () => `场景「${sceneId}」已存在或场景名无效`);
+				if (!done || !created) return `场景条目「${sceneId}」写入失败`;
+				return { sceneId, sourcePath: path };
+			},
+			// v0.4.26+ 地图侧删场景（用户反馈「删除掉的神思乐土重新打开又出现了」）：整块删《场景.md》条目
+			//（与场景面板 🗑 删除同通道同口径，含正文围栏、不可撤销）；连带＝后代闭包一起删，保留＝子场景去父引用升顶层。
+			// 全部走 mutateSceneDoc 共用通道（silent＝Notice 由地图视图统一汇总）；任一定位失败＝整体报原因、调用方保留地图对象。
+			deleteScenes: async (sceneIds, deleteChildren) => {
+				const story = (this.settings.lastStory || "").trim();
+				if (!story) return "尚未激活小说，请先在写字台激活一本书";
+				const rows = (await this.getSceneSnapshot()).rows;
+				const found = rows.filter((r) => sceneIds.includes(r.scene_id));
+				if (found.length === 0) return 0; // 条目已不在（外部已删）＝目的已达
+				const delSet = new Set(found.map((r) => r.scene_id));
+				if (deleteChildren) {
+					for (const d of collectSceneDescendants(rows.map((r) => ({ sceneId: r.scene_id, parent: r.parent })), [...delSet])) delSet.add(d);
 				}
-				let ok = 0;
-				for (const [docPath, list] of byDoc) {
-					let writtenHere = 0;
-					const done = await this.mutateSceneDoc(
-						`世界地图：已写回 ${String(list.length)} 个场景的地图位置`,
-						docPath,
-						(text) => {
+				// 按来源文档分组（书/卷/章三层可能分属不同文档）；同一文档链式套用、一次落盘
+				const byDoc = new Map<string, string[]>();
+				for (const r of rows) {
+					if (!delSet.has(r.scene_id)) continue;
+					const arr = byDoc.get(r.sourcePath);
+					if (arr) arr.push(r.scene_id);
+					else byDoc.set(r.sourcePath, [r.scene_id]);
+				}
+				let deleted = 0;
+				for (const [path, ids] of byDoc) {
+					const ok = await this.mutateSceneDoc(`已删除 ${String(ids.length)} 个场景`, path, (text) => {
+						let cur = text;
+						for (const id of ids) {
+							const next = deleteSceneBlock(cur, id);
+							if (next === null) return null;
+							cur = next;
+						}
+						return cur;
+					}, () => "源文档可能已变化，请重试", true);
+					if (!ok) return "源文档可能已变化，请重试";
+					deleted += ids.length;
+				}
+				// 保留模式：被删场景的子场景去掉 `- 父场景：` 行（升顶层；复用 updateSceneBlock 空串＝删行语义）
+				if (!deleteChildren) {
+					const childByDoc = new Map<string, string[]>();
+					for (const r of rows) {
+						if (!r.parent || !delSet.has(r.parent) || delSet.has(r.scene_id) || r.scene_id === r.parent) continue;
+						const arr = childByDoc.get(r.sourcePath);
+						if (arr) arr.push(r.scene_id);
+						else childByDoc.set(r.sourcePath, [r.scene_id]);
+					}
+					for (const [path, childIds] of childByDoc) {
+						const ok = await this.mutateSceneDoc("", path, (text) => {
 							let cur = text;
-							let n = 0;
-							for (const w of list) {
-								const next = rewriteSceneMapPosition(cur, w.sceneId, w.expectOld, w.x, w.y);
-								if (next === null) continue;
+							for (const id of childIds) {
+								const next = updateSceneBlock(cur, id, { parent: "" });
+								if (next === null) return null;
 								cur = next;
-								n++;
 							}
-							writtenHere = n;
-							return n ? cur : null;
-						},
-						() => "世界地图：场景块似被外部改动，未写回地图位置（可重新导入）",
-					);
-					if (done) ok += writtenHere;
+							return cur;
+						}, () => "源文档可能已变化，请重试", true);
+						if (!ok) return "源文档可能已变化，请重试";
+					}
 				}
-				return ok;
+				return deleted;
 			},
 		};
+	}
+
+	/** v0.4.25+ 场景快照行 → 地图导入/写回输入结构（readScenes 与旧文件迁移共用） */
+	private mapSceneRow(r: SceneRow): MapSceneInput {
+		return {
+			sceneId: r.scene_id,
+			name: r.title && r.title.trim() ? r.title.trim() : r.scene_id, // 显示名＝`- 标题：` 优先、回落场景名
+			title: r.title,
+			x: r.x,
+			y: r.y,
+			parent: r.parent,
+			terrain: r.terrain,
+			color: r.color,
+			mapX: r.mapX,
+			mapY: r.mapY,
+			mapBoundary: r.mapBoundary,
+			mapW: r.mapW,
+			mapH: r.mapH,
+			mapTextX: r.mapTextX,
+			mapTextY: r.mapTextY,
+			sourcePath: r.sourcePath,
+		};
+	}
+
+	/**
+	 * v0.4.25+ 旧《世界地图.md》迁移（新版首次载入跑一次，用户拍板＝彻底废除旧文件）：
+	 * ① 解析旧文件（失败抛错＝旧文件不动）→ ② 地图现状按 flush 写回同一 diff 口径写回各场景条目
+	 * （手绘边界/位置/文字/改名/颜色都不丢；无条目的场景对象不写回＝下次打开被删除同步移除）→
+	 * ③ 地图数据段内嵌书级《场景.md》→ ④ 旧文件按用户删除偏好移除（fileManager.trashFile＝回收站或直接删除）。
+	 */
+	private async migrateWorldMapDoc(oldMapPath: string, scenesPath: string): Promise<MapDoc | null> {
+		const oldText = await this.app.vault.adapter.read(oldMapPath);
+		const doc = parseMapDoc(oldText);
+		if (!doc) throw new Error("《世界地图.md》内容不是世界地图格式（缺「# 世界地图」标题或画布行）");
+		const snap = await this.getSceneSnapshot();
+		const writes = planSceneWriteBacks(doc, snap.rows.map((r) => this.mapSceneRow(r)));
+		if (writes.length) await this.writeSceneFieldWrites(writes, true);
+		const exists = await this.app.vault.adapter.exists(scenesPath);
+		const text = exists ? await this.app.vault.adapter.read(scenesPath) : "";
+		const next = upsertMapSection(text, formatMapSection(doc));
+		if (!exists) await ensureParentFolders(this.app, scenesPath);
+		await this.app.vault.adapter.write(scenesPath, next);
+		const oldFile = this.app.vault.getAbstractFileByPath(oldMapPath);
+		if (oldFile instanceof TFile) await this.app.fileManager.trashFile(oldFile); // 官方规则 prefer-file-manager-trash-file：尊重用户文件删除偏好（系统回收站/直接删除由用户设置决定）
+		new Notice(`《世界地图.md》已迁移进《场景.md》「@世界地图」段（写回 ${String(writes.length)} 个场景条目），旧文件已按删除偏好移除`, 8000);
+		return doc;
+	}
+
+	/**
+	 * v0.4.25+ 地图写回条目落盘：按来源文档分组（同文档多条＝一次落盘、updateSceneBlock 链式套用）。
+	 * 单条定位失败＝该场景块被外部删改，跳过不拦整组（引导性写回，幂等可重跑）。
+	 * silent＝不弹 Notice（flush 写回高频静默；迁移弹一次汇总）。
+	 */
+	private async writeSceneFieldWrites(writes: SceneFieldWrite[], silent: boolean): Promise<number> {
+		const byDoc = new Map<string, SceneFieldWrite[]>();
+		for (const w of writes) {
+			const list = byDoc.get(w.sourcePath) ?? [];
+			list.push(w);
+			byDoc.set(w.sourcePath, list);
+		}
+		let ok = 0;
+		for (const [docPath, list] of byDoc) {
+			let writtenHere = 0;
+			const done = await this.mutateSceneDoc(
+				`世界地图：已写回 ${String(list.length)} 个场景的地图数据`,
+				docPath,
+				(text) => {
+					let cur = text;
+					let n = 0;
+					for (const w of list) {
+						const next = updateSceneBlock(cur, w.sceneId, {
+							title: w.title,
+							mapX: w.mapX,
+							mapY: w.mapY,
+							mapBoundary: w.mapBoundary,
+							mapTextX: w.mapTextX,
+							mapTextY: w.mapTextY,
+							color: w.color,
+						});
+						if (next === null) continue;
+						cur = next;
+						n++;
+					}
+					writtenHere = n;
+					return n ? cur : null;
+				},
+				() => "世界地图：场景块似被外部改动，未写回地图数据（可重新导入）",
+				silent,
+			);
+			if (done) ok += writtenHere;
+		}
+		return ok;
 	}
 
 	/** v0.4.25+ 切书前把所有已打开世界地图面板的待落盘改动写回**旧书**（视图防抖队列按当前 lastStory 定位路径，必须先清账再切） */
@@ -5944,19 +6100,20 @@ async cmdRenameChapterFile(): Promise<void> {
 	 * adapter 读来源《场景.md》（不存在＝空文档按起底模板创建，先 ensureParentFolders）→ fn 生成新文本（null＝定位失败/同名，failMsg 给专门提示）→ adapter 写回 → Notice。
 	 * **无论成败都立即 `scheduleScenePanelRefresh(0)`**：`adapter.write` 不触发 vault `modify` 事件，挂在外部改动上的防抖刷新对**自写回**不生效——
 	 * 面板必须写后重读快照，否则卡片 left/top 与拖动闭包基准坐标停留旧值（第二次拖动松手会弹回上一次落点）；失败刷新同时弹回视图侧的乐观移动。
+	 * silent＝不弹成功/失败 Notice（v0.4.25+ 世界地图 flush 写回高频静默；错误仍走 notifyError）。
 	 */
-	private async mutateSceneDoc(okMsg: string, docPath: string, fn: (text: string) => string | null, failMsg?: () => string): Promise<boolean> {
+	private async mutateSceneDoc(okMsg: string, docPath: string, fn: (text: string) => string | null, failMsg?: () => string, silent = false): Promise<boolean> {
 		try {
 			const exists = await this.app.vault.adapter.exists(docPath);
 			const text = exists ? await this.app.vault.adapter.read(docPath) : "";
 			const next = fn(text);
 			if (next === null) {
-				new Notice(failMsg ? failMsg() : "写回失败：源文档自面板加载后可能已变化，请点「刷新」后重试", 6000);
+				if (!silent) new Notice(failMsg ? failMsg() : "写回失败：源文档自面板加载后可能已变化，请点「刷新」后重试", 6000);
 				return false;
 			}
 			if (!exists) await ensureParentFolders(this.app, docPath);
 			await this.app.vault.adapter.write(docPath, next);
-			new Notice(okMsg, 5000);
+			if (!silent) new Notice(okMsg, 5000);
 			return true;
 		} catch (e) {
 			this.notifyError("写回《场景.md》失败", e);
@@ -7469,7 +7626,9 @@ async cmdRenameChapterFile(): Promise<void> {
 		const chars = pickStringArrayArg(args, ["characters", "chars", "roles"]);
 		if (chars.length) edit.characters = chars;
 		if (!Object.keys(edit).length) return `没给出要改的字段（title/description/characters/notes/content），场景「${id}」未改动。`;
-		const next = existing ? updateSceneBlock(original, id, edit) : insertSceneBlock(original, { scene_id: id, chapter_num: Number.isFinite(chNum) ? chNum : 0, characters: chars, ...edit });
+		const next = existing
+			? updateSceneBlock(original, id, edit)
+			: insertSceneBlock(original, { scene_id: id, chapter_num: Number.isFinite(chNum) ? chNum : 0, characters: chars, title: edit.title, description: edit.description, notes: edit.notes, content: edit.content }); // v0.4.25+ 显式列字段（SceneBlockEdit 新增地图写回字段不能整包 spread 进 SceneBlockInput）
 		if (next === null || next === original) return existing ? `场景「${id}」写回失败（文档已变化或字段无改动），请重新 read_file 后再试。` : `场景「${id}」新增失败（同名场景已存在，或 id 含非法字符）。`;
 		return await this.commitChatDocEdit(story, doc.path, original, next, `【1】场景「${id}」${existing ? "更新（未给出的字段保留原行）" : "新增"}`, 1, existing ? `更新场景「${id}」` : `新增场景「${id}」`);
 	}

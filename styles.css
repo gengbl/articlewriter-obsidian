@@ -6068,6 +6068,43 @@ body.theme-dark .aw-db-view {
 	opacity: 1;
 }
 
+/* v0.4.26+ 工具栏国家列表弹出面板（双击国名定位）：锚在顶栏下缘（top 由 JS 按顶栏实际高度设置） */
+.aw-map-country-list {
+	position: absolute;
+	left: 8px;
+	z-index: 12;
+	min-width: 150px;
+	max-width: 240px;
+	max-height: 55%;
+	overflow-y: auto;
+	padding: 4px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	background: var(--background-primary);
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+
+.aw-map-country-item {
+	padding: 4px 10px;
+	border-radius: 6px;
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+	cursor: pointer;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.aw-map-country-item:hover {
+	background: var(--background-modifier-hover);
+}
+
+.aw-map-country-empty {
+	padding: 6px 10px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
 /* 手机端浮动顶栏收紧、全幅（侧栏为右侧抽屉，顶栏 z-index 更高浮在其上） */
 .is-phone .aw-map-top {
 	top: 4px;
@@ -6131,7 +6168,9 @@ body.theme-dark .aw-db-view {
 
 .aw-map-btn-wide {
 	width: 100%;
-	margin-top: 6px;
+	margin-top: 2px;
+	padding: 6px 10px;
+	border-radius: 8px;
 }
 
 .aw-map-spacer {
@@ -6233,7 +6272,7 @@ body.theme-dark .aw-db-view {
 	transform: translate(-50%, 0);
 }
 
-/* ---- 右侧面板 ---- */
+/* ---- 右侧面板（v0.4.25+ 美化：节＝卡片化分区、控件统一圆角软风格） ---- */
 .aw-map-side {
 	position: absolute;
 	top: 0;
@@ -6246,7 +6285,7 @@ body.theme-dark .aw-db-view {
 	border-left: 1px solid var(--background-modifier-border);
 	background: var(--background-primary);
 	box-shadow: var(--shadow-s);
-	padding: 8px;
+	padding: 10px;
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -6255,70 +6294,85 @@ body.theme-dark .aw-db-view {
 .aw-map-sec {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: 8px;
+	padding: 10px;
+	border-radius: 10px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
 }
 
 .aw-map-sec-title {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 	font-weight: var(--font-weight-semibold);
-	color: var(--text-muted);
+	color: var(--text-normal);
 	font-size: var(--font-ui-smaller);
-	border-bottom: 1px solid var(--background-modifier-border);
-	padding-bottom: 3px;
+	letter-spacing: 0.06em;
 }
 
-/* 节内说明文字（v0.4.25+ 场景导入节的单向导入口径提示） */
+/* 节标题左侧强调竖条（卡片化后替代原通栏下划线） */
+.aw-map-sec-title::before {
+	content: "";
+	width: 3px;
+	height: 12px;
+	border-radius: 2px;
+	background: var(--interactive-accent);
+	opacity: 0.9;
+}
+
+/* 节内说明文字（v0.4.25+ 场景同步口径提示） */
 .aw-map-sec-hint {
 	color: var(--text-faint);
 	font-size: var(--font-ui-smallest);
-	line-height: 1.5;
-	margin-top: 6px;
+	line-height: 1.55;
 }
 
-/* 工具按钮栅格（13 工具＝4 列） */
+/* 工具按钮栅格（13 工具＝4 列；v0.4.25+ 美化：无边框软底＋选中实色 accent＋投影；v0.4.26+ 只显示图标不显示文字＝名称/快捷键移入悬停提示） */
 .aw-map-tool-grid {
 	display: grid;
 	grid-template-columns: repeat(4, 1fr);
-	gap: 4px;
+	gap: 6px;
 }
 
 .aw-map-tool {
 	display: flex;
-	flex-direction: column;
 	align-items: center;
-	gap: 1px;
-	padding: 5px 2px;
-	border-radius: 6px;
-	border: 1px solid var(--background-modifier-border);
+	justify-content: center;
+	padding: 8px 2px;
+	border-radius: 8px;
+	border: 1px solid transparent;
 	background: var(--interactive-normal);
 	color: var(--text-normal);
 	cursor: pointer;
+	transition: background 0.12s ease, transform 0.12s ease, box-shadow 0.12s ease;
 }
 
 .aw-map-tool:hover {
 	background: var(--interactive-hover);
+	transform: translateY(-1px);
 }
 
 .aw-map-tool.is-active {
 	background: var(--interactive-accent);
 	border-color: var(--interactive-accent);
 	color: var(--text-on-accent);
+	box-shadow: 0 2px 6px color-mix(in srgb, var(--interactive-accent) 45%, transparent);
 }
 
 .aw-map-tool-icon {
-	font-size: 15px;
+	font-size: 16px;
 	line-height: 1.2;
-}
-
-.aw-map-tool-name {
-	font-size: var(--font-ui-smallest);
-	line-height: 1.2;
+	height: 20px;
+	display: flex;
+	align-items: center;
 }
 
 /* 属性行 */
 .aw-map-prop {
 	display: flex;
 	flex-direction: column;
-	gap: 3px;
+	gap: 4px;
 }
 
 .aw-map-prop-label {
@@ -6333,6 +6387,7 @@ body.theme-dark .aw-db-view {
 .aw-map-prop-val {
 	color: var(--text-accent);
 	font-variant-numeric: tabular-nums;
+	font-weight: var(--font-weight-semibold);
 }
 
 .aw-map-color-row {
@@ -6343,17 +6398,21 @@ body.theme-dark .aw-db-view {
 
 .aw-map-color {
 	width: 100%;
-	height: 24px;
-	padding: 0;
+	height: 26px;
+	padding: 2px;
 	border: 1px solid var(--background-modifier-border);
-	border-radius: 4px;
+	border-radius: 7px;
 	background: var(--interactive-normal);
 	cursor: pointer;
 }
 
+.aw-map-color:hover {
+	border-color: var(--interactive-accent);
+}
+
 .aw-map-mini-btn {
-	padding: 2px 8px;
-	border-radius: 4px;
+	padding: 3px 10px;
+	border-radius: 7px;
 	border: 1px solid var(--background-modifier-border);
 	background: var(--interactive-normal);
 	color: var(--text-normal);
@@ -6366,66 +6425,155 @@ body.theme-dark .aw-db-view {
 	background: var(--interactive-hover);
 }
 
+/* 滑杆（v0.4.25+ 美化：自定义轨道/圆滑头，替代原生默认外观） */
 .aw-map-range {
 	width: 100%;
- accent-color: var(--interactive-accent);
+	height: 16px;
+	margin: 2px 0;
+	-webkit-appearance: none;
+	appearance: none;
+	background: transparent;
+	cursor: pointer;
+}
+
+.aw-map-range::-webkit-slider-runnable-track {
+	height: 4px;
+	border-radius: 2px;
+	background: var(--background-modifier-border);
+}
+
+.aw-map-range::-webkit-slider-thumb {
+	-webkit-appearance: none;
+	appearance: none;
+	width: 13px;
+	height: 13px;
+	margin-top: -4.5px;
+	border-radius: 50%;
+	background: var(--interactive-accent);
+	border: 2px solid var(--background-secondary);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.aw-map-range::-moz-range-track {
+	height: 4px;
+	border-radius: 2px;
+	background: var(--background-modifier-border);
+}
+
+.aw-map-range::-moz-range-thumb {
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--interactive-accent);
+	border: 2px solid var(--background-secondary);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .aw-map-num {
-	width: 80px;
+	width: 88px;
 	background: var(--interactive-normal);
 	color: var(--text-normal);
 	border: 1px solid var(--background-modifier-border);
-	border-radius: 4px;
-	padding: 2px 6px;
+	border-radius: 7px;
+	padding: 4px 8px;
+	font-size: var(--font-ui-smaller);
 }
 
+.aw-map-num:focus {
+	border-color: var(--interactive-accent);
+	outline: none;
+}
+
+/* 勾选行（v0.4.25+ 美化：自绘圆角 checkbox 替代原生默认样式） */
 .aw-map-check-row {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 7px;
 	cursor: pointer;
 	font-size: var(--font-ui-smaller);
+	padding: 3px 4px;
+	border-radius: 6px;
+}
+
+.aw-map-check-row:hover {
+	background: var(--background-modifier-hover);
+}
+
+.aw-map-check-row input[type="checkbox"] {
+	-webkit-appearance: none;
+	appearance: none;
+	width: 15px;
+	height: 15px;
+	margin: 0;
+	flex-shrink: 0;
+	border-radius: 4px;
+	border: 1.5px solid var(--text-faint);
+	background: var(--interactive-normal);
+	cursor: pointer;
+	display: grid;
+	place-content: center;
+	transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.aw-map-check-row input[type="checkbox"]::before {
+	content: "";
+	width: 8px;
+	height: 8px;
+	transform: scale(0);
+	transition: transform 0.1s ease;
+	clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+	background: var(--text-on-accent);
+}
+
+.aw-map-check-row input[type="checkbox"]:checked {
+	background: var(--interactive-accent);
+	border-color: var(--interactive-accent);
+}
+
+.aw-map-check-row input[type="checkbox"]:checked::before {
+	transform: scale(1);
 }
 
 /* 预设配色 */
 .aw-map-presets {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 5px;
+	gap: 6px;
 }
 
 .aw-map-swatch {
-	width: 22px;
-	height: 22px;
-	border-radius: 5px;
-	border: 2px solid transparent;
+	width: 24px;
+	height: 24px;
+	border-radius: 7px;
 	cursor: pointer;
+	box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+	transition: transform 0.1s ease, box-shadow 0.1s ease;
 }
 
 .aw-map-swatch:hover {
-	transform: scale(1.1);
+	transform: scale(1.12);
 }
 
 .aw-map-swatch.is-active {
-	border-color: var(--interactive-accent);
+	box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18), 0 0 0 2px var(--background-secondary), 0 0 0 4px var(--interactive-accent);
 }
 
-/* 图层列表 */
+/* 图层列表（v0.4.25+ 美化：圆角行＋选中 accent 淡底＋图标按钮悬停圆底） */
 .aw-map-layers {
 	display: flex;
 	flex-direction: column;
-	gap: 3px;
+	gap: 4px;
 }
 
 .aw-map-layer {
 	display: flex;
 	align-items: center;
 	gap: 4px;
-	padding: 3px 6px;
-	border-radius: 6px;
+	padding: 4px 6px;
+	border-radius: 8px;
 	border: 1px solid transparent;
 	cursor: pointer;
+	transition: background 0.12s ease;
 }
 
 .aw-map-layer:hover {
@@ -6433,8 +6581,11 @@ body.theme-dark .aw-db-view {
 }
 
 .aw-map-layer.is-active {
-	border-color: var(--interactive-accent);
-	background: var(--background-modifier-hover);
+	background: color-mix(in srgb, var(--interactive-accent) 13%, transparent);
+}
+
+.aw-map-layer.is-active .aw-map-layer-name {
+	color: var(--text-accent);
 }
 
 .aw-map-layer-btn {
@@ -6442,12 +6593,14 @@ body.theme-dark .aw-db-view {
 	background: none;
 	color: var(--text-muted);
 	cursor: pointer;
-	padding: 0 2px;
+	padding: 2px 5px;
+	border-radius: 6px;
 	font-size: var(--font-ui-smaller);
 }
 
 .aw-map-layer-btn:hover {
 	color: var(--text-normal);
+	background: var(--background-modifier-hover);
 }
 
 .aw-map-layer-name {

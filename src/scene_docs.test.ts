@@ -4,13 +4,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+	collectSceneDescendants,
 	deleteSceneBlock,
 	formatSceneBlock,
 	insertSceneBlock,
 	parseScenes,
 	renameSceneBlock,
 	renameSceneRefs,
-	rewriteSceneMapPosition,
 	rewriteScenePosition,
 	updateSceneBlock,
 	type SceneBlockInput,
@@ -121,6 +121,27 @@ void test("deleteSceneBlock 整块删除（含围栏），其余保留", () => {
 	assert.ok(out.includes("## 黑石城"));
 	assert.equal(Object.keys(parseScenes(out, 0)).length, 1);
 	assert.equal(deleteSceneBlock(doc, "无此场景"), null);
+});
+
+void test("collectSceneDescendants 后代传递闭包（v0.4.26+ 删场景连带）：层级/成环/自引用/无关", () => {
+	const rows = [
+		{ sceneId: "parent" },
+		{ sceneId: "child1", parent: "parent" },
+		{ sceneId: "child2", parent: "parent" },
+		{ sceneId: "grandchild", parent: "child1" },
+		{ sceneId: "unrelated", parent: "other" },
+		{ sceneId: "selfref", parent: "selfref" }, // 自引用＝排除
+		{ sceneId: "cycleA", parent: "cycleB" }, // 成环＝visited 防死循环
+		{ sceneId: "cycleB", parent: "cycleA" },
+	];
+	assert.deepEqual(collectSceneDescendants(rows, ["parent"]), ["child1", "child2", "grandchild"], "逐层收集、不含入参自身");
+	assert.deepEqual(collectSceneDescendants(rows, ["child1"]), ["grandchild"]);
+	assert.deepEqual(collectSceneDescendants(rows, ["child1", "child2"]), ["grandchild"], "多根合并去重");
+	assert.deepEqual(collectSceneDescendants(rows, ["unrelated"]), []);
+	assert.deepEqual(collectSceneDescendants(rows, ["selfref"]), [], "自引用不收集");
+	assert.deepEqual(collectSceneDescendants(rows, ["cycleA"]), ["cycleB"], "成环只收一次不死循环");
+	assert.deepEqual(collectSceneDescendants(rows, []), []);
+	assert.deepEqual(collectSceneDescendants(rows, ["无此场景"]), []);
 });
 
 void test("rewriteScenePosition 有行改行并校验旧值；无行插入；快照过期拒绝", () => {
@@ -302,7 +323,7 @@ void test("联通性说明（v0.4.9+）：relatedNotes 按行覆盖/清空、未
 	assert.ok(untouched && untouched.includes("- 关联：黑风寨（官道·三日路程）、峡谷"), "不提交关联＝原说明原样保留");
 });
 
-void test("v0.4.25+ 世界地图字段：地图位置/边界/大小解析、序列化往返、编辑保留与 rewriteSceneMapPosition", () => {
+void test("v0.4.25+ 世界地图字段：地图位置/边界/大小/文字解析、序列化往返、updateSceneBlock 写回", () => {
 	const src = `# 场景
 
 ## 山洞
@@ -350,16 +371,49 @@ void test("v0.4.25+ 世界地图字段：地图位置/边界/大小解析、序�
 	assert.equal(s2["山洞"].mapX, 300);
 	assert.deepEqual(s2["山洞"].mapBoundary, cave.mapBoundary);
 
-	// rewriteSceneMapPosition：无行插入（围栏前）；有行校验旧值改行；过期拒绝
-	const ins = rewriteSceneMapPosition(src, "山村", null, 50, 60);
-	assert.ok(ins);
-	const s3 = parseScenes(ins, 0);
+	// rewriteSceneMapPosition 已删（v0.4.25+ 写回统一走 updateSceneBlock 多字段通道）——地图位置改行改由它覆盖：
+	const mv = updateSceneBlock(src, "山村", { mapX: 50, mapY: 60 });
+	assert.ok(mv);
+	const s3 = parseScenes(mv, 0);
 	assert.equal(s3["山村"].mapX, 50);
 	assert.equal(s3["山村"].mapY, 60);
-	assert.equal(rewriteSceneMapPosition(src, "山洞", null, 50, 60), null, "快照无值但原文有行＝过期");
-	const chg = rewriteSceneMapPosition(src, "山洞", { x: 300, y: 400 }, 9, 9);
+	const chg = updateSceneBlock(src, "山洞", { mapX: 9, mapY: 9, title: "幽深山洞" });
 	assert.ok(chg);
-	assert.equal(parseScenes(chg, 0)["山洞"].mapX, 9);
-	assert.equal(rewriteSceneMapPosition(src, "山洞", { x: 1, y: 2 }, 5, 5), null, "旧值不符＝过期");
-	assert.equal(rewriteSceneMapPosition(src, "山洞", { x: 300, y: 400 }, NaN, 5), null);
+	const s4 = parseScenes(chg, 0);
+	assert.equal(s4["山洞"].mapX, 9);
+	assert.equal(s4["山洞"].title, "幽深山洞");
+	// 地图文字/边界/颜色写回（null＝删行）
+	const tx = updateSceneBlock(src, "山洞", { mapTextX: 150, mapTextY: 150, mapBoundary: null, color: "#ff0000" });
+	assert.ok(tx);
+	const s5 = parseScenes(tx, 0);
+	assert.equal(s5["山洞"].mapTextX, 150);
+	assert.equal(s5["山洞"].mapTextY, 150);
+	assert.equal(s5["山洞"].mapBoundary, undefined, "边界置 null＝删行");
+	assert.equal(s5["山洞"].color, "#ff0000");
+	// 未提交的地图字段＝原样保留
+	const keep = parseScenes(updateSceneBlock(src, "山洞", { title: "只改标题" }) ?? "", 0);
+	assert.equal(keep["山洞"].mapX, 300);
+	assert.deepEqual(keep["山洞"].mapBoundary, cave.mapBoundary);
+});
+
+void test("v0.4.25+ 《场景.md》内嵌地图数据段：「## @世界地图」不是场景、段内 ### 标题不被误切", () => {
+	const src = `# 场景
+
+## 山洞
+- 描述：幽深潮湿
+
+## @世界地图
+
+### 生成参数
+
+- 国家数：5
+
+### 对象
+
+- 多边形；图层=地形；位置=1,2
+`;
+	const s = parseScenes(src, 0);
+	assert.equal(s["山洞"] != null, true);
+	assert.equal(s["@世界地图"], undefined, "@ 保留段不进场景表");
+	assert.equal(Object.keys(s).length, 1);
 });

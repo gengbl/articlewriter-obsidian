@@ -207,6 +207,22 @@ export function simplifyPolyline(points: Pt[], tolerance = 1.5): Pt[] {
 	return reduce(points);
 }
 
+/**
+ * v0.4.26+ 闭合环 Douglas-Peucker 简化（世界地图区域右键「简化关键点」三档共用）：
+ * 尾→首补一点成闭环跑 RDP，再剥掉与首点重复的尾点（环不存重复首点）。
+ * 结果不足 3 点返回 null＝简化过强（调用方保留原形并提示）；≤3 点原样返回（无可简）。
+ */
+export function simplifyClosedRing(points: Pt[], tolerance: number): Pt[] | null {
+	if (points.length <= 3) return points;
+	let sm = simplifyPolyline([...points, points[0]], tolerance);
+	if (sm.length > 1) {
+		const last = sm[sm.length - 1];
+		const first = points[0];
+		if (last.x === first.x && last.y === first.y) sm = sm.slice(0, -1);
+	}
+	return sm.length >= 3 ? sm : null;
+}
+
 /** 开放折线 Chaikin 平滑（保留首尾端点，用于手绘河流/自由线） */
 export function chaikinOpen(points: Pt[], iterations = 2): Pt[] {
 	let pts = points;

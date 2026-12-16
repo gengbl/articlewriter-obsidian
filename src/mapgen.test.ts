@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 
 import { MapGen } from "./mapgen";
 import { MapState } from "./map_state";
-import { COUNTRY_COLORS } from "./map_types";
+import { polygonCentroid } from "./map_utils";
+import { COUNTRY_COLORS, regionType } from "./map_types";
 import type { MapPathObj, MapPolygonObj } from "./map_types";
 
 /** 小画布＋关装饰，控制生成耗时 */
@@ -15,7 +16,7 @@ function freshState(): MapState {
 	return st;
 }
 
-void test("generate：产出国家/国名/城市/海岸线；图层引用全部有效；海洋在场景最底", () => {
+void test("generate：产出国家/国名/城市；图层引用全部有效；海洋在场景最底", () => {
 	const st = freshState();
 	const gen = new MapGen(st);
 	gen.generate();
@@ -42,8 +43,8 @@ void test("generate：产出国家/国名/城市/海岸线；图层引用全部�
 
 	// 城市存在
 	assert.ok(objs.some((o) => o.type === "city"));
-	// 海岸线存在（有陆地必有海岸）
-	assert.ok(objs.some((o) => o.type === "polygon" && o.coast));
+	// v0.4.26+ 海岸线对象已废（海陆交界即海岸线）：生成结果不再含描边轮廓对象
+	assert.equal(objs.filter((o) => o.type === "polygon" && o.fill === "none" && o.stroke !== "none").length, 0);
 });
 
 void test("generate：参数开关生效（海洋/河流/山脉/装饰）", () => {
@@ -207,4 +208,179 @@ void test("promoteRegionToCountry：已有国家配色避让（新国家不用�
 	gen.promoteRegionToCountry(region);
 	const promoted = st.getObject("r1") as MapPolygonObj;
 	assert.ok(!COUNTRY_COLORS.slice(0, 3).includes(promoted.fill));
+});
+
+void test("v0.4.25+ 国家无轮廓：生成的国家色块 stroke=none", () => {
+	const st = freshState();
+	new MapGen(st).generate();
+	for (const o of st.doc.objects) {
+		if (o.type === "polygon" && o.country) assert.equal(o.stroke, "none", "国家色块仍带描边");
+	}
+});
+
+void test("v0.4.26+ demoteCountryToRegion：国家降级为区域（去国家标记＋删国名标注＋套目标类型样式）；多块国家降级其中一块＝标注保留", () => {
+	const st = freshState();
+	const gen = new MapGen(st);
+	// 转正一块手绘区域 → 国家（自动配色＋国名标注）
+	const region: MapPathObj = {
+		type: "path",
+		id: "r1",
+		layerId: "layer_border",
+		points: [
+			{ x: 100, y: 100 },
+			{ x: 200, y: 100 },
+			{ x: 200, y: 200 },
+		],
+		closed: true,
+		fill: "#8fae6a",
+		stroke: "#3d3226",
+		strokeWidth: 2,
+		region: "country",
+		hand: true,
+	};
+	st.addObject(region);
+	const name = gen.promoteRegionToCountry(region);
+	assert.ok(name, "转正失败");
+	assert.ok(st.doc.objects.some((o) => o.type === "text" && o.text === name), "缺国名标注");
+
+	// 降级为湖泊：国家/岛屿标记去除、region/fill/dash/stroke 套湖泊预设、国名标注删除
+	const poly = st.getObject("r1") as MapPolygonObj;
+	assert.ok(gen.demoteCountryToRegion(poly, regionType("lake")));
+	assert.equal(poly.country, undefined);
+	assert.equal(poly.island, undefined);
+	assert.equal(poly.region, "lake");
+	assert.equal(poly.fill, regionType("lake").fill);
+	assert.equal(poly.stroke, "none");
+	assert.equal(poly.label, undefined);
+	assert.ok(!st.doc.objects.some((o) => o.type === "text" && o.text === name), "国名标注未删");
+
+	// 多块国家：降级其中一块 → 国名标注保留（国还在）；最后一块被降级 → 标注删除
+	const st2 = freshState();
+	const gen2 = new MapGen(st2);
+	const mk = (id: string, x: number): MapPolygonObj => ({
+		type: "polygon",
+		id,
+		layerId: "layer_terrain",
+		points: [
+			{ x, y: 0 },
+			{ x: x + 10, y: 0 },
+			{ x: x + 10, y: 10 },
+		],
+		fill: COUNTRY_COLORS[0],
+		stroke: "none",
+		strokeWidth: 1.5,
+		country: "双块国",
+	});
+	const p1 = mk("a", 0);
+	const p2 = mk("b", 50);
+	st2.addObject(p1);
+	st2.addObject(p2);
+	st2.addObject({ type: "text", id: "t1", layerId: "layer_label", x: 0, y: 0, text: "双块国", fontSize: 22, fill: "#000", halo: true, align: "center" });
+	assert.ok(gen2.demoteCountryToRegion(p1, regionType("region")));
+	assert.ok(st2.doc.objects.some((o) => o.type === "text" && o.text === "双块国"), "还有他块时国名标注不应删");
+	assert.ok(gen2.demoteCountryToRegion(p2, regionType("region")));
+	assert.ok(!st2.doc.objects.some((o) => o.type === "text" && o.text === "双块国"), "最后一块降级后国名标注应删");
+
+	// 非国家多边形 → false、不变更
+	const plain: MapPolygonObj = {
+		type: "polygon",
+		id: "plain",
+		layerId: "layer_terrain",
+		points: [
+			{ x: 0, y: 0 },
+			{ x: 5, y: 0 },
+			{ x: 5, y: 5 },
+		],
+		fill: "#123456",
+		stroke: "none",
+		strokeWidth: 1,
+	};
+	assert.equal(gen2.demoteCountryToRegion(plain, regionType("lake")), false);
+	assert.equal(plain.fill, "#123456");
+});
+
+void test("国名命名（v0.4.26+ 用户要求）：生成默认「未命名」、重复加序号；转正同规则", () => {
+	// 生成：所有国名＝「未命名」或「未命名N」、互不重复
+	const st = freshState();
+	const gen = new MapGen(st);
+	gen.generate();
+	const names: string[] = [];
+	for (const o of st.doc.objects) {
+		if (o.type === "polygon" && o.country && !names.includes(o.country)) names.push(o.country);
+	}
+	assert.ok(names.length >= 1);
+	for (const n of names) assert.match(n, /^未命名\d*$/, "国名应为未命名＋可选序号：" + n);
+	assert.equal(new Set(names).size, names.length, "国名应互不重复");
+
+	// 转正：无既有国家＝「未命名」；再转正一块＝「未命名2」（重复加序号区分）
+	const st2 = freshState();
+	const gen2 = new MapGen(st2);
+	const mkRegion = (id: string, dx: number): MapPathObj => ({
+		type: "path",
+		id,
+		layerId: "layer_border",
+		points: [
+			{ x: 100 + dx, y: 100 },
+			{ x: 200 + dx, y: 100 },
+			{ x: 200 + dx, y: 200 },
+		],
+		closed: true,
+		fill: "#8fae6a",
+		stroke: "#3d3226",
+		strokeWidth: 2,
+		region: "country",
+		hand: true,
+	});
+	const r1 = mkRegion("r1", 0);
+	st2.addObject(r1);
+	assert.equal(gen2.promoteRegionToCountry(r1), "未命名");
+	const r2 = mkRegion("r2", 300);
+	st2.addObject(r2);
+	assert.equal(gen2.promoteRegionToCountry(r2), "未命名2");
+	// 第三块跳过已用序号＝「未命名3」
+	const r3 = mkRegion("r3", 600);
+	st2.addObject(r3);
+	assert.equal(gen2.promoteRegionToCountry(r3), "未命名3");
+});
+
+void test("国名标注自愈（v0.4.26+ 用户要求「没有名字文字就在国家中心靠上创建」）：缺名补建/幂等/归属标注不算国家", () => {
+	const st = freshState();
+	const gen = new MapGen(st);
+	const mkPoly = (id: string, x: number, size: number, extra: Partial<MapPolygonObj> = {}): MapPolygonObj => ({
+		type: "polygon",
+		id,
+		layerId: "layer_terrain",
+		points: [
+			{ x, y: 0 },
+			{ x: x + size, y: 0 },
+			{ x: x + size, y: size },
+			{ x, y: size },
+		],
+		fill: "#8fae6a",
+		stroke: "none",
+		strokeWidth: 1.5,
+		...extra,
+	});
+
+	// ① 甲国＝大陆＋岛屿、缺名字文字 → 补建 1 条＝大陆（最大块）质心上方 30px；乙国只有 attached 归属块＝不算国家不补
+	const big = mkPoly("big", 0, 100, { country: "甲国" });
+	st.addObject(big);
+	st.addObject(mkPoly("isle", 300, 20, { country: "甲国", island: true }));
+	st.addObject(mkPoly("att", 600, 40, { country: "乙国", attached: true }));
+	assert.equal(gen.ensureCountryLabels(), 1);
+	const label = st.doc.objects.find((o) => o.type === "text" && o.text === "甲国");
+	assert.ok(label && label.type === "text", "应补建国名文字");
+	const c = polygonCentroid(big.points);
+	assert.ok(Math.abs(label.x - c.x) < 0.001 && Math.abs(label.y - (c.y - 30)) < 0.001, "补建位置＝大陆质心上方 30px");
+
+	// ② 幂等：名字已在＝再跑零补建
+	assert.equal(gen.ensureCountryLabels(), 0);
+
+	// ③ 丙国缺名＝补建；丁国已有名字＝不重复补
+	st.addObject(mkPoly("b", 800, 50, { country: "丙国" }));
+	st.addObject(mkPoly("d", 900, 50, { country: "丁国" }));
+	st.addObject({ type: "text", id: "t-d", layerId: "layer_label", x: 0, y: 0, text: "丁国", fontSize: 22, fill: "#000", halo: true, align: "center" });
+	assert.equal(gen.ensureCountryLabels(), 1);
+	assert.ok(st.doc.objects.some((o) => o.type === "text" && o.text === "丙国"), "丙国应补建");
+	assert.equal(st.doc.objects.filter((o) => o.type === "text" && o.text === "丁国").length, 1, "丁国不应重复补建");
 });

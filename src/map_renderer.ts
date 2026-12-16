@@ -5,8 +5,8 @@
 
 import { legendBoxSize, legendEntries } from "./map_legend";
 import { distToSegment, PerlinNoise, pointInPolygon } from "./map_utils";
-import { hasOceanFill, screenToWorld } from "./map_state";
-import { regionType } from "./map_types";
+import { hasOceanFill, isTopDrawn, screenToWorld } from "./map_state";
+import { RIVER_COLOR, regionType } from "./map_types";
 import type { MapCityObj, MapCompassObj, MapLegendObj, MapLineObj, MapMountainObj, MapObject, MapPathObj, MapPoint, MapPolygonObj, MapTextObj, MapWaveObj } from "./map_types";
 import type { MapState } from "./map_state";
 
@@ -60,10 +60,45 @@ export class MapRenderer {
 
 		this.drawScene(ctx);
 
-		// 选中高亮
-		if (st.selectedId) {
-			const obj = st.getObject(st.selectedId);
-			if (obj) this.drawSelection(ctx, obj);
+		// v0.4.26+ 多边形绘制中的虚边框（用户要求「绘制时显示虚边框、完成后消失」）：
+		// 已落点＋鼠标橡皮筋点列连成**闭合**虚线框（含「鼠标→起点」的假想闭合边＝画完前的形状一眼可见）；
+		// 世界坐标、屏幕恒定线宽；闭合（closePolygon）/取消（cancelTransient）置 null＝自动消失；导出不带（drawScene 之外）
+		if (st.polyPreview && st.polyPreview.length >= 2) {
+			const pp = st.polyPreview;
+			ctx.save();
+			ctx.beginPath();
+			ctx.moveTo(pp[0].x, pp[0].y);
+			for (let i = 1; i < pp.length; i++) ctx.lineTo(pp[i].x, pp[i].y);
+			ctx.closePath();
+			ctx.strokeStyle = "#c9a227";
+			ctx.lineWidth = 1.5 / st.zoom;
+			ctx.setLineDash([5 / st.zoom, 5 / st.zoom]);
+			ctx.stroke();
+			ctx.restore();
+		}
+
+		// 选中高亮（v0.4.26+ 多选：逐个画选择框；拉伸手柄仅单选时画——多选各框手柄会歧义）
+		const single = st.selectedIds.length === 1;
+		for (const id of st.selectedIds) {
+			const obj = st.getObject(id);
+			if (obj) this.drawSelection(ctx, obj, single);
+		}
+
+		// v0.4.26+ 框选进行中：虚线选择框（世界坐标、屏幕恒定线宽）
+		if (st.marqueeRect) {
+			const m = st.marqueeRect;
+			ctx.save();
+			ctx.strokeStyle = "#c9a227";
+			ctx.fillStyle = "rgba(201, 162, 39, 0.08)";
+			ctx.lineWidth = 1 / st.zoom;
+			ctx.setLineDash([5 / st.zoom, 4 / st.zoom]);
+			const x = Math.min(m.x0, m.x1);
+			const y = Math.min(m.y0, m.y1);
+			const w = Math.abs(m.x1 - m.x0);
+			const h = Math.abs(m.y1 - m.y0);
+			ctx.fillRect(x, y, w, h);
+			ctx.strokeRect(x, y, w, h);
+			ctx.restore();
 		}
 
 		ctx.restore();
@@ -84,13 +119,18 @@ export class MapRenderer {
 			this.drawParchment(ctx);
 		}
 
-		// 按图层顺序绘制对象（海洋对象由背景铺满，不再按存储点集绘制）
-		for (const layer of st.doc.layers) {
-			if (!layer.visible) continue;
-			for (const obj of st.doc.objects) {
-				if (obj.layerId !== layer.id) continue;
-				if (obj.type === "polygon" && obj.ocean) continue;
-				this.drawObject(ctx, obj);
+		// 按图层顺序绘制对象（海洋对象由背景铺满，不再按存储点集绘制）；
+		// v0.4.26+ 用户要求「山脉河流永远在最上层绘制」＝两遍：先普通对象、后山脉/河流（isTopDrawn 共用判定；
+		// 组内相对顺序仍按文档序、图层显隐照常；SVG 导出/命中测试同口径）
+		for (const topPass of [false, true]) {
+			for (const layer of st.doc.layers) {
+				if (!layer.visible) continue;
+				for (const obj of st.doc.objects) {
+					if (obj.layerId !== layer.id) continue;
+					if (obj.type === "polygon" && obj.ocean) continue;
+					if (isTopDrawn(obj) !== topPass) continue;
+					this.drawObject(ctx, obj);
+				}
 			}
 		}
 	}
@@ -196,10 +236,13 @@ export class MapRenderer {
 			ctx.fillStyle = obj.fill;
 			ctx.fill();
 		}
-		ctx.strokeStyle = obj.stroke || "#3d3226";
-		ctx.lineWidth = obj.strokeWidth || 2;
-		if (obj.dash) ctx.setLineDash(obj.dash);
-		ctx.stroke();
+		// v0.4.25+ stroke:"none"＝只填不描边（国家色块无轮廓；与 fill:"none" 同口径——canvas 对非法 strokeStyle 静默忽略、必须显式跳过）
+		if ((obj.stroke || "#3d3226") !== "none") {
+			ctx.strokeStyle = obj.stroke || "#3d3226";
+			ctx.lineWidth = obj.strokeWidth || 2;
+			if (obj.dash) ctx.setLineDash(obj.dash);
+			ctx.stroke();
+		}
 	}
 
 	private drawPolygon(ctx: CanvasRenderingContext2D, obj: MapPolygonObj): void {
@@ -214,10 +257,13 @@ export class MapRenderer {
 			ctx.fillStyle = obj.fill;
 			ctx.fill();
 		}
-		ctx.strokeStyle = obj.stroke || "#3d3226";
-		ctx.lineWidth = obj.strokeWidth || 2;
-		if (obj.dash) ctx.setLineDash(obj.dash);
-		ctx.stroke();
+		// v0.4.25+ stroke:"none"＝只填不描边（国家色块无轮廓，与 drawPath 同口径）
+		if ((obj.stroke || "#3d3226") !== "none") {
+			ctx.strokeStyle = obj.stroke || "#3d3226";
+			ctx.lineWidth = obj.strokeWidth || 2;
+			if (obj.dash) ctx.setLineDash(obj.dash);
+			ctx.stroke();
+		}
 	}
 
 	private drawLine(ctx: CanvasRenderingContext2D, obj: MapLineObj): void {
@@ -481,7 +527,7 @@ export class MapRenderer {
 
 	/* ---------- 选中框 ---------- */
 
-	drawSelection(ctx: CanvasRenderingContext2D, obj: MapObject): void {
+	drawSelection(ctx: CanvasRenderingContext2D, obj: MapObject, handles = true): void {
 		ctx.save();
 		ctx.strokeStyle = "#c9a227";
 		ctx.lineWidth = 1.5 / this.st.zoom;
@@ -493,10 +539,12 @@ export class MapRenderer {
 			ctx.strokeRect(b.x0 - pad, b.y0 - pad, b.x1 - b.x0 + pad * 2, b.y1 - b.y0 + pad * 2);
 		}
 
-		// v0.4.25+ 虚线边框调整手柄：选中多边形（海洋/海岸线除外、<3 点除外）的虚线选择框上，
-		// 四角＋四边中点共 8 个方形手柄（屏幕恒定尺寸 ÷zoom）。拖手柄＝拉伸该侧：该侧一半的顶点随鼠标动、
-		// 对侧顶点不动（交互在 map_tools boxDrag）。drawSelection 只在 render() 调用、不在 drawScene() 里——导出不带手柄
-		if (obj.type === "polygon" && !obj.ocean && !obj.coast && obj.points.length >= 3) {
+		// v0.4.25+ 虚线边框调整手柄：选中多边形（海洋除外、<3 点除外）的虚线选择框上，
+		// 四角＋四边中点共 8 个方形手柄（屏幕恒定尺寸 ÷zoom）。拖手柄＝梯度拉伸（v0.4.26+ 用户要求：
+		// 全部顶点按接近手柄程度偏移、近大远小——交互在 map_tools boxDrag）。drawSelection 只在 render() 调用、
+		// 不在 drawScene() 里——导出不带手柄。
+		// v0.4.26+ handles＝false（多选时）只画框不画手柄——手柄命中也仅单选生效（boxHandleHit 同口径）
+		if (handles && obj.type === "polygon" && !obj.ocean && obj.points.length >= 3) {
 			const bb = this.st.objBounds(obj);
 			if (bb) {
 				ctx.setLineDash([]);
@@ -519,6 +567,29 @@ export class MapRenderer {
 				}
 			}
 		}
+
+		// v0.4.26+ 关键点（顶点）显示（用户要求「选中多边形后增加关键点显示、可拖动改形状」；
+		// **v0.4.26+ 河流〔开放折线、描边＝河色〕同权**——用户要求「河流的关键点也要可调整」）：
+		// 选中形状（海洋除外；闭合 ≥3 点/开放 ≥2 点）的全部顶点画小方块（比边框手柄小一号、同色系、屏幕恒定尺寸 ÷zoom）；
+		// **多选也画**——顶点拖拽无框间歧义（每个顶点属于各自形状，与边框手柄仅单选不同；交互在 map_tools vertexDrag）。
+		// drawSelection 只在 render() 调用、不在 drawScene() 里——导出不带关键点
+		let vpts: MapPoint[] | null = null;
+		if (obj.type === "polygon") {
+			if (!obj.ocean && obj.points.length >= 3) vpts = obj.points;
+		} else if (obj.type === "path" && !obj.closed && obj.stroke === RIVER_COLOR && obj.points.length >= 2) {
+			vpts = obj.points; // 河流（开放折线）
+		}
+		if (vpts) {
+			ctx.setLineDash([]);
+			const vr = 3 / this.st.zoom;
+			ctx.fillStyle = "#fff6dc";
+			ctx.strokeStyle = "#c9a227";
+			ctx.lineWidth = 1 / this.st.zoom;
+			for (const p of vpts) {
+				ctx.fillRect(p.x - vr, p.y - vr, vr * 2, vr * 2);
+				ctx.strokeRect(p.x - vr, p.y - vr, vr * 2, vr * 2);
+			}
+		}
 		ctx.restore();
 	}
 
@@ -530,37 +601,65 @@ export class MapRenderer {
 		const world = screenToWorld(st, sx, sy);
 		const tol = tolerance / st.zoom;
 
-		// 从上层往下找
+		// 从上层往下找；v0.4.26+ 山脉/河流恒在最上层绘制（isTopDrawn）＝命中同口径：先测它们、再测其它
+		const objs = st.doc.objects.slice().reverse();
+		for (const topPass of [true, false]) {
+			for (const obj of objs) {
+				const layer = st.getLayer(obj.layerId);
+				if (layer && !layer.visible) continue;
+				if (obj.type === "polygon" && obj.ocean) continue; // 海洋是背景底色，不可选中
+				if (isTopDrawn(obj) !== topPass) continue;
+
+				if (obj.type === "path" || obj.type === "polygon") {
+					const n = obj.points.length;
+					// polygon 恒为闭合环（含尾→首边）；path 按 closed 字段
+					const segs = obj.type === "polygon" || (obj.type === "path" && obj.closed) ? n : n - 1;
+					for (let i = 0; i < segs; i++) {
+						const a = obj.points[i];
+						const b = obj.points[(i + 1) % n];
+						if (distToSegment(world.x, world.y, a.x, a.y, b.x, b.y) < tol) return obj;
+					}
+					// 内部命中：polygon 看有无填充（国家区块靠这个选中拖动；无填充图形仍只测边），
+					// path 看 closed 字段（闭合手绘区域内部可命中）
+					const interiorHit = obj.type === "polygon" ? !!(obj.fill && obj.fill !== "none") : obj.closed;
+					if (interiorHit && pointInPolygon(world.x, world.y, obj.points)) return obj;
+				} else if (obj.type === "line") {
+					if (distToSegment(world.x, world.y, obj.x1, obj.y1, obj.x2, obj.y2) < tol) return obj;
+				} else if (obj.type === "text" || obj.type === "legend") {
+					const b = st.objBounds(obj);
+					if (b && world.x >= b.x0 - tol && world.x <= b.x1 + tol && world.y >= b.y0 - tol && world.y <= b.y1 + tol) return obj;
+				} else if (obj.type === "city") {
+					if (Math.hypot(world.x - obj.x, world.y - obj.y) < tol + (obj.radius || 5)) return obj;
+				} else if (obj.type === "mountain" || obj.type === "wave") {
+					if (Math.hypot(world.x - obj.x, world.y - obj.y) < tol + (obj.size || 14)) return obj;
+				} else if (obj.type === "compass") {
+					if (Math.hypot(world.x - obj.x, world.y - obj.y) < tol + (obj.size || 90)) return obj;
+				}
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * v0.4.26+ 双击改名专用「标签优先」命中（用户反馈「有的国家名双击后没反应」）：
+	 * hitTest 按视觉层叠返回最上层对象——国名标注的包围盒常被**山脉/河流（恒顶层）/城市/图例/波纹**
+	 * 的命中范围盖住（生成序在标注之后＝逆序命中更靠前），双击落到这些不可改名对象上就石沉大海。
+	 * 本方法跳过一切不可改名对象、只测 text/city（标签之间仍按文档序上层优先）；单击选择仍走 hitTest 不动。
+	 */
+	hitTestLabel(sx: number, sy: number, tolerance = 8): MapObject | null {
+		const st = this.st;
+		const world = screenToWorld(st, sx, sy);
+		const tol = tolerance / st.zoom;
 		const objs = st.doc.objects.slice().reverse();
 		for (const obj of objs) {
+			if (obj.type !== "text" && obj.type !== "city") continue;
 			const layer = st.getLayer(obj.layerId);
 			if (layer && !layer.visible) continue;
-			if (obj.type === "polygon" && obj.ocean) continue; // 海洋是背景底色，不可选中
-
-			if (obj.type === "path" || obj.type === "polygon") {
-				const n = obj.points.length;
-				// polygon 恒为闭合环（含尾→首边）；path 按 closed 字段
-				const segs = obj.type === "polygon" || (obj.type === "path" && obj.closed) ? n : n - 1;
-				for (let i = 0; i < segs; i++) {
-					const a = obj.points[i];
-					const b = obj.points[(i + 1) % n];
-					if (distToSegment(world.x, world.y, a.x, a.y, b.x, b.y) < tol) return obj;
-				}
-				// 内部命中：polygon 看有无填充（国家区块靠这个选中拖动；海岸线 fill:none 仍只测边），
-				// path 看 closed 字段（闭合手绘区域内部可命中）
-				const interiorHit = obj.type === "polygon" ? !!(obj.fill && obj.fill !== "none") : obj.closed;
-				if (interiorHit && pointInPolygon(world.x, world.y, obj.points)) return obj;
-			} else if (obj.type === "line") {
-				if (distToSegment(world.x, world.y, obj.x1, obj.y1, obj.x2, obj.y2) < tol) return obj;
-			} else if (obj.type === "text" || obj.type === "legend") {
+			if (obj.type === "text") {
 				const b = st.objBounds(obj);
 				if (b && world.x >= b.x0 - tol && world.x <= b.x1 + tol && world.y >= b.y0 - tol && world.y <= b.y1 + tol) return obj;
-			} else if (obj.type === "city") {
-				if (Math.hypot(world.x - obj.x, world.y - obj.y) < tol + (obj.radius || 5)) return obj;
-			} else if (obj.type === "mountain" || obj.type === "wave") {
-				if (Math.hypot(world.x - obj.x, world.y - obj.y) < tol + (obj.size || 14)) return obj;
-			} else if (obj.type === "compass") {
-				if (Math.hypot(world.x - obj.x, world.y - obj.y) < tol + (obj.size || 90)) return obj;
+			} else if (Math.hypot(world.x - obj.x, world.y - obj.y) < tol + (obj.radius || 5)) {
+				return obj;
 			}
 		}
 		return null;

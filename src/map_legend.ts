@@ -26,7 +26,9 @@ export function legendEntries(layers: MapLayer[], objects: MapObject[]): LegendE
 	const regions = new Map<string, string>(); // 区域类型 id → 名称
 	for (const obj of objects) {
 		if (obj.type !== "polygon" || !visibleLayers.has(obj.layerId)) continue;
-		if (obj.country) {
+		// v0.4.26+ 归属标注（attached）不提供国家色样（用户要求：归属＝纯属性、颜色独立）——
+		// 否则它顶着自己的颜色冒充国家条目（还可能排在真正国土前面抢先占位）；落到下面按区域类型聚合
+		if (obj.country && !obj.attached) {
 			if (obj.fill && obj.fill !== "none" && !seen.has(obj.country)) {
 				seen.set(obj.country, obj.fill);
 			}

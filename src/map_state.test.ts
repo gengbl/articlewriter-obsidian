@@ -2,9 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { hasOceanFill, MapState, screenToWorld, worldToScreen } from "./map_state";
-import { emptyMapDoc } from "./map_types";
-import type { MapPolygonObj } from "./map_types";
+import { hasOceanFill, isTopDrawn, MapState, sceneClipTargets, sceneDescendantIds, sceneKeyOf, screenToWorld, worldToScreen } from "./map_state";
+import { emptyMapDoc, RIVER_COLOR } from "./map_types";
+import type { MapObject, MapPoint, MapPolygonObj } from "./map_types";
 
 function poly(id: string, layerId: string, extra: Partial<MapPolygonObj> = {}): MapPolygonObj {
 	return {
@@ -27,12 +27,12 @@ void test("构造：默认激活图层＝边界层；载入文档重置选择与
 	const st = new MapState();
 	assert.equal(st.activeLayerId, "layer_border");
 	st.addObject(poly("a", "layer_terrain"));
-	st.selectedId = "a";
+	st.selectedIds = ["a"];
 	st.pushUndo();
 	const doc2 = emptyMapDoc();
 	doc2.layers.push({ id: "layer_x", name: "X", visible: true });
 	st.loadDoc(doc2);
-	assert.equal(st.selectedId, null);
+	assert.equal(st.selectedIds.length, 0);
 	assert.equal(st.doc.objects.length, 0);
 	st.undo(); // 栈已清空 → 无操作
 	assert.equal(st.doc.objects.length, 0);
@@ -49,13 +49,20 @@ void test("addObject：缺省 id/图层自动补全；显式值保留", () => {
 	assert.equal(st.doc.objects.length, 2);
 });
 
-void test("removeObject：删除对象并清选中", () => {
+void test("removeObject：删除对象并清选中（多选只摘除被删 id）；singleSelected＝恰单选才返回对象", () => {
 	const st = new MapState();
 	st.addObject(poly("a", "layer_terrain"));
-	st.selectedId = "a";
+	st.addObject(poly("b", "layer_terrain"));
+	st.selectedIds = ["a", "b"];
+	assert.equal(st.singleSelected(), null); // 多选 → 单选语义不生效
 	st.removeObject("a");
-	assert.equal(st.doc.objects.length, 0);
-	assert.equal(st.selectedId, null);
+	assert.equal(st.doc.objects.length, 1);
+	assert.deepEqual(st.selectedIds, ["b"]);
+	st.selectedIds = ["b"];
+	assert.equal(st.singleSelected()?.id, "b");
+	st.selectedIds = [];
+	st.removeObject("b");
+	assert.equal(st.selectedIds.length, 0);
 });
 
 void test("visibleObjects：隐藏图层的对象被过滤", () => {
@@ -272,4 +279,104 @@ void test("screenToWorld/worldToScreen：互逆", () => {
 	const s = worldToScreen(st, w.x, w.y);
 	assert.ok(Math.abs(s.x - 300) < 1e-9);
 	assert.ok(Math.abs(s.y - 200) < 1e-9);
+});
+
+void test("sceneKeyOf：场景标记＝场景 id；手绘区域＝伪场景 #id；国家/海洋/非多边形＝不参与", () => {
+	assert.equal(sceneKeyOf(poly("p1", "layer_terrain", { scene: "S1" })), "S1");
+	assert.equal(sceneKeyOf(poly("p2", "layer_terrain", { region: "lake" })), "#p2");
+	// 手绘区域＋场景标记并存＝按真实场景 id
+	assert.equal(sceneKeyOf(poly("p3", "layer_terrain", { scene: "S3", region: "lake" })), "S3");
+	// 国家色块（哪怕带区域类型）不参与
+	assert.equal(sceneKeyOf(poly("p4", "layer_terrain", { region: "country", country: "艾瑟兰" })), "");
+	assert.equal(sceneKeyOf(poly("p5", "layer_terrain", { ocean: true })), "");
+	// 普通无标记多边形不参与
+	assert.equal(sceneKeyOf(poly("p7", "layer_terrain")), "");
+	// 非多边形（path/text 等）不参与
+	assert.equal(
+		sceneKeyOf({ type: "path", id: "p8", layerId: "layer_terrain", points: [], closed: true, fill: "#fff", stroke: "#000", strokeWidth: 1 }),
+		"",
+	);
+});
+
+void test("sceneClipTargets：物理碰撞无视层级——全部场景/伪场景＋国家入列；排除被拖对象自身后代与祖先链", () => {
+	const objs = [
+		poly("drag", "layer_terrain", { scene: "S拖", sceneParent: "S父" }), // 被拖（S父 之子）
+		poly("sib", "layer_terrain", { scene: "S兄", sceneParent: "S父" }), // 同父兄弟 ✓
+		poly("kid", "layer_terrain", { scene: "S子", sceneParent: "S拖" }), // 被拖的后代 ✗（随组刚性随动）
+		poly("grandkid", "layer_terrain", { scene: "S孙", sceneParent: "S子" }), // 被拖的孙后代（传递闭包）✗
+		poly("other", "layer_terrain", { scene: "S他", sceneParent: "父Y" }), // 跨分支 ✓（v0.4.26+ 物理碰撞无视层级）
+		poly("parent", "layer_terrain", { scene: "S父" }), // 父场景 ✗（v0.4.26+ 用户要求：拖子不裁父）
+		poly("top", "layer_terrain", { scene: "S顶" }), // 顶层场景 ✓
+		poly("region", "layer_terrain", { region: "lake" }), // 顶层伪场景 ✓
+		poly("country", "layer_terrain", { country: "卡泽帝国" }), // 国家 ✓
+		poly("island", "layer_terrain", { country: "卡泽帝国", island: true }), // 国家岛屿 ✓
+		poly("ocean", "layer_terrain", { ocean: true }), // 海洋 ✗
+		poly("plain", "layer_terrain"), // 普通多边形 ✗
+	];
+	const ids = sceneClipTargets(objs, "S拖", "drag").map((o) => o.id);
+	assert.deepEqual(ids, ["sib", "other", "top", "region", "country", "island"]);
+});
+
+void test("sceneClipTargets：祖先链多级排除（拖子场景不裁父/祖父）；成环脏数据不死循环", () => {
+	const objs = [
+		poly("drag", "layer_terrain", { scene: "S拖", sceneParent: "S父" }), // 被拖
+		poly("mid", "layer_terrain", { scene: "S父", sceneParent: "S祖父" }), // 父（中间层）✗
+		poly("grand", "layer_terrain", { scene: "S祖父" }), // 祖父（传递上溯）✗
+		poly("cousin", "layer_terrain", { scene: "S伯", sceneParent: "S祖父" }), // 父的兄弟（非祖先链）✓
+		poly("loopA", "layer_terrain", { scene: "LA", sceneParent: "LB" }), // 环 A→B
+		poly("loopB", "layer_terrain", { scene: "LB", sceneParent: "LA" }), // 环 B→A
+		poly("dragLoop", "layer_terrain", { scene: "SL", sceneParent: "LA" }), // 被拖（链入环）
+	];
+	const ids = sceneClipTargets(objs, "S拖", "drag").map((o) => o.id);
+	assert.deepEqual(ids, ["cousin", "loopA", "loopB", "dragLoop"]); // dragLoop（SL）不在 S拖 的祖先/后代链上＝照常入列
+	// 环案例：拖 SL＝上溯 LA→LB→LA… seen 截断不死循环；drag（S拖）父＝S父、不在 SL 链上＝照常入列
+	const ids2 = sceneClipTargets(objs, "SL", "dragLoop").map((o) => o.id);
+	assert.deepEqual(ids2, ["drag", "mid", "grand", "cousin"]);
+});
+
+void test("sceneClipTargets：拖伪场景（手绘区域未转场景）＝无后代可排除、全部场景＋国家入列", () => {
+	const objs = [
+		poly("drag", "layer_terrain", { region: "region" }), // 被拖的伪场景（无 scene 标记）
+		poly("kid", "layer_terrain", { scene: "S子", sceneParent: "S父" }), // 子场景 ✓（手绘区域压子场景也变形）
+		poly("parent", "layer_terrain", { scene: "S父" }), // 父场景 ✓
+		poly("country", "layer_terrain", { country: "卡泽帝国" }), // 国家 ✓
+	];
+	const ids = sceneClipTargets(objs, "#drag", "drag").map((o) => o.id);
+	assert.deepEqual(ids, ["kid", "parent", "country"]);
+});
+
+void test("sceneDescendantIds：sceneParent 传递闭包（多级）；成环脏数据不死循环", () => {
+	const chain = [
+		poly("a", "layer_terrain", { scene: "A" }),
+		poly("b", "layer_terrain", { scene: "B", sceneParent: "A" }),
+		poly("c", "layer_terrain", { scene: "C", sceneParent: "B" }),
+		poly("sib", "layer_terrain", { scene: "S", sceneParent: "A" }), // A 的另一子
+	];
+	assert.deepEqual([...sceneDescendantIds(chain, "A")].sort(), ["B", "C", "S"]);
+	assert.deepEqual([...sceneDescendantIds(chain, "B")].sort(), ["C"]);
+	assert.equal(sceneDescendantIds(chain, "无此场景").size, 0);
+	// 成环脏数据：X↔Y 互父——visited 截断终止（不死循环）
+	const loop = [
+		poly("x", "layer_terrain", { scene: "X", sceneParent: "Y" }),
+		poly("y", "layer_terrain", { scene: "Y", sceneParent: "X" }),
+	];
+	const d = sceneDescendantIds(loop, "X");
+	assert.ok(d.has("Y"));
+});
+
+void test("isTopDrawn：山脉与河色开放路径恒顶层；闭合路径/他色路径/其它类型不入列", () => {
+	const pts = (): MapPoint[] => [
+		{ x: 0, y: 0 },
+		{ x: 1, y: 1 },
+	];
+	const mountain: MapObject = { type: "mountain", id: "m", layerId: "layer_terrain", x: 0, y: 0, size: 14 };
+	const river: MapObject = { type: "path", id: "r", layerId: "layer_terrain", points: pts(), closed: false, fill: "none", stroke: RIVER_COLOR, strokeWidth: 2 };
+	const closedPath: MapObject = { type: "path", id: "c", layerId: "layer_terrain", points: [...pts(), { x: 0, y: 1 }], closed: true, fill: "none", stroke: RIVER_COLOR, strokeWidth: 2 };
+	const otherPath: MapObject = { type: "path", id: "o", layerId: "layer_terrain", points: pts(), closed: false, fill: "none", stroke: "#000000", strokeWidth: 2 };
+	const regionPoly = poly("p", "layer_terrain", { region: "lake" });
+	assert.ok(isTopDrawn(mountain));
+	assert.ok(isTopDrawn(river));
+	assert.ok(!isTopDrawn(closedPath)); // 闭合＝手绘区域，不是河流
+	assert.ok(!isTopDrawn(otherPath));
+	assert.ok(!isTopDrawn(regionPoly));
 });

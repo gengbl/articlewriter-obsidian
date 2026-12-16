@@ -4,7 +4,7 @@
 
 import { legendBoxSize, legendEntries } from "./map_legend";
 import type { LegendEntry } from "./map_legend";
-import { hasOceanFill } from "./map_state";
+import { hasOceanFill, isTopDrawn } from "./map_state";
 import { regionType } from "./map_types";
 import type { MapCompassObj, MapLegendObj, MapLayer, MapObject } from "./map_types";
 import type { MapState } from "./map_state";
@@ -224,13 +224,17 @@ export function buildMapSVG(st: MapState): string {
 	}
 
 	/* ---- 对象 ---- */
-	for (const layer of st.doc.layers) {
-		if (!layer.visible) continue;
-		for (const obj of st.doc.objects) {
-			if (obj.layerId !== layer.id) continue;
-			if (obj.type === "polygon" && obj.ocean) continue; // 海洋由背景矩形铺满，不按存储点集导出
-			const s = objToSVG(obj, st.doc.layers, st.doc.objects);
-			if (s) out.push(s);
+	// v0.4.26+ 用户要求「山脉河流永远在最上层绘制」＝与画布渲染同口径两遍：先普通对象、后山脉/河流（isTopDrawn）
+	for (const topPass of [false, true]) {
+		for (const layer of st.doc.layers) {
+			if (!layer.visible) continue;
+			for (const obj of st.doc.objects) {
+				if (obj.layerId !== layer.id) continue;
+				if (obj.type === "polygon" && obj.ocean) continue; // 海洋由背景矩形铺满，不按存储点集导出
+				if (isTopDrawn(obj) !== topPass) continue;
+				const s = objToSVG(obj, st.doc.layers, st.doc.objects);
+				if (s) out.push(s);
+			}
 		}
 	}
 
