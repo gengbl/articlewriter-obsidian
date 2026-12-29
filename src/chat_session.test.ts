@@ -62,11 +62,35 @@ void test("autoCompressMinGain（v0.4.7+ 自动压缩防抖）：窗口/24 与 2
 	assert.equal(autoCompressMinGain(0), 200);
 });
 
-void test("parseSession 容错：无 frontmatter、未识别段落、空章节", () => {
+void test("parseSession 容错：无 frontmatter、首个已知章节前内容忽略、未识别 H2 归当前轮正文（v0.4.27+ 不再丢弃）", () => {
 	const raw = ["# 某会话导出", "", "## 我", "", "你好", "", "## 助手", "", "   ", "", "## 其他", "忽略", ""].join("\n");
 	const got = parseSession(raw);
-	assert.deepEqual(got.turns, [T("user", "你好")]);
+	// v0.4.27+：`## 其他` 不再是边界——其内容随前一个已知章节（助手）保留，人工注释不丢
+	assert.deepEqual(got.turns, [T("user", "你好"), T("assistant", "## 其他\n忽略")]);
 	assert.deepEqual(got.meta, {});
+});
+
+void test("v0.4.27+ 回归：回复正文含 ## 小节标题往返不截断（规划回复满屏 ## 的截断 bug）", () => {
+	const reply = [
+		"# 分支事件扩充方案",
+		"",
+		"好的。现有22个事件确实偏主线驱动。",
+		"",
+		"## A类：与主线直接关联的分支事件",
+		"",
+		"- L-23 沈潮发现账册异常",
+		"- L-24 老周隐藏证词",
+		"",
+		"## B类：纯配角线事件",
+		"",
+		"| 编号 | 事件 | 影响 |",
+		"| --- | --- | --- |",
+		"| E-31 | 码头械斗 | 改变主线条件 |",
+	].join("\n");
+	const raw = formatSession({ story: "书", created_at: "a", updated_at: "b", model: "m" }, [T("user", "扩充支线"), T("assistant", reply)]);
+	const got = parseSession(raw);
+	assert.deepEqual(got.turns.map((t) => t.role), ["user", "assistant"]);
+	assert.equal(got.turns[1].content, reply); // 逐字保留：## 小节/表格/列表全部回来
 });
 
 void test("splitCompressWindow 保留最近 keepRounds 轮、旧摘要并入待压段", () => {

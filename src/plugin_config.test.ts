@@ -122,6 +122,16 @@ void test("tension_rules built-in key retired in favour of the 张力工具箱 s
 	for (const phase of [0, 1, 2, 3]) assert.ok(PHASE_REF_DOC_DEFAULTS[phase].includes(`skill:${TENSION_TOOLBOX_SKILL_NAME}`), `phase ${phase} default list`);
 });
 
+void test("story_flow（故事流程）v0.4.27+ 应要求：策划（阶段 1）不引用，时间线强制注入、大纲（阶段 2）目录候选保持", () => {
+	// 阶段 1 策划方案生成：目录候选与默认清单都不含 story_flow（pairs 也删＝设置页加不回来；存量清单由 migrateStoryFlowRefDoc 移除）
+	assert.ok(!Object.keys(PHASE_REF_DOC_CATALOGS[1]).includes("story_flow"), "阶段 1 目录不含 story_flow");
+	assert.ok(!PHASE_REF_DOC_DEFAULTS[1].includes("story_flow"), "阶段 1 默认清单不含 story_flow");
+	for (const k of ["book_info", "worldview", "timeline"]) assert.ok(PHASE_REF_DOC_DEFAULTS[1].includes(k), `阶段 1 默认清单仍含 ${k}`);
+	// 阶段 2 大纲生成：目录候选保持（手动添加注入）；显示词表保留（时间线强制注入与阶段 2 共用 label）
+	assert.equal(PHASE_REF_DOC_CATALOGS[2].story_flow, REF_DOC_LABELS.story_flow);
+	assert.ok(REF_DOC_LABELS.story_flow.includes("故事流程"), "story_flow 显示名保留");
+});
+
 void test("章节写作任务＋章节创作 merged into single 章节写作指导 skill (v0.4.3+)", () => {
 	assert.equal(WRITING_TASK_SKILL_NAME, "章节写作指导");
 	assert.deepEqual(LEGACY_WRITING_TASK_SKILL_NAMES, ["章节创作", "章节写作任务"]); // 旧名只用于清单 key 改写与文件清理

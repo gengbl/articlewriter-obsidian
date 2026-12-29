@@ -173,6 +173,7 @@ export const REF_DOC_LABELS: Record<string, string> = {
 	worldview: "世界观（世界观.md）",
 	timeline: "时间线（书/卷/章三层《时间线.md》合并时间轴）",
 	book_outline: "全书大纲（大纲.md）",
+	story_flow: "故事流程（案头资料/故事流程.md；「AI规划故事流程」面板的保存方案）",
 	vol_list: "卷列表（卷列表.md）",
 	planning_guide: "策划指南（策划指南.md）",
 	outline_source: "当前大纲来源（本次待拆分的大纲文本）",
@@ -191,11 +192,13 @@ export const PHASE_REF_DOC_CATALOGS: Record<string, string>[] = [
 	// 阶段 0 世界观生成（/worldview-generate）：世界观.md 是产出目标、不注入自身；张力/节奏手法走 skill:张力工具箱（v0.4.3+，默认清单已含，目录里没有内置文档项）
 	{ book_info: REF_DOC_LABELS.book_info },
 	// 阶段 1 策划方案生成（/planning-guide-worldview；自动生成策划指南/时间线前置链路）
+	// v0.4.27+ 应要求策划去掉故事流程引用：story_flow 不进本阶段目录/默认清单/pairs——《故事流程.md》的脉络由「生成时间线」强制注入（buildTimelineInput）间接传入策划
 	{ book_info: REF_DOC_LABELS.book_info, worldview: REF_DOC_LABELS.worldview, timeline: REF_DOC_LABELS.timeline, book_outline: REF_DOC_LABELS.book_outline, vol_list: REF_DOC_LABELS.vol_list },
 	// 阶段 2 书籍大纲和卷级大纲生成（/book-outline-generate /vol-outline-generate /book-outline-to-volumes）
 	{
 		book_info: REF_DOC_LABELS.book_info, worldview: REF_DOC_LABELS.worldview, timeline: REF_DOC_LABELS.timeline,
 		planning_guide: REF_DOC_LABELS.planning_guide, outline_source: REF_DOC_LABELS.outline_source, book_outline: REF_DOC_LABELS.book_outline,
+		story_flow: REF_DOC_LABELS.story_flow, // v0.4.27+ 「AI规划故事流程」产物：故事线/事件链/全书脉络，大纲生成以此为基础细化
 		book_relations: REF_DOC_LABELS.book_relations, vol_relations: REF_DOC_LABELS.vol_relations, vol_list: REF_DOC_LABELS.vol_list,
 		prev_vol_outline: REF_DOC_LABELS.prev_vol_outline,
 	},
@@ -258,7 +261,7 @@ export const REF_DOC_KEY_RENAMES: Record<string, string> = {
  *  已保存清单里的旧条目由 migrateRefDocKeys 改写为 `skill:身份/身份加强·<阶段名>`、原位保留（不静默删用户已有配置）。 */
 export const PHASE_REF_DOC_DEFAULTS: string[][] = [
 	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, `skill:${WORLDVIEW_FRAMEWORK_SKILL_NAME}`], // 阶段 0 世界观生成默认含方法论技能（v0.3.7+）
-	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "timeline"], // 阶段 1 默认含时间线（书级《时间线.md》无有效条目时自动生成后再继续策划指南；v0.3.3+ 替代旧大事件列表）
+	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "timeline"], // 阶段 1 默认含时间线（书级《时间线.md》无有效条目时自动生成后再继续策划指南；v0.3.3+ 替代旧大事件列表）；v0.4.27+ 应要求不含故事流程（其脉络经时间线生成强制注入间接参与策划）
 	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "planning_guide"], // 阶段 2 默认只注入前五项；大纲来源/全书大纲/关系/卷列表/前卷大纲保留在下拉目录、可手动添加
 	["book_info", `skill:${TENSION_TOOLBOX_SKILL_NAME}`, "worldview", "planning_guide", "outline_source", "book_outline", "vol_list", "prev_vol_outline"], // 阶段 3 默认九项；书级/本卷人物关系保留在下拉目录、可手动添加
 	["worldview", "book_relations", "vol_outline", "vol_relations", "chapter_outline", "characters", "scenes", "chapter_relations", `skill:${BANNED_LIST_SKILL_NAME}`], // 阶段 4 默认含禁用词清单技能（v0.3.6+：替代旧【禁用词】专用注入块）

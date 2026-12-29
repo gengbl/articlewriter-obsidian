@@ -1,0 +1,32 @@
+# L3 · AI 故事流程规划实现细节（v0.4.27+）
+
+## 源文件职责
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/story_flow.ts` | 纯模块（零 Obsidian 依赖、可单测）：常量 `STORY_FLOW_SESSION_NAME`（故事流程规划）/`STORY_FLOW_ARCHIVE_PREFIX`/`STORY_FLOW_DOC_NAME`（故事流程.md）、`storyFlowArchiveName`（**委托 `chat_session.archiveSessionName(createdAt, fallback, STORY_FLOW_ARCHIVE_PREFIX)`**——v0.4.27+ 代码重用收口：归档名正则/格式/回落单一事实源在 chat_session.ts，本模块只传规划前缀；曾有的 `storyFlowSessionPath` 因零生产调用〔面板走模式通用的 `liveSessionPath(dir)`〕按死代码删除）、`windowHistory`（`PLAN_HISTORY_TURN_CAP=20` 超窗截最近 N 条＋truncated 旗标）、`latestAssistantText`（最新非空 assistant 轮、trim）、`ensurePlanDocHeading`（无 `# ` 行前置「# <书名> · 故事流程」、书名空白回落「未命名小说」、空文本原样）。**不含任何时间线写入逻辑**——「保存方案」只落盘故事流程，时间线唯一更新路径＝显式「生成时间线」LLM 命令（曾实现的 `parseStoryFlowEvents`/`buildStoryFlowTimelineDoc` 确定性直更与扩展故事线向导纯函数均已随撤销删除） |
+| `src/story_flow.test.ts` | 上述纯函数单测（已登记 package.json test entries） |
+| `src/llm_chat_view.ts` | **规划模式宿主**（v0.4.27 应要求撤销独立 `StoryFlowView`、做进原对话面板）：构造新增第 9/10 参 `getPlanSystemPrompt`/`savePlanDoc`；状态 `planMode`/`planBtn`/`savePlanBtn`/`chatInputTitle`（普通模式悬停原文，切回时恢复）；按钮行最左「故事流程规划」切换按钮＋右组「保存方案」（`is-hidden` 缺省隐藏，`aw-chat-send` 的 margin-left:auto 仍把发送/停止顶右缘）；**模式感知三收口** `liveSessionName()`/`archivePrefix()`/`archiveName()`（会话文件名/归档前缀/归档名，loadLiveSession 迁移、listSessionFiles 过滤、pickSessionFile/clearChat 归档、updateSessionLine 文案全走它们）＋`sessionPickerTitle()`（重新加载悬停说明随模式）；`setPlanMode(on)`＝busy 拒切 → 先 `saveSession()`（旧模式落盘，此时 planMode 还是旧值）→ 清双轨 → `applyPlanModeUI()` → `loadLiveSession()` 接回新模式文件 → 状态行引导文案；`applyPlanModeUI()`＝按钮文案「退出规划」/`.is-active` 高亮、保存按钮显隐、输入框占位与悬停、sp 标签；`buildMessages()` 规划模式窗口化（头部摘要轮恒保留、其后 `windowHistory` 截最近 20 条）；`send()` 规划模式＝提示词 provider 换 `getPlanSystemPrompt`、跳过 `autoCompressIfNeeded`（工具经 `chatToolsEnabled()` 规划模式强制 false 自然不带）；`chatToolsLabel()` 规划模式显示「工具：关（规划模式）」；`onSavePlan()`＝latestAssistantText → 注入的 `savePlanDoc`（空回复/未注入＝状态行提示） |
+| `src/prompts.ts` | TASK_PROMPTS 新键 `故事流程规划/系统提示词`（方法论全文：三阶段/交互协议/输出纪律；盘上 `SKILLS/系统提示词/故事流程规划/系统提示词.md` 可编辑、`pt()` 覆盖）。**v0.4.27+ 事件策划书级资料条款**：导出 `STORY_FLOW_PLAN_STAGE2_OPEN_V1`（阶段二首句、盘上换代逐字锚点）与 `STORY_FLOW_PLAN_EVENT_GROUNDING`（【世界观设定】＝事件可行性硬边界；【时间线】有有效条目＝事件链既定骨架、挂接扩充不从头另编；仅缺失/无条目才从头规划），阶段二条目＝V1＋条款＋原文拼接（单一事实源）。**v0.4.27+ 故事线扩展条款**：导出 `STORY_FLOW_PLAN_EXTEND_ANCHOR`（阶段二收尾句「不堆叠成「写完一个大事件再写下一个」。」＝逐字锚点）与 `STORY_FLOW_PLAN_EXTEND_CLAUSE`（【故事线扩展】四步协议：选线→收要素〔事件名/目标/对人或事的影响/因果上游〕→融合→增量定稿；定稿经「保存方案」落盘、**本会话不直接改《时间线.md》**、时间线由显式「生成时间线」重建），种子落位＝锚点＋条款＋阶段三（与升级结果逐字一致） |
+| `src/main.ts` | 接线：import `ensurePlanDocHeading`/`STORY_FLOW_DOC_NAME`（story_flow）；`awCmd("story-flow-plan", ..., {ai:true})`（**不进 PALETTE_COMMAND_IDS**；扩展故事线**无**独立命令——对话内协议）；`registerView(LlmChatView.VIEW_TYPE, ...)` 构造追加第 9/10 参 `() => this.getStoryFlowPlanSystemPrompt()` / `(text) => this.saveStoryFlowDoc(text)`；`getStoryFlowPlanSystemPrompt()`＝`pt("故事流程规划/系统提示词")`＋`storyFlowContextBlocks()` 书级资料块（「既定事实」措辞追加）；`storyFlowContextBlocks()`（八块书级资料经 `assemblePromptFiles`＋`promptReader()`）；`saveStoryFlowDoc()`（补 H1→存在非空弹 ConfirmModal 覆盖确认→写盘→打开文档→Notice→返回路径、取消 null；**不碰《时间线.md》**）；`openLlmPanel()` **改返回 `LlmChatView | null`**（已开＝聚焦并返回实例；新建＝setViewState 后取 leaf.view）；`cmdStoryFlowPlan()`（ensureWorkDir→requireStory→openLlmPanel→`view?.setPlanMode(true)`）；`handleStatusAction` case `story-flow-plan`（applyStorySwitch→cmdStoryFlowPlan）；`assembleVolOutlineContext` pairs 增 `story_flow` 条目；**v0.4.27+ 时间线参与**＝`buildTimelineInput` pairs 增同款 `story_flow` spec 并列入 `forced` 强制注入（应要求「生成时间线使用故事流程」；＝保存方案后时间线的唯一更新路径）；**策划不引用**＝阶段 1 目录/默认清单/pairs 三处皆删＋ `migrateStoryFlowRefDoc()`（loadSettings 挂钩、与 `migrateRefDocKeys` 同一落盘判定）移除存量阶段 1 清单里的 story_flow（该 key 曾在本版本中间形态进过阶段 1、被迁移补入）；**v0.4.27+ 规划提示词换代**＝`upgradeStoryFlowPlanSkill()`（播种循环前、`applySkillTextUpgrades` 逐字锚点两对：①阶段二首句后插 `STORY_FLOW_PLAN_EVENT_GROUNDING`；②阶段二收尾锚点 `STORY_FLOW_PLAN_EXTEND_ANCHOR\n` 后插 `STORY_FLOW_PLAN_EXTEND_CLAUSE`——种子与升级结果逐字一致＝幂等；用户改写过的不动）。**已删除**：StoryFlowView import/registerView/openStoryFlowPanel/closeLlmChatLeaves 扩围/notifyContextChanged 遍历分支（规划模式复用 forEachChatView 既有广播）；`updateTimelineFromStoryFlow()`/`cmdStoryFlowExtend()`/`askWizardField()`（保存自动更新时间线与扩展向导均撤销） |
+| `src/status_view.ts` | `StatusAction` 新 kind `story-flow-plan`；「书稿」标题行右键菜单首项「AI规划故事流程…」（`aiMenu` 门控） |
+| `src/plugin_config.ts` | `REF_DOC_LABELS.story_flow`；`PHASE_REF_DOC_CATALOGS[2]` 加 `story_flow`（阶段 2 大纲生成下拉候选）；**阶段 1 目录/默认清单均不含**（v0.4.27+ 应要求策划去引用：脉络经「生成时间线」强制注入的【时间线】块间接传入策划）、阶段 2 默认清单也不加（按需手动添加） |
+| `styles.css` | `.aw-chat-view .aw-chat-btns .is-active`（规划按钮开启态高亮，与 `.aw-rel-modebtn.is-active` 同口径）；**已删除** `.aw-sflow-hints`/`.aw-sflow-chip`（随独立面板移除） |
+
+## 关键流程
+
+1. **切入规划模式**：命令/右键 → ensureWorkDir → requireStory → openLlmPanel（AI 门禁/移动端搬家/已开聚焦）→ `setPlanMode(true)`：saveSession 旧会话落盘 → 清双轨 → applyPlanModeUI → loadLiveSession（接回《故事流程规划.md》，无＝空面板）→ 状态行引导「先给创作意图简报」。
+2. **规划发送轮**：走对话面板既有 send() 全流程，仅三处分支——sysBase 取 `getStoryFlowPlanSystemPrompt` 产物（方法论＋书级资料，失败降级）；跳过自动压缩；buildMessages 窗口化最近 20 条。工具定义不带（chatToolsEnabled=false）。**故事线扩展＝对话内协议分支**（`STORY_FLOW_PLAN_EXTEND_CLAUSE` 条款引导：选线→收要素〔事件名/目标/对人或事的影响/因果上游〕→融合→增量定稿），无额外代码路径；定稿经「保存方案」落盘、会话内不改《时间线.md》。
+3. **保存方案**：「保存方案」按钮 → latestAssistantText → saveStoryFlowDoc → ensurePlanDocHeading → 存在非空 ConfirmModal（列新旧字数）→ vault.modify/create（ensureParentFolders）→ openMarkdown＋Notice＋状态行（提示时间线未自动更新、需要时显式跑「生成时间线」）。**《时间线.md》不动**——时间线唯一更新路径＝用户显式跑「生成时间线」LLM 命令（`buildTimelineInput` 强制注入刚保存的故事流程作原料；已有时间线走该命令自身的覆盖确认）。
+4. **切回普通模式**：再点按钮（「退出规划」）＝同 setPlanMode(false) 对称流程（规划会话先落盘、接回《当前对话.md》）；两模式会话文件/归档/历史选择器互不混入。
+5. **生成链路衔接**：**时间线（v0.4.27+ 强制）**＝`buildTimelineInput` 恒注入【故事流程 · 全书脉络…】块（缺文件跳过；策划指南经【时间线】块间接参与＝应要求「策划去掉故事流程引用」）；**大纲**＝阶段 2 引用清单含 `story_flow` 时 `assembleVolOutlineContext` 注入同款块（缺文件跳过、默认清单不含＝手动添加）。
+
+## 坑位记录
+
+- 模板字符串内**嵌套反引号**（如 `` `story_flow` ``）会打断外层模板——title/hint 文案里提 key 一律不带反引号。
+- `sessionTimeStamp` 格式 `YYYY-MM-DD HHMMSS`：取到分钟＝`slice(0, 15)`（16 会多切一位秒）。
+- 构造注入的 `ConfirmModal` Promise 执行器**非 async**：await 读盘要在执行器外先做完（saveStoryFlowDoc 的 oldText 先读再进 Promise）。
+- `setPlanMode` 里 `saveSession()` 必须在翻转 `planMode` **之前**调用（它经 `liveSessionPath()` 取文件名，翻转后就写错文件了）。
+- eslint 门禁：floating promise（async 调用要么 await 要么 void）、no-useless-assignment（catch 里重复赋初值＝违规，注释说明即可）；ES2019+ API（structuredClone/globalThis）黑名单。
+- 会话目录 `chatSessionDir()` 无小说返回 `""`：saveSession/loadLiveSession 都要判空早退（规划模式同口径＝纯内存不落盘）。
+- esbuild 把 CJK 转义成 `\uXXXX`：bundle 冒烟探针一律用 ASCII 标识符（如 `story-flow-plan`、VIEW_TYPE）。

@@ -81,6 +81,95 @@
 	-webkit-user-modify: read-only;
 }
 
+/* v0.4.27+ 助手气泡 Markdown 渲染（.is-md＝MarkdownRenderer 完成后挂载；流式期间仍是纯文本 pre-wrap）。
+   元素同时带 markdown-preview-view/markdown-rendered 类复用 Obsidian 官方排版，这里只做气泡内紧凑化收口 */
+.aw-chat-text.is-md {
+	white-space: normal;
+}
+
+.aw-chat-text.is-md > :first-child {
+	margin-top: 0;
+}
+
+.aw-chat-text.is-md > :last-child {
+	margin-bottom: 0;
+}
+
+.aw-chat-text.is-md p {
+	margin: 0.4em 0;
+}
+
+.aw-chat-text.is-md h1,
+.aw-chat-text.is-md h2,
+.aw-chat-text.is-md h3,
+.aw-chat-text.is-md h4,
+.aw-chat-text.is-md h5,
+.aw-chat-text.is-md h6 {
+	margin: 0.7em 0 0.3em;
+}
+
+.aw-chat-text.is-md ul,
+.aw-chat-text.is-md ol {
+	margin: 0.3em 0;
+	padding-inline-start: 1.4em;
+}
+
+.aw-chat-text.is-md li {
+	margin: 0.15em 0;
+}
+
+.aw-chat-text.is-md li > p {
+	margin: 0.15em 0;
+}
+
+.aw-chat-text.is-md pre {
+	max-width: 100%;
+	overflow-x: auto;
+	padding: 8px 10px;
+	border-radius: 6px;
+	font-size: 0.85em;
+}
+
+.aw-chat-text.is-md code {
+	padding: 1px 4px;
+	border-radius: 4px;
+	font-size: 0.85em;
+}
+
+.aw-chat-text.is-md pre code {
+	padding: 0;
+	background: transparent;
+}
+
+.aw-chat-text.is-md blockquote {
+	margin: 0.4em 0;
+	padding-left: 10px;
+	border-left: 3px solid var(--background-modifier-border);
+	color: var(--text-muted);
+}
+
+.aw-chat-text.is-md table {
+	border-collapse: collapse;
+	margin: 0.4em 0;
+	max-width: 100%;
+	display: block;
+	overflow-x: auto;
+}
+
+.aw-chat-text.is-md th,
+.aw-chat-text.is-md td {
+	border: 1px solid var(--background-modifier-border);
+	padding: 2px 8px;
+}
+
+.aw-chat-text.is-md hr {
+	margin: 0.7em 0;
+}
+
+.aw-chat-text.is-md img {
+	max-width: 100%;
+}
+
 .aw-chat-status {
 	min-height: 1.2em;
 	margin: 4px 0;
@@ -133,8 +222,8 @@
 }
 
 /* 对话面板底部按钮行（v0.4.7+，类名避开 v0.4.6 已删除的 `.aw-chat-actions`）：
-   左组＝压缩上下文 / 重新加载对话 / 清空对话，右组＝发送 / 停止生成（DOM 顺序即此顺序）。
-   「发送」用 margin-left:auto 把右组整体顶到右缘（两按钮仍成组挨着），窄屏换行时右组自成一行。 */
+   左组＝故事流程规划（模式切换）/ 压缩上下文 / 重新加载对话 / 清空对话，右组＝保存方案（规划模式才显示）/ 发送 / 停止生成（DOM 顺序即此顺序）。
+   「发送」用 margin-left:auto 把右组整体顶到右缘（右组按钮仍成组挨着），窄屏换行时右组自成一行。 */
 .aw-chat-view .aw-chat-btns {
 	display: flex;
 	flex-wrap: wrap;
@@ -143,6 +232,11 @@
 }
 .aw-chat-view .aw-chat-btns .aw-chat-send {
 	margin-left: auto;
+}
+/* v0.4.27+ 规划模式切换按钮：开启态高亮（与 .aw-rel-modebtn.is-active 同口径） */
+.aw-chat-view .aw-chat-btns .is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
 }
 
 /* @ 引用候选弹窗：锚定在输入框上方，↑↓/Enter/Esc 或点击选择 */

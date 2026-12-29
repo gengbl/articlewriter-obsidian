@@ -63,6 +63,7 @@
 - **发布后必核对 GitHub Release**：每个已打 tag 的版本都要在 GitHub 有对应 Release，且资产恰为 `main.js` / `manifest.json` / `styles.css` 三个散文件。收尾用 REST API `GET …/releases/tags/v<版本>` 校验其存在；缺失则走手动回落方案（Web UI 上传）。详见 [agents/l3-build-deploy.md](./agents/l3-build-deploy.md)。
 - 变更历史见 **推送时修改[CHANGELOG.md](./CHANGELOG.md)**（增加本次修改的汇总，摘要为一到两条记录）。
 - **代码重用**：如果有两处或以上有相同功能，马上进行代码的重构把相同功能封装成函数或模块供使用方调用。
+- **模块化（按功能拆分）**：一个功能域一个模块文件——新功能优先新建独立模块或并入同功能域既有模块（如 story_flow.ts 只管故事流程规划、graph_layout.ts 只管图布局、md_docs.ts 只管书级文档解析），不把不相关功能堆进同一文件；`main.ts` 只做接线与编排、不承载具体算法；纯逻辑（解析/构建/判定）尽量放零 Obsidian 依赖的纯函数模块以便单测，UI/落盘留在视图与 main.ts；模块命名与 L2/L3 文档一一对应（新模块须登记进对应 l3 文档的源文件职责表）。
 - **AGENGS清理**：当功能完成后马上从上下文中去除无关的AGENTS。
 - **新功能增加**：有新功能时，新功能的使用和实现描述要下放到L2和L3级别的AGENTS，必要时可以新建L2、L3级文档
 

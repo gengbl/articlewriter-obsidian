@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SKILLS } from "./skills_default";
 import { TIMELINE_HIERARCHY_BULLET_HARD, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2 } from "./skills_default";
 import { hardTimelineHierarchyText, stripPromptBlock, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2 } from "./prompts";
-import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, TASK_PROMPTS } from "./prompts";
+import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, STORY_FLOW_PLAN_EVENT_GROUNDING, STORY_FLOW_PLAN_EXTEND_ANCHOR, STORY_FLOW_PLAN_EXTEND_CLAUSE, STORY_FLOW_PLAN_STAGE2_OPEN_V1, TASK_PROMPTS } from "./prompts";
 
 void test("default seeded skills preserve every opt-in skill extracted from hardcoded prompts", () => {
 	assert.ok(DEFAULT_SKILLS["编写类型与格式规则"], "story type skill must be seeded by default");
@@ -550,6 +550,29 @@ void test("「对话面板/工具调用规则」文案换代锚点（v0.4.24+）
 	assert.ok(!CHAT_TOOL_RULES_CLAUSE_V3.includes("merge_bullets/delete") && !CHAT_TOOL_RULES_CLAUSE_V4.includes("merge_bullets）"), "V3 与 V4 不得互为子串（换代 replace 才不会错配）");
 	assert.match(cur, /edit_file[\s\S]*?update_section[\s\S]*?append_doc/);
 	assert.match(cur, /点「应用改动」才落盘/);
+});
+
+void test("v0.4.27+ 「故事流程规划/系统提示词」事件策划书级资料条款：内置阶段二含世界观硬边界＋时间线为基础扩充；V1 逐字锚点留作盘上迁移", () => {
+	const cur = TASK_PROMPTS["故事流程规划/系统提示词"] ?? "";
+	assert.ok(cur.includes(STORY_FLOW_PLAN_EVENT_GROUNDING), "阶段二含书级资料基础条款");
+	assert.ok(STORY_FLOW_PLAN_EVENT_GROUNDING.includes("【世界观设定】是事件可行性的硬边界"), "条款约束世界观硬边界");
+	assert.ok(STORY_FLOW_PLAN_EVENT_GROUNDING.includes("时间线即事件链的既定骨架") && STORY_FLOW_PLAN_EVENT_GROUNDING.includes("不得抛开时间线从头另编一套"), "条款要求有时间线以时间线为基础扩充");
+	assert.ok(cur.includes(STORY_FLOW_PLAN_STAGE2_OPEN_V1 + STORY_FLOW_PLAN_EVENT_GROUNDING), "条款紧跟阶段二首句（与盘上 upgradeStoryFlowPlanSkill 换代同一位置）");
+	assert.ok(STORY_FLOW_PLAN_STAGE2_OPEN_V1 === "阶段二 事件策划：把事件线落成因果相连的事件链。", "V1 逐字锚点是 upgradeStoryFlowPlanSkill 的比对依据，改动它＝存量文件不再换代");
+	assert.ok(!STORY_FLOW_PLAN_EVENT_GROUNDING.includes(STORY_FLOW_PLAN_STAGE2_OPEN_V1), "锚点与条款不得互为子串（换代 replace 才不会错配）");
+	assert.equal(cur.split(STORY_FLOW_PLAN_STAGE2_OPEN_V1).length - 1, 1, "阶段二首句全文唯一（replace 只换第一处也换对）");
+});
+
+void test("v0.4.27+ 「故事线扩展」对话引导条款：四步协议在阶段二收尾后；定稿只落盘故事流程、时间线仅由显式「生成时间线」重建", () => {
+	const cur = TASK_PROMPTS["故事流程规划/系统提示词"] ?? "";
+	assert.ok(cur.includes(STORY_FLOW_PLAN_EXTEND_CLAUSE), "种子含故事线扩展条款（对话内协议、无独立向导命令）");
+	assert.ok(STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("①选线") && STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("②收要素") && STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("③融合") && STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("④增量定稿"), "选线→收要素→融合→增量定稿四步协议完整");
+	assert.ok(STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("事件名、目标") && STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("对人或事的影响") && STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("因果上游"), "新事件四要素齐全（事件名/目标/对人或事的影响/因果上游）");
+	assert.ok(!STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("并同步更新时间线"), "条款不再承诺保存时同步更新时间线（保存只落盘故事流程）");
+	assert.ok(STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("本会话不直接改《时间线.md》") && STORY_FLOW_PLAN_EXTEND_CLAUSE.includes("「生成时间线」"), "时间线仅由用户显式跑「生成时间线」重建");
+	assert.equal(cur.split(STORY_FLOW_PLAN_EXTEND_ANCHOR).length - 1, 1, "阶段二收尾锚点全文唯一（换代 replace 只换第一处也换对）");
+	assert.ok(cur.includes(`${STORY_FLOW_PLAN_EXTEND_ANCHOR}\n${STORY_FLOW_PLAN_EXTEND_CLAUSE}`), "种子落位＝upgradeStoryFlowPlanSkill 换代结果（逐字一致＝幂等）");
+	assert.ok(!STORY_FLOW_PLAN_EXTEND_CLAUSE.includes(STORY_FLOW_PLAN_EXTEND_ANCHOR), "锚点与条款不得互为子串（换代 replace 才不会错配）");
 });
 
 void test("v0.4.18+ hardTimelineHierarchyText：要求拆分时把模板「层级」条款换成硬性口径（V1/V2 两代都认、已换过不动＝幂等）", () => {

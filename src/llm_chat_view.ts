@@ -1,4 +1,4 @@
-import { ItemView, Notice, TFile, TFolder, WorkspaceLeaf } from "obsidian";
+import { ItemView, MarkdownRenderer, Notice, TFile, TFolder, WorkspaceLeaf } from "obsidian";
 import { filterEnabledLlmConfigs, type LlmConfigDoc, type PluginConfig, PLUGIN_LABEL, resolveChatToolsMode, selectEnabledLlmName } from "./plugin_config";
 import { chatStream, describeLlmError, normalizeBaseURL } from "./llm_client";
 import type { ChatToolCall, Message } from "./llm_client";
@@ -33,6 +33,8 @@ import {
 	shouldAutoCompress,
 	splitCompressWindow,
 } from "./chat_session";
+// v0.4.27+ 故事流程规划模式（面板内切换、不另设面板）：独立会话文件名/归档前缀/历史窗口化/最新助手回复提取（纯模块 src/story_flow.ts）
+import { latestAssistantText, STORY_FLOW_ARCHIVE_PREFIX, STORY_FLOW_SESSION_NAME, storyFlowArchiveName, windowHistory } from "./story_flow";
 
 // 自动压缩预算的额外开销：工具定义按实际 JSON 估算；单轮工具结果按上限字符数保守预留（中文≈1 token/字）。
 // 工具结果会随工具轮追加进 messages，发送前预算必须为它留出空间。
@@ -51,6 +53,11 @@ type AutoCompressOutcome = { send: boolean; warning?: string };
  * （格式见 src/chat_session.ts）；面板重开自动加载该目录最近会话；「重新加载」从磁盘读回（支持人工编辑后的文件）；
  * 「压缩上下文」把保留窗之外的早期轮次经 LLM 合并成摘要轮（注入系统提示词、不再逐轮重发）；「清空对话」解除会话绑定、下一轮另起新文件。
  * 无当前小说（纯问答模式）时不落盘、仅内存。关闭面板时中断进行中的请求。
+ * v0.4.27+ **规划模式**（按钮行「故事流程规划」切换，不另设面板）：切到书级故事流程规划——系统提示词换方法论
+ * （main.ts getStoryFlowPlanSystemPrompt＝TASK_PROMPTS「故事流程规划/系统提示词」＋书级资料既定事实）、会话换独立文件
+ * 《案头资料/AI会话/故事流程规划.md》（归档前缀同「故事流程规划 」）、工具调用强制关、不做自动压缩（历史只发最近
+ * PLAN_HISTORY_TURN_CAP 条）、按钮行多出「保存方案」＝最新一版规划经确认写入书级《案头资料/故事流程.md》
+ * （只落盘故事流程、不自动改《时间线.md》；时间线由用户显式跑「生成时间线」重建——该命令强制注入故事流程作原料）。
  */
 export class LlmChatView extends ItemView {
 	static readonly VIEW_TYPE = "articlewriter-llm-chat";
@@ -98,6 +105,16 @@ export class LlmChatView extends ItemView {
 	private getAutoRefBlocks?: (raw: string) => Promise<{ text: string; labels: string[] }>;
 	/** v0.4.6+ 工具调用执行器（由 main.ts 注入 chatExecTool）：模型返回 tool_calls 时面板转交执行并把结果续轮回灌（工具定义见 src/chat_tools.ts） */
 	private execTool?: (name: string, argsJson: string) => Promise<string>;
+	/** v0.4.27+ 规划模式系统提示词（由 main.ts 注入 getStoryFlowPlanSystemPrompt）：方法论＋书级资料既定事实；缺省＝规划模式不可用（按钮隐藏） */
+	private getPlanSystemPrompt?: () => Promise<{ text: string; hasStory: boolean }>;
+	/** v0.4.27+ 「保存方案」执行器（由 main.ts 注入 saveStoryFlowDoc）：最新一版规划文本落盘书级《案头资料/故事流程.md》；返回落盘路径、取消＝null */
+	private savePlanDoc?: (text: string) => Promise<string | null>;
+	/** v0.4.27+ 规划模式开关（按钮行「故事流程规划」/命令 story-flow-plan 触发）：开＝会话文件/系统提示词/工具与压缩策略全切换到规划口径 */
+	private planMode = false;
+	private planBtn!: HTMLButtonElement;
+	private savePlanBtn!: HTMLButtonElement;
+	/** 普通模式的输入框悬停说明原文（buildUI 赋值时记录；规划模式切回时恢复用，见 applyPlanModeUI） */
+	private chatInputTitle = "";
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -107,7 +124,9 @@ export class LlmChatView extends ItemView {
 		setActiveModel?: (name: string) => void | Promise<void>,
 		getChatSessionDir?: () => Promise<string>,
 		getAutoRefBlocks?: (raw: string) => Promise<{ text: string; labels: string[] }>,
-		execTool?: (name: string, argsJson: string) => Promise<string>
+		execTool?: (name: string, argsJson: string) => Promise<string>,
+		getPlanSystemPrompt?: () => Promise<{ text: string; hasStory: boolean }>,
+		savePlanDoc?: (text: string) => Promise<string | null>
 	) {
 		super(leaf);
 		this.getConf = getConf;
@@ -117,6 +136,8 @@ export class LlmChatView extends ItemView {
 		this.getChatSessionDir = getChatSessionDir;
 		this.getAutoRefBlocks = getAutoRefBlocks;
 		this.execTool = execTool;
+		this.getPlanSystemPrompt = getPlanSystemPrompt;
+		this.savePlanDoc = savePlanDoc;
 	}
 
 	getViewType(): string {
@@ -178,6 +199,7 @@ export class LlmChatView extends ItemView {
 		this.inputEl.rows = 3;
 		this.inputEl.placeholder = "输入消息 · Enter 发送 · Shift+Enter 换行 · @ 引用文件"; // v0.4.7+ 精简：长说明不再常驻框内（原一长串占位文字把输入框压成半屏），完整用法移到悬停 title 与《使用说明.md》
 		this.inputEl.title = "Enter 发送 · Shift+Enter 换行\n@引用 vault 文件（弹窗选择或手输路径），范围可写 :12 / :3-10 或直接紧跟如 @[[x.md]]3-5——发送时替换为对应行的实际内容\n直接提及「第一章 / 第2卷 / 《标题》 / 故事状态 / 人物关系 / 时间线 / 世界观 / 大纲 / 策划指南」也会自动加载对应内容\n模型可按需调用工具（查章 / 查文档 / 搜索 / 审阅 / 续写 / 重写）\n每轮自动携带助手身份＋当前小说上下文；对话固定写入当前书《案头资料/AI会话/当前对话.md》，重开面板只接回这一个文件；「清空对话」把旧内容改名归档为「对话 年-月-日 时分.md」并新建空文件\n详细语法见工作目录《使用说明.md》"; // 悬停看全文（同 status_view 的 chip.title 口径）
+		this.chatInputTitle = this.inputEl.title; // v0.4.27+ 记录普通模式原文（规划模式切换 UI 时恢复用）
 		// @ 引用候选弹窗：锚定在输入框上方，键入 @ 触发、随后续字符过滤
 		this.refPopupEl = inputBox.createDiv({ cls: "aw-ref-popup" });
 		this.inputEl.addEventListener("input", () => this.updateRefPopup());
@@ -208,14 +230,22 @@ export class LlmChatView extends ItemView {
 			}
 		});
 
-		const btns = root.createDiv({ cls: "aw-chat-btns" }); // v0.4.7+ 按钮行：左组＝压缩上下文/重新加载/清空，右组＝发送/停止生成（`aw-chat-send` 的 margin-left:auto 顶右，见 styles.css）
+		const btns = root.createDiv({ cls: "aw-chat-btns" }); // v0.4.7+ 按钮行：左组＝规划模式/压缩上下文/重新加载/清空，右组＝保存方案（规划模式才显示）/发送/停止生成（`aw-chat-send` 的 margin-left:auto 顶右，见 styles.css）
+		this.planBtn = btns.createEl("button", { text: "故事流程规划" });
+		this.planBtn.title = "切换到书级故事流程规划：与 AI 多轮协作规划事件线/事件链/全书脉络（不写正文、不落具体章）。\n会话换独立文件《案头资料/AI会话/故事流程规划.md》、提示词换规划方法论＋书级资料、工具调用关、历史只带最近 20 条。\n再点一次切回普通对话（各自会话互不干扰）";
+		this.planBtn.addEventListener("click", () => void this.setPlanMode(!this.planMode));
+		if (!this.getPlanSystemPrompt) this.planBtn.detach(); // 未注入规划能力（理论上不会发生）＝不显示切换按钮
 		this.compressBtn = btns.createEl("button", { text: "压缩上下文" });
 		this.compressBtn.addEventListener("click", () => void this.compressContext());
 		this.reloadBtn = btns.createEl("button", { text: "重新加载对话" });
-		this.reloadBtn.title = `列出当前书《案头资料/AI会话/》里的对话历史（《${LIVE_SESSION_NAME}.md》排最前），选中一个：\n· 它的内容变成新的《${LIVE_SESSION_NAME}.md》并在面板载入\n· 原来的《${LIVE_SESSION_NAME}.md》先改名归档为「对话 年-月-日 时分.md」（空文件则直接删）\n选中《${LIVE_SESSION_NAME}.md》本身＝只从磁盘重读（手工编辑过它后生效）`;
+		this.reloadBtn.title = this.sessionPickerTitle();
 		this.reloadBtn.addEventListener("click", () => void this.reloadSession());
 		this.clearBtn = btns.createEl("button", { text: "清空对话" });
 		this.clearBtn.addEventListener("click", () => void this.clearChat()); // v0.4.7+ 清空＝异步换文件（归档旧会话＋新建空《当前对话.md》）
+		this.savePlanBtn = btns.createEl("button", { cls: "aw-chat-saveplan", text: "保存方案" });
+		this.savePlanBtn.title = "把面板里最新一版规划（最后一条助手回复）写入书级《案头资料/故事流程.md》；已存在会弹覆盖确认。\n保存后不自动更新《时间线.md》——时间线由用户显式跑「生成时间线」重建（该命令强制注入本文档作事件依据，文件存在即生效，v0.4.27+）；策划指南经时间线间接参与；大纲生成仍需在阶段 2「书籍大纲和卷级大纲生成」的引用文档配置框添加「故事流程」";
+		this.savePlanBtn.addEventListener("click", () => void this.onSavePlan());
+		this.savePlanBtn.classList.add("is-hidden"); // 仅规划模式显示（applyPlanModeUI 切换）
 		this.sendBtn = btns.createEl("button", { cls: "aw-chat-send", text: "发送" });
 		this.sendBtn.classList.add("mod-cta");
 		this.sendBtn.addEventListener("click", () => void this.send());
@@ -271,13 +301,17 @@ export class LlmChatView extends ItemView {
 		}
 	}
 
-	/** 刷新「提示词」来源标签：与发送时同一套组装逻辑（getChatSystemPrompt）；切书后上下文有无/大小会变化，故也随 notifyContextChanged 刷新 */
+	/** 刷新「提示词」来源标签：与发送时同一套组装逻辑（普通＝getChatSystemPrompt／规划＝getStoryFlowPlanSystemPrompt）；切书后上下文有无/大小会变化，故也随 notifyContextChanged 刷新 */
 	async updateSpLabel(): Promise<void> {
-		if (!this.built || !this.getSystemPrompt) return;
+		if (!this.built) return;
+		const provider = this.planMode ? this.getPlanSystemPrompt : this.getSystemPrompt;
+		if (!provider) return;
 		try {
-			const sp = await this.getSystemPrompt();
+			const sp = await provider();
 			this.spLabelEl.setText(
-				`提示词：助手身份${sp.hasStory ? "+当前小说上下文" : ""}（约 ${Math.round(sp.text.length / 1000)}k 字）`,
+				this.planMode
+					? `提示词：故事流程规划方法论${sp.hasStory ? "+书级资料（既定事实）" : "（未激活小说：无书级资料）"}（约 ${Math.round(sp.text.length / 1000)}k 字）`
+					: `提示词：助手身份${sp.hasStory ? "+当前小说上下文" : ""}（约 ${Math.round(sp.text.length / 1000)}k 字）`,
 			);
 		} catch {
 			this.spLabelEl.setText("提示词：加载失败（本轮将仅按模型默认行为回答，详见控制台）");
@@ -319,10 +353,31 @@ export class LlmChatView extends ItemView {
 		return body;
 	}
 
-	/** v0.4.6+ 按 history 全量重绘气泡区（加载/重新加载/压缩后调用；摘要轮渲染为 dim 样式「上下文摘要」块） */
+	/** v0.4.6+ 按 history 全量重绘气泡区（加载/重新加载/压缩后调用；摘要轮渲染为 dim 样式「上下文摘要」块）；
+	 *  v0.4.27+ 助手气泡走 Markdown 渲染（renderAssistantMarkdown），用户/摘要气泡保持纯文本 */
 	private renderAll(): void {
 		this.bodyEl.empty();
-		for (const t of this.history) this.addMessage(t.role, t.content);
+		for (const t of this.history) {
+			const body = this.addMessage(t.role, t.content);
+			if (t.role === "assistant") this.renderAssistantMarkdown(body, t.content);
+		}
+	}
+
+	/** v0.4.27+ 助手气泡 Markdown 渲染：Obsidian 官方 MarkdownRenderer.render（不执行原始 HTML、安全；wikilink 按绑定会话文件解析、可点击跳转）。
+	 *  **仅显示层**——history/会话文件始终存原始 Markdown 源（可人工编辑、「保存方案」与「重新加载」不受影响）；
+	 *  流式期间保持纯文本（避免每个 chunk 重排闪烁），回复完成/加载历史时切格式化；渲染失败回落纯文本 */
+	private renderAssistantMarkdown(body: HTMLElement, text: string): void {
+		if (!text.trim()) return;
+		body.empty();
+		body.addClass("is-md", "markdown-preview-view", "markdown-rendered");
+		void MarkdownRenderer.render(this.app, text, body, this.sessionPath ?? "", this)
+			.then(() => {
+				this.bodyEl.scrollTop = this.bodyEl.scrollHeight; // 渲染后内容变高，回滚到底部
+			})
+			.catch(() => {
+				body.removeClass("is-md", "markdown-preview-view", "markdown-rendered");
+				body.textContent = text;
+			});
 	}
 
 	/** @ 引用两种形式：①@[[相对路径]]（弹窗插入、可含空格）②@相对路径（手输，不含空白/冒号/方括号）。行范围支持 :行号 / :起-止、「空格+起-止」、紧贴 token 尾的数字「3-5」/「7」（如 ]]3-5；纯文本形式扩展名后紧跟数字同样识别）。[[ ]] 形式先定位 token 本体、再对尾部单独探测范围（parseRangeSuffix），避免单条复杂正则的可选分支问题 */
@@ -452,7 +507,14 @@ export class LlmChatView extends ItemView {
 
 	private buildMessages(): Message[] {
 		const msgs: Message[] = [];
-		for (const t of this.promptTurns) { // v0.4.7+ 提示词轨（显示轨不进请求）；摘要轮不折入 messages（已折入系统提示词，见 send）
+		// v0.4.27+ 规划模式不做压缩（send 跳过 autoCompress），改用固定窗口：只发最近 PLAN_HISTORY_TURN_CAP 条（会话文件仍存完整对话）；
+		// 若提示词轨头部带摘要轮（从普通模式压缩后切过来）＝摘要恒保留、只窗口化其后的轮次
+		let turns = this.promptTurns; // v0.4.7+ 提示词轨（显示轨不进请求）；摘要轮不折入 messages（已折入系统提示词，见 send）
+		if (this.planMode) {
+			const head = turns[0]?.role === "summary" ? [turns[0]] : [];
+			turns = [...head, ...windowHistory(head.length ? turns.slice(1) : turns).turns];
+		}
+		for (const t of turns) {
 			if (t.role === "user") msgs.push({ role: "user", content: t.content });
 			else if (t.role === "assistant") msgs.push({ role: "assistant", content: t.content });
 		}
@@ -468,11 +530,13 @@ export class LlmChatView extends ItemView {
 			this.setStatus(`未找到 LLM 配置：请在 Obsidian 设置 → ${PLUGIN_LABEL} 的「LLM 模型配置」区填写`, true);
 			return;
 		}
-		// 对话专用系统提示词（对齐 CLI _chat_reply），前置到本轮请求（失败不阻断对话，仅降级为模型默认行为）
+		// 对话专用系统提示词（对齐 CLI _chat_reply），前置到本轮请求（失败不阻断对话，仅降级为模型默认行为）；
+		// v0.4.27+ 规划模式换规划方法论＋书级资料（getPlanSystemPrompt，main.ts 注入）
 		let sysBase = "";
-		if (this.getSystemPrompt) {
+		const sysProvider = this.planMode ? this.getPlanSystemPrompt : this.getSystemPrompt;
+		if (sysProvider) {
 			try {
-				sysBase = (await this.getSystemPrompt())?.text ?? "";
+				sysBase = (await sysProvider())?.text ?? "";
 			} catch (e) {
 				this.setStatus(`警告：对话提示词加载失败（${errMsg(e)}），本轮按模型默认行为回答`, true);
 			}
@@ -495,7 +559,8 @@ export class LlmChatView extends ItemView {
 		}
 		// v0.4.6+ 发送前自动压缩：完整预算＝系统提示词（含摘要块/工具规则）＋历史 user/assistant 轮＋本轮展开文本＋工具定义＋单轮工具结果预留＋回复预留；
 		// 超过窗口阈值先压一轮，压缩后仍超限则自适应保留窗继续压（最多 AUTO_COMPRESS_MAX_PASSES 次）；窗口未知/关闭自动/历史太短则不触发。
-		const autoResult = await this.autoCompressIfNeeded(cfg, sysBase, pending);
+		// v0.4.27+ 规划模式跳过压缩：历史由 buildMessages 固定窗口（最近 20 条）兜底，会话文件保持完整可读
+		const autoResult: AutoCompressOutcome = this.planMode ? { send: true } : await this.autoCompressIfNeeded(cfg, sysBase, pending);
 		if (!autoResult.send) { // 压缩被「停止生成」中止：本轮不发送，避免用户停止后仍继续请求
 			this.setStatus("自动压缩已停止，本轮未发送", true);
 			return;
@@ -657,6 +722,7 @@ export class LlmChatView extends ItemView {
 			if (finalText.trim() && el.parentElement !== null) {
 				this.history.push({ role: "assistant", content: finalText });
 				this.promptTurns.push({ role: "assistant", content: finalText }); // v0.4.7+ 新轮同时进提示词轨
+				this.renderAssistantMarkdown(el, finalText); // v0.4.27+ 完成后切 Markdown 格式化显示（流式期间一直是纯文本）
 			}
 			await this.saveSession(); // v0.4.6+ 每轮结束（含中断留半截回复/仅用户轮）自动保存会话文件
 			this.setBusy(false);
@@ -679,7 +745,7 @@ export class LlmChatView extends ItemView {
 		if (!this.built) return;
 		const entries = this.history.filter((t) => t.role !== "summary").length;
 		const hasSummary = this.promptTurns.some((t) => t.role === "summary"); // v0.4.7+ 摘要活在提示词轨
-		const bits = [this.sessionPath ? `会话：${this.sessionPath}` : `会话：发送后写入当前书《案头资料/AI会话/${LIVE_SESSION_NAME}.md》`]; // v0.4.7+ 固定文件名（只有「清空对话」会把它改名归档）
+		const bits = [this.sessionPath ? `会话：${this.sessionPath}` : `会话：发送后写入当前书《案头资料/AI会话/${this.liveSessionName()}.md》`]; // v0.4.7+ 固定文件名（只有「清空对话」会把它改名归档）；v0.4.27+ 规划模式＝《故事流程规划.md》
 		if (entries) bits.push(`${String(entries)} 条${hasSummary ? "（含上下文摘要）" : ""} · 约 ${String(sessionChars(this.history))} 字`);
 		const cfg = this.cfgs[this.activeIdx] ?? {};
 		const explicitWin = chatContextWindow(cfg);
@@ -717,9 +783,32 @@ export class LlmChatView extends ItemView {
 		this.updateSessionLine();
 	}
 
-	/** v0.4.7+ 固定会话文件路径＝`<案头资料/AI会话>/当前对话.md`（面板每次只加载它；「清空对话」把它改名归档后原位重建） */
+	/** v0.4.7+ 固定会话文件路径＝`<案头资料/AI会话>/<liveSessionName()>.md`（面板每次只加载它；「清空对话」把它改名归档后原位重建）；
+	 *  v0.4.27+ 规划模式＝《故事流程规划.md》（与《当前对话.md》同目录同格式、互不干扰） */
 	private liveSessionPath(dir: string): string {
-		return `${dir}/${LIVE_SESSION_NAME}.md`;
+		return `${dir}/${this.liveSessionName()}.md`;
+	}
+
+	/** 当前模式的会话文件名（不含扩展名）：规划模式＝故事流程规划、普通＝当前对话 */
+	private liveSessionName(): string {
+		return this.planMode ? STORY_FLOW_SESSION_NAME : LIVE_SESSION_NAME;
+	}
+
+	/** 当前模式的归档前缀：规划模式「故事流程规划 」、普通「对话 」 */
+	private archivePrefix(): string {
+		return this.planMode ? STORY_FLOW_ARCHIVE_PREFIX : SESSION_ARCHIVE_PREFIX;
+	}
+
+	/** 当前模式的归档名（不含扩展名）：规划模式与 chat_session.archiveSessionName 同口径、仅前缀不同 */
+	private archiveName(createdAt: string, fallback: Date): string {
+		return this.planMode ? storyFlowArchiveName(createdAt, fallback) : archiveSessionName(createdAt, fallback);
+	}
+
+	/** 「重新加载对话」按钮悬停说明（随模式切换刷新，applyPlanModeUI 调） */
+	private sessionPickerTitle(): string {
+		const live = this.liveSessionName();
+		const arch = this.planMode ? "故事流程规划 年-月-日 时分" : "对话 年-月-日 时分";
+		return `列出当前书《案头资料/AI会话/》里的对话历史（《${live}.md》排最前），选中一个：\n· 它的内容变成新的《${live}.md》并在面板载入\n· 原来的《${live}.md》先改名归档为「${arch}.md」（空文件则直接删）\n选中《${live}.md》本身＝只从磁盘重读（手工编辑过它后生效）`;
 	}
 
 	/** 写会话文件的统一出口（每轮保存／「清空对话」新建空骨架共用）：内容＝摘要节（提示词轨状态）＋完整显示轨＋frontmatter（含 prompt_keep）；文件不存在＝ensureFolders＋create，存在＝modify */
@@ -760,7 +849,7 @@ export class LlmChatView extends ItemView {
 		if (!target) {
 			let latest: TFile | null = null;
 			for (const child of folder.children) {
-				if (child instanceof TFile && child.name.startsWith(SESSION_ARCHIVE_PREFIX) && child.name.endsWith(".md")) {
+				if (child instanceof TFile && child.name.startsWith(this.archivePrefix()) && child.name.endsWith(".md")) {
 					if (!latest || child.stat.mtime > latest.stat.mtime) latest = child;
 				}
 			}
@@ -769,7 +858,7 @@ export class LlmChatView extends ItemView {
 				await this.app.vault.rename(latest, livePath); // 旧版时间戳文件→固定名：内容原样搬迁，Obsidian 顺带改写指向它的链接
 				const after = this.app.vault.getAbstractFileByPath(livePath);
 				target = after instanceof TFile ? after : null;
-				if (target) new Notice(`已把最近一次会话文件改名为《${LIVE_SESSION_NAME}.md》：此后面板每次打开只加载它，只有「清空对话」会把它改名归档`, 8000);
+				if (target) new Notice(`已把最近一次会话文件改名为《${this.liveSessionName()}.md》：此后面板每次打开只加载它，只有「清空对话」会把它改名归档`, 8000);
 			} catch (e) {
 				this.setStatus(`迁移旧会话文件失败：${errMsg(e)}`, true);
 				return false;
@@ -795,7 +884,7 @@ export class LlmChatView extends ItemView {
 		const listed = await this.listSessionFiles(dir);
 		if (!listed.some((x) => !x.live)) {
 			if (await this.loadLiveSession()) this.updateSessionLine();
-			else this.setStatus(`没有可加载的对话文件（当前书《案头资料/AI会话/》下没有《${LIVE_SESSION_NAME}.md》，或当前无小说）`, true);
+			else this.setStatus(`没有可加载的对话文件（当前书《案头资料/AI会话/》下没有《${this.liveSessionName()}.md》，或当前无小说）`, true);
 			return;
 		}
 		new SessionPickerModal(this.app, listed, (p) => this.pickSessionFile(p, dir), () => this.updateSessionLine()).open();
@@ -811,7 +900,7 @@ export class LlmChatView extends ItemView {
 		for (const child of folder.children) {
 			if (!(child instanceof TFile) || !child.name.endsWith(".md")) continue;
 			const isLive = child.path === livePath;
-			if (!isLive && !child.name.startsWith(SESSION_ARCHIVE_PREFIX)) continue;
+			if (!isLive && !child.name.startsWith(this.archivePrefix())) continue;
 			let turns: SessionTurn[] = [];
 			let createdAt = "";
 			try {
@@ -821,7 +910,7 @@ export class LlmChatView extends ItemView {
 			} catch { /* 读/解析失败＝按无轮次展示，仍可选择 */ }
 			const chat = turns.filter((t) => t.role !== "summary");
 			const firstUser = (chat.find((t) => t.role === "user")?.content ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
-			const label = `${isLive ? `【当前】${LIVE_SESSION_NAME}` : child.name.replace(/\.md$/, "")} · ${String(chat.length)} 条对话`;
+			const label = `${isLive ? `【当前】${this.liveSessionName()}` : child.name.replace(/\.md$/, "")} · ${String(chat.length)} 条对话`;
 			const sub = `${createdAt ? `${createdAt} · ` : ""}约 ${String(sessionChars(chat))} 字${firstUser ? ` · ${firstUser}` : ""}`;
 			rows.push({ item: { path: child.path, label, sub }, live: isLive, ts: child.stat.mtime });
 		}
@@ -855,7 +944,7 @@ export class LlmChatView extends ItemView {
 			if (!turnCount && !body) await this.app.fileManager.trashFile(live); // v0.4.7+ 社区 lint：走回收站尊重用户删除偏好（不用 vault.delete）
 			else {
 				const parent = livePath.slice(0, livePath.lastIndexOf("/"));
-				const base = archiveSessionName(createdAt, new Date());
+				const base = this.archiveName(createdAt, new Date());
 				let target = `${parent}/${base}.md`;
 				for (let i = 2; this.app.vault.getAbstractFileByPath(target); i++) target = `${parent}/${base}-${String(i)}.md`;
 				try {
@@ -883,7 +972,7 @@ export class LlmChatView extends ItemView {
 		this.setStatus(
 			archived
 				? `已载入「${picked.name.replace(/\.md$/, "")}」：原当前对话归档为 ${archived.slice(archived.lastIndexOf("/") + 1)}`
-				: `已载入「${picked.name.replace(/\.md$/, "")}」为《${LIVE_SESSION_NAME}.md》`
+				: `已载入「${picked.name.replace(/\.md$/, "")}」为《${this.liveSessionName()}.md》`
 		);
 		if (!turns) this.setStatus("该历史文件里没有解析到对话轮次（面板显示为空）", true);
 		this.updateSessionLine();
@@ -925,14 +1014,17 @@ export class LlmChatView extends ItemView {
 	}
 
 	/** v0.4.18+ 当前选中模型的工具调用是否启用（判定收口在 plugin_config.resolveChatToolsMode：
-	 *  全局 settings.chat_tools 为默认，模型配置 chat_tools 为覆盖）＝面板内**唯一**读取点 */
+	 *  全局 settings.chat_tools 为默认，模型配置 chat_tools 为覆盖）＝面板内**唯一**读取点；
+	 *  v0.4.27+ 规划模式强制关（规划会话不走工具循环，工具定义白占预算且易让模型跑偏去读章写章） */
 	private chatToolsEnabled(): boolean {
+		if (this.planMode) return false;
 		return !!this.execTool && resolveChatToolsMode(this.getConf(), this.cfgs[this.activeIdx]) !== "off";
 	}
 
 	/** v0.4.18+ 会话状态行的工具调用状态标签：面板里直接看得到本轮会不会带全部工具定义
 	 *  （全局关／该模型覆盖关分开写明，省得为确认开关去翻设置页） */
 	private chatToolsLabel(): string {
+		if (this.planMode) return "工具：关（规划模式）";
 		if (!this.execTool) return "工具：不可用";
 		if (resolveChatToolsMode(null, this.cfgs[this.activeIdx]) === "off") return "工具：关（该模型）";
 		if (resolveChatToolsMode(this.getConf(), undefined) === "off") return "工具：关（全局）";
@@ -1071,6 +1163,68 @@ export class LlmChatView extends ItemView {
 		if (this.busy && this.ctrl) this.ctrl.abort();
 	}
 
+	/** v0.4.27+ 切换规划模式（按钮行「故事流程规划」/命令 story-flow-plan 经 main.ts 调到这里）：
+	 *  先把当前会话落盘（两种模式会话文件独立、互不干扰）→ 切模式 → 清内存双轨 → 接回新模式会话文件（无＝空面板、下一轮发送新建）→ 刷新 UI */
+	async setPlanMode(on: boolean): Promise<void> {
+		if (this.busy) {
+			new Notice("回复生成中，不能切换模式（可先「停止生成」）", 5000);
+			return;
+		}
+		if (on === this.planMode) return;
+		if (this.history.length) await this.saveSession(); // 切换前把旧模式会话落盘（saveSession 对空历史是 no-op；此时 planMode 还是旧值、写对文件）
+		this.planMode = on;
+		this.history = [];
+		this.promptTurns = [];
+		this.bodyEl.empty();
+		this.sessionPath = null;
+		this.sessionCreatedAt = "";
+		this.applyPlanModeUI();
+		await this.loadLiveSession(); // 接回新模式的会话文件（不存在＝保持空面板）
+		this.updateSessionLine();
+		this.setStatus(
+			on
+				? "已切换到故事流程规划模式：先给 AI 一次创作意图简报（题材/篇幅/一句话故事核心/可选自有设定），它按三阶段推进（事件线→事件链→全书脉络）；定稿后点「保存方案」写入《案头资料/故事流程.md》"
+				: "已切换回普通对话模式",
+		);
+		this.focusInputIfVisible();
+	}
+
+	/** 规划模式的 UI 切换（按钮文案/高亮、保存方案显隐、输入框占位与悬停说明、重新加载说明、提示词标签） */
+	private applyPlanModeUI(): void {
+		if (!this.built) return;
+		this.planBtn.setText(this.planMode ? "退出规划" : "故事流程规划");
+		this.planBtn.classList.toggle("is-active", this.planMode);
+		this.savePlanBtn.classList.toggle("is-hidden", !this.planMode);
+		this.inputEl.placeholder = this.planMode
+			? "规划模式 · 描述你的故事构想 · Enter 发送 · Shift+Enter 换行"
+			: "输入消息 · Enter 发送 · Shift+Enter 换行 · @ 引用文件";
+		this.inputEl.title = this.planMode
+			? "故事流程规划模式：与 AI 多轮协作规划全书故事流程（事件线/事件链/全书脉络），不写正文、不落具体章\n每轮自动注入书级资料（书籍信息/世界观/策划指南/人物关系/全书大纲/已存《故事流程.md》/时间线/伏笔）作既定事实\n你的自有设定是既定事实、AI 只补缺口不覆盖；不满意可说「换一批方向」\n会话固定写入《案头资料/AI会话/故事流程规划.md》（与普通对话的《当前对话.md》互不干扰）；「清空对话」归档旧规划从零开始\n定稿后点「保存方案」＝最新一版规划写入书级《案头资料/故事流程.md》（已存在弹覆盖确认）；《时间线.md》不自动更新——时间线由显式跑「生成时间线」重建\n想给某条故事线增加事件，直接说「扩展故事线 L-00X」：按 选线→收要素（事件名/目标/对人或事的影响/因果上游）→融合→增量定稿 四步协议对话完成\n方法论提示词可编辑＝SKILLS/系统提示词/故事流程规划/系统提示词.md"
+			: this.chatInputTitle;
+		this.reloadBtn.title = this.sessionPickerTitle();
+		void this.updateSpLabel();
+	}
+
+	/** 「保存方案」：取最新一条非空助手回复经 savePlanDoc（main.ts saveStoryFlowDoc：补 H1＋覆盖确认＋落盘＋打开文档）写入书级《案头资料/故事流程.md》；时间线不自动更新 */
+	private async onSavePlan(): Promise<void> {
+		if (this.busy) return;
+		const text = latestAssistantText(this.history);
+		if (!text) {
+			this.setStatus("还没有可保存的方案：请先让 AI 输出完整的《故事流程》定稿，再点「保存方案」", true);
+			return;
+		}
+		if (!this.savePlanDoc) {
+			this.setStatus("保存功能不可用（未注入保存执行器）", true);
+			return;
+		}
+		try {
+			const path = await this.savePlanDoc(text);
+			if (path) this.setStatus(`方案已保存到 ${path}（《时间线.md》未自动更新——需要时显式跑「生成时间线」，它会强制注入本故事流程作原料；大纲生成需在阶段 2 引用文档配置框添加「故事流程」）`);
+		} catch (e) {
+			this.setStatus(`保存方案失败：${errMsg(e)}`, true);
+		}
+	}
+
 	/** v0.4.7+ 「清空对话」＝换会话文件：先把当前会话文件改名归档（`对话 YYYY-MM-DD HHMM.md`，时间取 frontmatter `created_at`，撞名加 `-2`），
 	 *  再在原位新建空的《当前对话.md》记录新内容（无当前小说/目录不可用＝只清内存轨）。归档失败＝不新建空文件覆盖，保留原绑定并提示 */
 	private async clearChat(): Promise<void> {
@@ -1087,7 +1241,7 @@ export class LlmChatView extends ItemView {
 		if (cur instanceof TFile) {
 			// 归档就地放（在绑定文件所在目录）：会话可能属于另一本书（切书后绑定不变），不搬到当前书的 AI会话/
 			const parent = curPath.slice(0, curPath.lastIndexOf("/"));
-			const base = archiveSessionName(this.sessionCreatedAt, new Date());
+			const base = this.archiveName(this.sessionCreatedAt, new Date());
 			let target = `${parent}/${base}.md`;
 			for (let i = 2; this.app.vault.getAbstractFileByPath(target); i++) target = `${parent}/${base}-${String(i)}.md`;
 			try {
@@ -1110,12 +1264,12 @@ export class LlmChatView extends ItemView {
 				this.sessionPath = livePath;
 				this.sessionCreatedAt = now;
 			} catch (e) {
-				new Notice(`新建《${LIVE_SESSION_NAME}.md》失败：${errMsg(e)}（发送新消息时会自动重建）`, 8000);
+				new Notice(`新建《${this.liveSessionName()}.md》失败：${errMsg(e)}（发送新消息时会自动重建）`, 8000);
 			}
 		}
 		this.setStatus(
 			archived
-				? `对话已清空：原会话归档为 ${archived.slice(archived.lastIndexOf("/") + 1)}，新内容写入《${LIVE_SESSION_NAME}.md》`
+				? `对话已清空：原会话归档为 ${archived.slice(archived.lastIndexOf("/") + 1)}，新内容写入《${this.liveSessionName()}.md》`
 				: dir
 					? "对话已清空"
 					: "对话已清空（当前无小说：对话不落盘）",

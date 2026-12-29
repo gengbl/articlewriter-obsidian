@@ -22,8 +22,9 @@ export interface SessionMeta {
 	prompt_keep?: number;
 }
 
-/** 会话文件的章节标记：任何「## <名>」行都是段落边界——`我`/`助手`/`摘要（上下文压缩）` 为会话轮，
- *  其余 H2（人工加的注释标题等）视为边界但内容丢弃；正文逐字保留，读回时 trim 首尾空白 */
+/** 会话文件的章节标记：**仅** `## 我`/`## 助手`/`## 摘要（上下文压缩）` 三个已知标题是段落边界（v0.4.27+ 修正——
+ *  旧规则「任何 ## 行都是边界、未识别 H2 内容丢弃」会把回复正文里的 `## 小节` 标题（规划回复等满屏都是）连内容整段截掉）；
+ *  其余 H2（回复内的小节标题、人工加的注释标题等）一律视为当前轮的正文保留；正文逐字保留，读回时 trim 首尾空白 */
 const SECTION_RE = /^## (.+?)[^\S\r\n]*$/gm;
 export const SUMMARY_HEADER = "摘要（上下文压缩）";
 
@@ -54,7 +55,8 @@ export function formatSession(meta: SessionMeta, turns: SessionTurn[]): string {
 	return lines.join("\n");
 }
 
-/** 容错解析（人工编辑过的文件同样读）：无 frontmatter/无章节＝空会话；未识别的 H1/段落忽略 */
+/** 容错解析（人工编辑过的文件同样读）：无 frontmatter/无章节＝空会话；首个已知章节标题之前的内容（H1/段落/未识别 H2）忽略，
+ *  已知章节之间的一切（含回复正文里的 `##` 小节标题、人工注释）归当前轮正文 */
 export function parseSession(raw: string): { meta: Partial<SessionMeta>; turns: SessionTurn[] } {
 	const clean = raw.replace(/^\uFEFF/, "");
 	const meta: Partial<SessionMeta> = {};
@@ -73,17 +75,17 @@ export function parseSession(raw: string): { meta: Partial<SessionMeta>; turns: 
 		}
 	}
 	const turns: SessionTurn[] = [];
-	const marks: Array<{ idx: number; end: number; role: SessionTurn["role"] | null }> = [];
+	const marks: Array<{ idx: number; end: number; role: SessionTurn["role"] }> = [];
 	SECTION_RE.lastIndex = 0;
 	let m: RegExpExecArray | null;
 	while ((m = SECTION_RE.exec(body)) !== null) {
 		const name = m[1].trim();
 		const role = name === "我" ? "user" : name === "助手" ? "assistant" : name === SUMMARY_HEADER ? "summary" : null;
+		if (!role) continue; // v0.4.27+ 未识别 H2 不再是边界（回复内小节标题/人工注释随当前轮正文保留，防截断）
 		marks.push({ idx: m.index, end: m.index + m[0].length, role });
 	}
 	for (let i = 0; i < marks.length; i++) {
 		const mk = marks[i];
-		if (mk.role === null) continue; // 未识别 H2：段落边界、内容丢弃
 		const next = i + 1 < marks.length ? marks[i + 1].idx : body.length;
 		const content = body.slice(mk.end, next).trim();
 		if (content) turns.push({ role: mk.role, content });
@@ -202,11 +204,13 @@ export const LIVE_SESSION_NAME = "当前对话";
 /** 归档会话文件的前缀（＝旧式会话文件命名，也是「旧版遗留会话」的识别前缀） */
 export const SESSION_ARCHIVE_PREFIX = "对话 ";
 
-/** 「清空对话」归档名：由 frontmatter `created_at`（`YYYY-MM-DD HHMMSS`）前 16 字符推出 `对话 YYYY-MM-DD HHMM`；
- *  字段缺失/格式不符（旧文件、手工编辑过）回落按当前时刻 `sessionFileName(fallback)` */
-export function archiveSessionName(createdAt: string, fallback: Date): string {
+/** 「清空对话」归档名（**单一事实源**，v0.4.27+ 代码重用收口）：由 frontmatter `created_at`（`YYYY-MM-DD HHMMSS`）前 16 字符推出
+ *  `<prefix>YYYY-MM-DD HHMM`；字段缺失/格式不符（旧文件、手工编辑过）回落按当前时刻（`sessionTimeStamp` 前 15 字符，与 sessionFileName 同口径）。
+ *  prefix 缺省＝普通对话「对话 」；规划模式传 STORY_FLOW_ARCHIVE_PREFIX（story_flow.ts storyFlowArchiveName 委托到这里，不再各自实现） */
+export function archiveSessionName(createdAt: string, fallback: Date, prefix = SESSION_ARCHIVE_PREFIX): string {
 	const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2})(\d{2})/.exec(createdAt);
-	return m ? `对话 ${m[1]}-${m[2]}-${m[3]} ${m[4]}${m[5]}` : sessionFileName(fallback);
+	if (m) return `${prefix}${m[1]}-${m[2]}-${m[3]} ${m[4]}${m[5]}`;
+	return `${prefix}${sessionTimeStamp(fallback).slice(0, 15)}`;
 }
 
 /** 会话时间戳（frontmatter created_at/updated_at）：本地可读 `YYYY-MM-DD HHMMSS` */

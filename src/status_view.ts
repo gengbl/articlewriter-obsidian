@@ -175,6 +175,7 @@ export type StatusAction =
 	// v0.4.14+：以下 AI 类动作只在设置项「启用AI」（快照 `aiEnabled`）开启时才挂菜单；关闭时菜单不渲染这些项，一律走命令面板同名命令
 	| { kind: "vol-outline-generate"; story: string } // 「书稿」标题行右键「自动生成卷大纲…」：书级语义（无卷→按书级《大纲.md》声明自动建卷并逐卷生成；有卷→当前卷或选择器）
 	| { kind: "book-outline-generate"; story: string } // 「书稿」标题行右键「生成书籍大纲…」：AI 生成书级《大纲.md》——平铺逐章规划、有卷输出卷声明，两模式通用
+	| { kind: "story-flow-plan"; story: string } // 「书稿」标题行右键「AI规划故事流程…」：切到该书并打开 AI 故事流程规划面板（v0.4.27+，受 aiMenu 门控）
 	| { kind: "write-consecutive"; story: string; id?: string } // 「连续编写」：id=卷节点右键限该卷；缺省=「书稿」标题行右键全书语义
 	| { kind: "book-outline-to-volumes"; story: string } // 「书籍列表」标题行右键「从书级大纲生成卷…」：解析卷声明逐卷建卷并生成卷大纲（缺失卷自动创建、只补缺失章）
 	| { kind: "chapter-to-screenplay"; story: string; key: string } // 章节行右键「转成剧本…」：该章正文生成“原文件名+剧本.md”
@@ -641,6 +642,8 @@ export class StatusView extends ItemView {
 
 		const chBody = this.sectionHead(parent, `书稿（${String(d.chapters.length)}）`, `chapters:${d.storyName}`, (e) =>
 			this.showContextMenu(e, [
+				// v0.4.27+ AI 故事流程规划：切到该书并打开规划面板（事件线/事件链/全书脉络多轮协作；受设置项「启用AI」门控）
+				...(this.aiMenu ? [{ label: "AI规划故事流程…", run: () => this.runStatusAction({ kind: "story-flow-plan", story: d.storyName }) }] : []),
 				// 新建项随工作模式切换：无卷（平铺）书稿标题的新建=「新建章节…」（落书根），有卷=「新建卷…」
 				// v0.4.14+：AI 入口（生成书籍大纲／自动生成卷大纲／连续编写）按设置项「启用AI」条件挂载（关＝只走命令面板同名命令）
 				...(d.useVolumes === false
