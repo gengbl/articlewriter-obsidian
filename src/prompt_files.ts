@@ -47,7 +47,8 @@ export interface AssembledPrompt {
 	readonly text: string;
 }
 
-const joinBlocks = (blocks: PromptBlock[]): string =>
+/** 块串拼接（header＋text，块间空行）；v0.4.28+ 导出供规划模式资料筛选后重组（plan_relevance 产出块、main.ts 拼接） */
+export const joinBlocks = (blocks: PromptBlock[]): string =>
 	blocks.map((b) => (b.header ? `${b.header}\n${b.text}` : b.text)).join("\n\n");
 
 /** 文件起始标题行：MD 标题（#…）或纯文本「第N章/回」题行（对齐 prompts.stripHeading 口径） */

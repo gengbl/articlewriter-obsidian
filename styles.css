@@ -173,6 +173,18 @@
 .aw-chat-status {
 	min-height: 1.2em;
 	margin: 4px 0;
+	/* Obsidian 全局 user-select:none，可选中文本须显式 opt-in（同 .aw-chat-text 口径）：
+	   状态/错误行（含服务端拒绝长文案）要能选中复制 */
+	user-select: text;
+	cursor: text;
+}
+
+/* 其余状态/错误文案行同口径 opt-in：生成面板失败行、状态页错误行、保存警示——均需可复制 */
+.aw-gen-status,
+.aw-st-error,
+.aw-save-warn {
+	user-select: text;
+	cursor: text;
 }
 
 /* 保存到文件弹窗：目标已存在/是目录时的红色警示（空则隐藏） */

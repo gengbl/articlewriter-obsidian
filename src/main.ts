@@ -51,8 +51,9 @@ const TIMELINE_GEN_ISSUE_LABELS: Record<TimelineGenIssue, string> = {
 	fence: "小事件写在代码块里或「#」后没空格，时间线面板读不到",
 };
 import { requirementsFor, stagesFrom, type StageId, type StageRequirement } from "./pipeline";
-import { assemblePromptFiles, type AssembledPrompt, type PromptFileReader, type PromptSpec } from "./prompt_files";
+import { assemblePromptFiles, joinBlocks, type AssembledPrompt, type PromptFileReader, type PromptSpec } from "./prompt_files";
 import { detectChatAutoRefs } from "./chat_refs";
+import { filterPlanContextBlocks } from "./plan_relevance";
 import { CHAT_TOOLS, parseToolArgs, TOOL_RESULT_MAX_CHARS, READ_FILE_PAGE_CHARS, CHAT_WRITING_TOOLS, CHAT_GENERATION_TOOLS, resolveToolName, unknownToolHint, pickStringArg, pickNumberArg, pickStringArrayArg, pickLiteralEdits, normalizeDocName, normalizeFilePath, paginateFileText, DOC_NAME_ARG_KEYS, FILE_PATH_ARG_KEYS, LINE_START_ARG_KEYS, LINE_END_ARG_KEYS, SEARCH_KEYWORD_ARG_KEYS, SCOPE_ARG_KEYS, CHAPTER_NUM_ARG_KEYS, VOL_NAME_ARG_KEYS } from "./chat_tools";
 import { appendMdDoc, applyLiteralEdits, chatEditBackupDir, chatEditBlockReason, renderEditDiff, updateMdSection, type SectionMode } from "./doc_edit";
 import { applyCharacterMerge, cnToNum, collectSceneDescendants, deleteRelationshipBlock, deleteSceneBlock, DOC_SCOPE_WORDS, docLocationLabel, docRelPath, extractPlannedChapterCount, formatCharacterBlock, formatRelationshipBlock, formatTimelineBlock, insertSceneBlock, insertTimelineBlock, maxDeclaredVolumeNum, mergeBulletsIntoSection, mergeVolOutlineChapters, parseChapterSelection, parseCharacters, parseRelationships, parseScenes, parseTimelines, parseVolumeDeclarations, renameSceneBlock, renameSceneRefs, rewriteScenePosition, sliceVolOutlineChapters, splitList, splitOutlineByStructure, splitVolOutlineByChapter, stripComments, stripForeshadowMarks, timelineGenIssues, type TimelineGenIssue, timelineTimeText, updateRelationshipBlock, updateSceneBlock, updateTimelineBlock, upsertCharacterBlock, type CharacterMergeSource, type OutlineSplitBasis, type SceneBlockEdit, type SceneBlockInput, type TimelineEntry, type VolumeDeclaration, type VolumeInfo } from "./md_docs";
@@ -465,7 +466,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.retirePaletteCommands(); // v0.4.15+ 清掉老版本注册进 Ctrl+P 的其余 ArticleWriter 命令（白名单只剩「命令行」）
 		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
 
-		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw) => this.collectChatAutoRefBlocks(raw), (name, args) => this.chatExecTool(name, args), () => this.getStoryFlowPlanSystemPrompt(), (text) => this.saveStoryFlowDoc(text))); // 第 9/10 参＝v0.4.27+ 规划模式（方法论提示词＋保存方案）
+		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw, planMode) => this.collectChatAutoRefBlocks(raw, planMode), (name, args) => this.chatExecTool(name, args), (query, budget) => this.getStoryFlowPlanSystemPrompt(query, budget), (text) => this.saveStoryFlowDoc(text))); // 第 9/10 参＝v0.4.27+ 规划模式（方法论提示词＋保存方案）；v0.4.28+ 第 7 参加 planMode（规划模式跳过已被系统提示词覆盖的书级文档自动加载）、第 9 参加 query/budget（书级资料按本轮消息相关性筛选＋token 预算兜底）
 		this.registerView(GenProgressView.VIEW_TYPE, (leaf) => new GenProgressView(leaf)); // v0.1.4+：摘要延迟生成的工作过程面板（notifyGenProgress 驱动）
 		this.registerView(StatusView.VIEW_TYPE, (leaf) => new StatusView(leaf, () => this.getStatusSnapshot(), (name) => this.statusSwitchStory(name), (story, key) => this.statusActivateChapter(story, key), (a) => this.handleStatusAction(a), () => this.getStatusTyping(), () => this.endTypeSession())); // 第 6＝写字台「码字状态」Tab 数据源；第 7＝写字台打开/重开＝结束上次「本次写作」（下次敲字重新锚定）
 		this.registerView(DashboardView.VIEW_TYPE, (leaf) => new DashboardView(leaf, { getSnapshot: () => this.getStatusSnapshot(), getTyping: () => this.getStatusTyping(), getRelationship: () => this.getRelationshipSnapshot(), getScenes: (tl) => this.getSceneSnapshot(tl), getTimeline: (tl) => this.getTimelineSnapshot(tl), getTimelineDocs: (story) => this.manager.readTimelineDocs(story), getAtlasBundle: (story) => this.getAtlasBundle(story), storeAtlasBundle: (story, bundle) => this.storeAtlasBundle(story, bundle), getForeshadows: (story) => this.manager.loadForeshadows(story), setForeshadowDone: (story, chapterKey, index, done) => this.manager.setForeshadowDone(story, chapterKey, index, done), openForeshadow: () => void this.cmdOpenDoc("伏笔.md", FORESHADOW_TEMPLATE), openPanel: (kind) => { if (kind === "relationship") void this.openRelationshipPanel(); else if (kind === "scene") void this.openScenePanel(); else void this.openTimelinePanel(); }, openTimelineEvent: (name) => void this.openTimelineEventFlow(name), openRelationshipChar: (name) => void this.openRelationshipCharFlow(name), openScene: (sceneId, name) => void this.openSceneFlow(sceneId, name), openChapter: (key) => void this.openChapterFromDashboard(key), openCurrentChapter: () => void this.openCurrentChapterForWriting(), setDailyTarget: () => void this.cmdSetDailyWords(), setWritingPlan: () => void this.cmdSetWritingPlan(), setBookWords: () => void this.cmdSetBookWords(), wordsDriftCheck: (story) => void this.wordsDriftCheck(story) })); // v0.4.19+ 仪表盘：文档区自绘视图，数据与写字台同源（只读）；v0.4.23+ getScenes/getTimeline 收预读时间线文档参数＋getTimelineDocs＝一次刷新周期时间线只扫一遍（原两份快照各整读一遍）；getAtlasBundle/storeAtlasBundle＝v0.4.23+ 持久化缓存（首显命中＝四块直接渲染零读盘，未命中重算后回写）；后三项＝底部「事件 · 关系 · 场景」缩略图（与三面板同源快照）；openPanel＝单击缩略图卡片打开对应常驻面板（v0.4.24+ 应要求＝单击，原双击＝与行的单击定位不一致）；openTimelineEvent＝v0.4.21+ 单击事件缩略图里的某一条＝打开时间线面板并定位该条（复用场景面板跳事件的 openTimelineEventFlow）；openChapter＝v0.4.21+ 单击「体检」里点名的章（最短/最长/最薄/缺项）＝按章 key 打开该章正文；openCurrentChapter＝v0.4.21+ 单击「本章进度」横条打开当前章正文准备写作（旧的「写作进度」环块已删）；setDailyTarget＝v0.4.21+ 单击「每日额度」这一行＝弹设置日更额度输入（未设置＝空输入；已设置＝预填当前值，改数字或输 0 取消）；openRelationshipChar＝v0.4.21+ 单击「人物关系」列表里的某个人物＝打开人物关系面板并定位该人物（走 `RelationshipView.revealCharacter`，与事件行跳时间线同一套口径）；openScene＝v0.4.21+ 单击「场景」列表里的某个场景＝打开场景面板并定位那张卡片（走 `SceneView.revealScene`＝把卡片挪到视口中央＋闪烁、倍率不动；身份＝面板快照的 `row.id`＝同名场景跨层不误定位）；wordsDriftCheck＝v0.4.23+ 点「刷新」后台字数漂移自检（零读盘，需要时补扫并局部刷新）；setWritingPlan＝v0.4.23+ 单击「写作周期」长条＝弹设置写作周期输入（与命令 `set-writing-plan` 同一入口）
@@ -4522,13 +4523,15 @@ async cmdRenameChapterFile(): Promise<void> {
 	// ---------- v0.4.27+ AI 故事流程规划（story-flow-plan） ----------
 
 	/** 规划面板的书级资料块串（每轮发送时实时装配）：书籍信息/世界观/策划指南/书籍人物关系/全书大纲/时间线/伏笔/已存《故事流程.md》——
-	 *  经 assemblePromptFiles 读盘（缺失板块自动跳过、同文去重），作【书级资料 · 既定事实】注入系统提示词。无当前小说＝空串 */
-	private async storyFlowContextBlocks(): Promise<string> {
+	 *  经 assemblePromptFiles 读盘（缺失板块自动跳过、同文去重），作【书级资料 · 既定事实】注入系统提示词。无当前小说＝空串。
+	 *  v0.4.28+ 相关性筛选：query＝本轮用户消息原文（缺省＝不筛选、全量注入）；chapterTitles 供《标题》/章标题信号；
+	 *  budgetTokens＝资料段 token 预算（超限按分数从低到高丢条目）。返回 changed＝是否有条目被折叠进目录（导语据此说明）。 */
+	private async storyFlowContextBlocks(query?: string, budgetTokens?: number): Promise<{ text: string; changed: boolean }> {
 		const info = await this.getActiveStoryInfo();
-		if (!info) return "";
+		if (!info) return { text: "", changed: false };
 		const story = info.story;
 		const state = await this.manager.loadState(story);
-		if (!state) return "";
+		if (!state) return { text: "", changed: false };
 		const desk = this.manager.deskDocsPath(story);
 		const specs = [
 			{ text: bookInfoText(state.title, state.genre, state.writing_style), header: HDR_BOOK_INFO },
@@ -4541,7 +4544,15 @@ async cmdRenameChapterFile(): Promise<void> {
 			{ file: `${desk}/伏笔.md`, header: "【伏笔】", stripHeading: true },
 		];
 		const assembled = await assemblePromptFiles(this.promptReader(), specs);
-		return assembled.text;
+		const queryText = (query ?? "").trim();
+		if (!queryText) return { text: assembled.text, changed: false };
+		const titles: string[] = [];
+		for (const meta of Object.values(state.chapters ?? {})) {
+			const t = (meta.title ?? "").trim();
+			if (t.length >= 2) titles.push(t);
+		}
+		const filtered = filterPlanContextBlocks(assembled.blocks, queryText, titles, budgetTokens);
+		return { text: joinBlocks(filtered.blocks), changed: filtered.changed };
 	}
 
 	/** 「保存方案」落盘：最新一版规划文本（无 H1 时补「# <书名> · 故事流程」）写入书级《案头资料/故事流程.md》；
@@ -7207,8 +7218,11 @@ async cmdRenameChapterFile(): Promise<void> {
 
 	/** v0.4.6+ 对话「自然提及自动加载」：从用户原始输入 detectChatAutoRefs（识别规则见 src/chat_refs.ts），
 	 *  把提及的章节正文/卷大纲/内置文档读盘拼成 @ 引用同款「=== 标签 ===」块串，随本轮 user 消息注入上下文。
-	 *  无当前小说/无命中/任何读取失败＝返回空（不阻断发送）；labels＝状态行与气泡「自动加载：…」清单。 */
-	private async collectChatAutoRefBlocks(raw: string): Promise<{ text: string; labels: string[] }> {
+	 *  无当前小说/无命中/任何读取失败＝返回空（不阻断发送）；labels＝状态行与气泡「自动加载：…」清单。
+	 *  v0.4.28+ planMode＝规划模式：系统提示词每轮已注入书级资料（storyFlowContextBlocks，按消息相关性筛选），
+	 *  同名文档再自动加载＝纯重复（实测时间线被双份注入、单请求顶到 105k token 超窗）→ 跳过这五份文档键；
+	 *  章正文/卷大纲/故事状态不在系统提示词范围内，照常自动加载。 */
+	private async collectChatAutoRefBlocks(raw: string, planMode = false): Promise<{ text: string; labels: string[] }> {
 		const story = this.settings.lastStory?.trim();
 		if (!story || !raw.trim()) return { text: "", labels: [] };
 		try {
@@ -7274,6 +7288,11 @@ async cmdRenameChapterFile(): Promise<void> {
 				labels.push(`第${String(spec.nums[0])}卷《${vol.name}》大纲`);
 			}
 			// 内置文档（关键词命中或《文档名》提及）：复用 chatRefDocPairs 口径经装配器读取；故事状态＝格式化摘要而非原文件
+			// v0.4.28+ 规划模式：五份书级文档已由系统提示词注入（筛选后），自动加载跳过＝防双份（见方法头注）
+			if (planMode) {
+				const covered = new Set(["worldview", "timeline", "book_outline", "planning_guide", "book_relations"]);
+				for (const k of covered) wantDocs.delete(k);
+			}
 			const stateText = this.storyStateSnapshot(state, volMap);
 			const pairs = [...(await this.chatRefDocPairs(story, state)), { key: "story_state", spec: { text: stateText, header: "【故事状态】" } }];
 			const selected = pairs.filter((p) => wantDocs.has(p.key)).map((p) => p.spec);
@@ -8245,13 +8264,18 @@ async cmdRenameChapterFile(): Promise<void> {
 
 	/** v0.4.27+ 规划模式系统提示词（LlmChatView 经构造第 9 参注入）：方法论（TASK_PROMPTS「故事流程规划/系统提示词」，
 	 *  播种 SKILLS/系统提示词/故事流程规划/系统提示词.md 盘上可编辑）＋书级资料既定事实（storyFlowContextBlocks 实时装配、缺失板块跳过）。
-	 *  无当前小说＝只带方法论（会话也不落盘，与对话面板纯问答同口径） */
-	private async getStoryFlowPlanSystemPrompt(): Promise<{ text: string; hasStory: boolean }> {
+	 *  无当前小说＝只带方法论（会话也不落盘，与对话面板纯问答同口径）。
+	 *  v0.4.28+ query＝本轮用户消息原文（缺省＝书级资料全量注入，updateSpLabel 用）；budgetTokens＝资料段 token 预算（面板按窗口/历史算出）；
+	 *  filtered＝书级资料确有筛选（导语说明＋面板状态行「资料已筛选」用） */
+	private async getStoryFlowPlanSystemPrompt(query?: string, budgetTokens?: number): Promise<{ text: string; hasStory: boolean; filtered?: boolean }> {
 		const info = await this.getActiveStoryInfo();
 		let text = pt("故事流程规划/系统提示词");
-		const blocks = await this.storyFlowContextBlocks();
-		if (blocks.trim()) text += `\n\n以下是当前小说的书级资料，作为既定事实（规划不得违背它们；只补缺口、不覆盖已有设定）：\n\n${blocks}`;
-		return { text, hasStory: !!info };
+		const { text: blocks, changed } = await this.storyFlowContextBlocks(query, budgetTokens);
+		if (blocks.trim()) {
+			const note = changed ? "。本轮资料已按你的消息相关性筛选：未展示的条目以目录列在所属板块末尾，需要哪条的完整内容就在后续消息里指明条目名" : "";
+			text += `\n\n以下是当前小说的书级资料，作为既定事实（规划不得违背它们；只补缺口、不覆盖已有设定）${note}：\n\n${blocks}`;
+		}
+		return { text, hasStory: !!info, filtered: changed };
 	}
 
 	/**

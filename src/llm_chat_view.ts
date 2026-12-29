@@ -101,12 +101,15 @@ export class LlmChatView extends ItemView {
 	private setActiveModel?: (name: string) => void | Promise<void>;
 	/** v0.4.6+ 会话目录（由 main.ts 注入）：当前书《案头资料/AI会话》；无当前小说返回 ""（纯问答不落盘） */
 	private getChatSessionDir?: () => Promise<string>;
-	/** v0.4.6+ 自然提及自动加载（由 main.ts 注入）：从原始输入识别章节/卷/内置文档提及并读盘成「=== 标签 ===」块串；无命中/无书返回空 */
-	private getAutoRefBlocks?: (raw: string) => Promise<{ text: string; labels: string[] }>;
+	/** v0.4.6+ 自然提及自动加载（由 main.ts 注入）：从原始输入识别章节/卷/内置文档提及并读盘成「=== 标签 ===」块串；无命中/无书返回空。
+	 *  v0.4.28+ planMode＝规划模式：main.ts 跳过已被系统提示词覆盖的书级文档（防双份注入） */
+	private getAutoRefBlocks?: (raw: string, planMode?: boolean) => Promise<{ text: string; labels: string[] }>;
 	/** v0.4.6+ 工具调用执行器（由 main.ts 注入 chatExecTool）：模型返回 tool_calls 时面板转交执行并把结果续轮回灌（工具定义见 src/chat_tools.ts） */
 	private execTool?: (name: string, argsJson: string) => Promise<string>;
-	/** v0.4.27+ 规划模式系统提示词（由 main.ts 注入 getStoryFlowPlanSystemPrompt）：方法论＋书级资料既定事实；缺省＝规划模式不可用（按钮隐藏） */
-	private getPlanSystemPrompt?: () => Promise<{ text: string; hasStory: boolean }>;
+	/** v0.4.27+ 规划模式系统提示词（由 main.ts 注入 getStoryFlowPlanSystemPrompt）：方法论＋书级资料既定事实；缺省＝规划模式不可用（按钮隐藏）。
+	 *  v0.4.28+ query＝本轮用户消息原文（书级资料按它做相关性筛选）、budgetTokens＝资料段 token 预算（planPromptBudget 算出；窗口未知＝undefined 不兜底）；
+	 *  返回 filtered＝资料确有筛选（状态行提示用） */
+	private getPlanSystemPrompt?: (query?: string, budgetTokens?: number) => Promise<{ text: string; hasStory: boolean; filtered?: boolean }>;
 	/** v0.4.27+ 「保存方案」执行器（由 main.ts 注入 saveStoryFlowDoc）：最新一版规划文本落盘书级《案头资料/故事流程.md》；返回落盘路径、取消＝null */
 	private savePlanDoc?: (text: string) => Promise<string | null>;
 	/** v0.4.27+ 规划模式开关（按钮行「故事流程规划」/命令 story-flow-plan 触发）：开＝会话文件/系统提示词/工具与压缩策略全切换到规划口径 */
@@ -123,9 +126,9 @@ export class LlmChatView extends ItemView {
 		getActiveStory?: () => Promise<{ story: string; chapterNum: number; chapterTitle: string } | null>,
 		setActiveModel?: (name: string) => void | Promise<void>,
 		getChatSessionDir?: () => Promise<string>,
-		getAutoRefBlocks?: (raw: string) => Promise<{ text: string; labels: string[] }>,
+		getAutoRefBlocks?: (raw: string, planMode?: boolean) => Promise<{ text: string; labels: string[] }>,
 		execTool?: (name: string, argsJson: string) => Promise<string>,
-		getPlanSystemPrompt?: () => Promise<{ text: string; hasStory: boolean }>,
+		getPlanSystemPrompt?: (query?: string, budgetTokens?: number) => Promise<{ text: string; hasStory: boolean; filtered?: boolean }>,
 		savePlanDoc?: (text: string) => Promise<string | null>
 	) {
 		super(leaf);
@@ -301,7 +304,8 @@ export class LlmChatView extends ItemView {
 		}
 	}
 
-	/** 刷新「提示词」来源标签：与发送时同一套组装逻辑（普通＝getChatSystemPrompt／规划＝getStoryFlowPlanSystemPrompt）；切书后上下文有无/大小会变化，故也随 notifyContextChanged 刷新 */
+	/** 刷新「提示词」来源标签：与发送时同一套组装逻辑（普通＝getChatSystemPrompt／规划＝getStoryFlowPlanSystemPrompt）；切书后上下文有无/大小会变化，故也随 notifyContextChanged 刷新。
+	 *  v0.4.28+ 规划模式无参调用＝书级资料**未筛选**全量大小（发送时才按本轮消息筛选，实际注入量只会更小） */
 	async updateSpLabel(): Promise<void> {
 		if (!this.built) return;
 		const provider = this.planMode ? this.getPlanSystemPrompt : this.getSystemPrompt;
@@ -310,7 +314,7 @@ export class LlmChatView extends ItemView {
 			const sp = await provider();
 			this.spLabelEl.setText(
 				this.planMode
-					? `提示词：故事流程规划方法论${sp.hasStory ? "+书级资料（既定事实）" : "（未激活小说：无书级资料）"}（约 ${Math.round(sp.text.length / 1000)}k 字）`
+					? `提示词：故事流程规划方法论${sp.hasStory ? "+书级资料（既定事实，发送时按消息相关性自动筛选）" : "（未激活小说：无书级资料）"}（全量约 ${Math.round(sp.text.length / 1000)}k 字）`
 					: `提示词：助手身份${sp.hasStory ? "+当前小说上下文" : ""}（约 ${Math.round(sp.text.length / 1000)}k 字）`,
 			);
 		} catch {
@@ -530,31 +534,41 @@ export class LlmChatView extends ItemView {
 			this.setStatus(`未找到 LLM 配置：请在 Obsidian 设置 → ${PLUGIN_LABEL} 的「LLM 模型配置」区填写`, true);
 			return;
 		}
-		// 对话专用系统提示词（对齐 CLI _chat_reply），前置到本轮请求（失败不阻断对话，仅降级为模型默认行为）；
-		// v0.4.27+ 规划模式换规划方法论＋书级资料（getPlanSystemPrompt，main.ts 注入）
-		let sysBase = "";
-		const sysProvider = this.planMode ? this.getPlanSystemPrompt : this.getSystemPrompt;
-		if (sysProvider) {
-			try {
-				sysBase = (await sysProvider())?.text ?? "";
-			} catch (e) {
-				this.setStatus(`警告：对话提示词加载失败（${errMsg(e)}），本轮按模型默认行为回答`, true);
-			}
-		}
 		// 内联展开消息里的 @ 引用：token 原位替换为指定行的实际内容片段（历史/气泡/请求都用替换后文本，模型直接看到原文）
 		const refs = await this.resolveRefs(text);
 		if (refs.missing.length) this.setStatus(`引用文件不存在：${refs.missing.join("、")}`, true);
 		// v0.4.6+ 自然提及自动加载：输入里提到「第N章/第N卷/《标题》/故事状态/人物关系/时间线/世界观/大纲/策划指南」等
-		// → main.ts 读盘拼同款「=== 标签 ===」块，追加进本轮 user 消息（识别见 src/chat_refs.ts；失败/无命中静默跳过、不阻断发送）
+		// → main.ts 读盘拼同款「=== 标签 ===」块，追加进本轮 user 消息（识别见 src/chat_refs.ts；失败/无命中静默跳过、不阻断发送）。
+		// v0.4.28+ 规划模式传 planMode：main.ts 跳过已被系统提示词注入的书级文档（防双份，见 collectChatAutoRefBlocks）
 		let pending = refs.expanded;
 		let autoLabels: string[] = [];
 		if (this.getAutoRefBlocks) {
 			try {
-				const auto = await this.getAutoRefBlocks(text);
+				const auto = await this.getAutoRefBlocks(text, this.planMode);
 				if (auto.text.trim()) pending = `${refs.expanded}\n${auto.text.trim()}`;
 				autoLabels = auto.labels;
 			} catch (e) {
 				this.setStatus(`自动加载检查失败（${errMsg(e)}），本轮按未自动加载发送`, true);
+			}
+		}
+		// 对话专用系统提示词（对齐 CLI _chat_reply），前置到本轮请求（失败不阻断对话，仅降级为模型默认行为）；
+		// v0.4.27+ 规划模式换规划方法论＋书级资料（getPlanSystemPrompt，main.ts 注入）。
+		// v0.4.28+ 规划模式在本轮消息（pending）确定后才取提示词：书级资料按消息原文做相关性筛选＋token 预算兜底（planPromptBudget），保证请求装得进窗口
+		let sysBase = "";
+		let planFiltered = false; // 书级资料确有筛选（状态行提示「资料已筛选」）
+		if (this.planMode && this.getPlanSystemPrompt) {
+			try {
+				const sp = await this.getPlanSystemPrompt(text, this.planPromptBudget(cfg, pending));
+				sysBase = sp?.text ?? "";
+				planFiltered = !!sp?.filtered;
+			} catch (e) {
+				this.setStatus(`警告：规划提示词加载失败（${errMsg(e)}），本轮按模型默认行为回答`, true);
+			}
+		} else if (this.getSystemPrompt) {
+			try {
+				sysBase = (await this.getSystemPrompt())?.text ?? "";
+			} catch (e) {
+				this.setStatus(`警告：对话提示词加载失败（${errMsg(e)}），本轮按模型默认行为回答`, true);
 			}
 		}
 		// v0.4.6+ 发送前自动压缩：完整预算＝系统提示词（含摘要块/工具规则）＋历史 user/assistant 轮＋本轮展开文本＋工具定义＋单轮工具结果预留＋回复预留；
@@ -573,7 +587,8 @@ export class LlmChatView extends ItemView {
 		this.addMessage("user", autoLabels.length ? `${text}\n〔自动加载：${autoLabels.join("、")}〕` : text); // 气泡回显原始输入（保留 @ 引用标记不显示替换结果；自动加载只列清单）
 		this.inputEl.value = "";
 		this.hideRefPopup();
-		this.setStatus(`${autoWarn}${sysContent ? `正在回复（${cfg.name || "?"}）· 已注入助手提示词${autoLabels.length ? ` · 自动加载 ${String(autoLabels.length)} 项` : ""} …` : `正在回复（${cfg.name || "?"}）· 未携带提示词${autoLabels.length ? ` · 自动加载 ${String(autoLabels.length)} 项` : ""} …`}`);
+		const filterNote = planFiltered ? " · 书级资料已按消息筛选" : ""; // v0.4.28+ 规划模式资料相关性筛选生效时提示
+		this.setStatus(`${autoWarn}${sysContent ? `正在回复（${cfg.name || "?"}）· 已注入助手提示词${autoLabels.length ? ` · 自动加载 ${String(autoLabels.length)} 项` : ""}${filterNote} …` : `正在回复（${cfg.name || "?"}）· 未携带提示词${autoLabels.length ? ` · 自动加载 ${String(autoLabels.length)} 项` : ""}${filterNote} …`}`);
 		this.setBusy(true);
 		this.ctrl = new AbortController();
 		const el = this.addMessage("assistant", "");
@@ -1057,6 +1072,17 @@ export class LlmChatView extends ItemView {
 	 *  工具定义与单轮工具结果上限作为额外开销计入，避免工具轮把请求顶出窗口；开销按窗口 1/6 封顶。 */
 	private promptBudgetTokens(base: string, pendingUser: string, win?: number): number {
 		return estimatePromptTokens(this.composeSystemPrompt(base), this.promptTurns, pendingUser, this.toolOverheadTokens(win)); // v0.4.7+ 预算按提示词轨估算（显示轨不占模型预算）
+	}
+
+	/** v0.4.28+ 规划模式书级资料段的 token 预算（getPlanSystemPrompt 第 2 参）：窗口 − 回复预留 − 历史＋本轮消息估算 − 5% 安全边际；
+	 *  规划模式工具恒关（toolOverheadTokens＝0）、也不走自动压缩，预算就是资料筛选/丢弃的唯一闸门。
+	 *  窗口未知（context_window 未填且模型名无 NNK 后缀）＝返回 undefined 不做预算兜底（只做相关性筛选；建议设置页给该模型填 context_window）。 */
+	private planPromptBudget(cfg: LlmConfigDoc, pendingUser: string): number | undefined {
+		const win = chatContextWindow(cfg);
+		if (win == null) return undefined;
+		const reserve = this.replyReserveTokens(cfg.max_tokens, win);
+		const used = estimatePromptTokens("", this.promptTurns, pendingUser, this.toolOverheadTokens(win));
+		return Math.floor(win * 0.95) - reserve - used; // 可为负＝资料全丢也装不下（筛选模块尽力而为，前言/小块不丢）
 	}
 
 	/** v0.4.6+ 发送前自动压缩：完整预算 ≥ 窗口 × chat_compress_ratio%（缺省 75，0＝关闭）时压一轮；
