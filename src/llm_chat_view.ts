@@ -34,7 +34,18 @@ import {
 	splitCompressWindow,
 } from "./chat_session";
 // v0.4.27+ 故事流程规划模式（面板内切换、不另设面板）：独立会话文件名/归档前缀/历史窗口化/最新助手回复提取（纯模块 src/story_flow.ts）
-import { latestAssistantText, STORY_FLOW_ARCHIVE_PREFIX, STORY_FLOW_SESSION_NAME, storyFlowArchiveName, windowHistory } from "./story_flow";
+import { latestAssistantText, STORY_FLOW_ARCHIVE_PREFIX, STORY_FLOW_SESSION_NAME, storyFlowArchiveName, wantsPlanAutoSave, windowHistory } from "./story_flow";
+import { detectStoryFlowSaveMode, splitPlanOutput } from "./storyline_docs";
+import { appendPendingTensionIssues, formatPlanTensionIssues, scanPlanTension } from "./plan_tension";
+
+// v0.4.37+ 流式稳健性两常量组（实测 12-30 卡死事故：本地模型 305 tok/s 高速流＋请求排队 11 分钟无响应，
+// 渲染进程主线程被逐 chunk 的 DOM 写＋强制同步布局打满 26 分钟、流事件饿死、回复没接完）：
+// ①气泡渲染节流＝流式期间 ~10fps 合并刷新（视觉无差别、主线程负载降一个数量级）；
+// ②流空闲看门狗＝「正在回复」下长时间收不到任何 chunk 自动 abort＋状态行提示（防静默挂死等到天荒地老）。
+const STREAM_RENDER_THROTTLE_MS = 100;
+// 首 chunk 宽限更长：请求排队＋大提示词 prefill 可以很慢（实测排队 11 分钟才见首个生成动作）；chunk 间收紧＝正常流每 token 都有 chunk
+const STREAM_FIRST_CHUNK_GRACE_MS = 300_000;
+const STREAM_IDLE_MS = 90_000;
 
 // 自动压缩预算的额外开销：工具定义按实际 JSON 估算；单轮工具结果按上限字符数保守预留（中文≈1 token/字）。
 // 工具结果会随工具轮追加进 messages，发送前预算必须为它留出空间。
@@ -246,7 +257,7 @@ export class LlmChatView extends ItemView {
 		this.clearBtn = btns.createEl("button", { text: "清空对话" });
 		this.clearBtn.addEventListener("click", () => void this.clearChat()); // v0.4.7+ 清空＝异步换文件（归档旧会话＋新建空《当前对话.md》）
 		this.savePlanBtn = btns.createEl("button", { cls: "aw-chat-saveplan", text: "保存方案" });
-		this.savePlanBtn.title = "把面板里最新一版规划（最后一条助手回复）写入书级《案头资料/故事流程.md》；已存在会弹覆盖确认。\n保存后不自动更新《时间线.md》——时间线由用户显式跑「生成时间线」重建（该命令强制注入本文档作事件依据，文件存在即生效，v0.4.27+）；策划指南经时间线间接参与；大纲生成仍需在阶段 2「书籍大纲和卷级大纲生成」的引用文档配置框添加「故事流程」";
+		this.savePlanBtn.title = "把面板里最新一版规划（最后一条助手回复）写入书级《案头资料/故事流程.md》；已存在会弹覆盖确认。\nv0.4.34+ 对话里提出「保存/写入到文件/落盘」等要求时，该条回复下方会出现「保存本条回复」按钮，点它即按本流程保存这条回复。\n保存后不自动更新《时间线.md》——时间线由用户显式跑「生成时间线」重建（该命令强制注入本文档作事件依据，文件存在即生效，v0.4.27+）；策划指南经时间线间接参与；大纲生成仍需在阶段 2「书籍大纲和卷级大纲生成」的引用文档配置框添加「故事流程」";
 		this.savePlanBtn.addEventListener("click", () => void this.onSavePlan());
 		this.savePlanBtn.classList.add("is-hidden"); // 仅规划模式显示（applyPlanModeUI 切换）
 		this.sendBtn = btns.createEl("button", { cls: "aw-chat-send", text: "发送" });
@@ -603,22 +614,56 @@ export class LlmChatView extends ItemView {
 		let truncRounds = 0; // v0.4.7+ finish_reason=length 的自动续写次数
 		let finishReason: string | null; // 当前流最后给出的结束原因：length＝被 max_tokens 截断（每轮循环开头先复位＝不依赖初值）
 		let truncWarn = ""; // 自动续写达到上限仍被截断时，保留到 finally 显示
+		let planTensionRetried = false; // v0.4.30+ 规划模式张力结构闸门：已自动修正一轮（只许一轮，仍不达标转软处理）
+		let planWarn = ""; // v0.4.30+ 修正一轮后仍有未达标项：保留到 finally 状态行显示（不阻断）
 		let histTrimmed = false; // v0.4.7+ 碎片自愈第二级：本轮请求已裁过早期历史（防反复裁剪）
 		let nudged = false; // 模型只输出「行动宣告」没发 tool_calls 时自动催办一次（治「我先看一下…就停下」）
 		const combinedText = (): string => [answerAll, full].filter((s) => s.trim()).join("\n"); // 工具轮/截断续写轮的已输出段合并
-		const renderBubble = (): void => {
+		// v0.4.37+ 渲染节流：流式 chunk 不再逐条写 DOM（高速流下每 chunk 一次强制同步布局＝主线程打满根因），~10fps 合并刷新；
+		// 气泡被移除（中断路径）后到期的刷新直接跳过，不写已脱离文档的节点
+		let renderPending = false;
+		let streamDone = false; // v0.4.41+ 流结束标记：finally 里置真后到期的节流刷新直接跳过——防最后一个 chunk 排定的刷新在 renderAssistantMarkdown 之后触发、把格式化结果覆盖回纯文本（textContent 重设＝换行全塌成一段）
+		const renderBubbleNow = (): void => {
+			renderPending = false;
+			if (!el.isConnected || streamDone) return;
 			el.textContent = combinedText();
 			this.bodyEl.scrollTop = this.bodyEl.scrollHeight;
+		};
+		const renderBubble = (): void => {
+			if (renderPending) return;
+			renderPending = true;
+			window.setTimeout(renderBubbleNow, STREAM_RENDER_THROTTLE_MS);
+		};
+		// v0.4.37+ 流空闲看门狗：每轮 chatStream 发起前 arm 首 chunk 宽限、每收一个 chunk 重置为 chunk 间间隔；
+		// 到期＝服务无响应（排队/prefill 卡死/连接半死），abort 本轮＋状态行提示（与「停止生成」同路径进 catch）；
+		// 流轮结束（拿到 tool_calls 或最终回答）即 disarm——工具执行/本地计算期间不流式、不该被看门狗误杀
+		let idleTimer: number | null = null;
+		let idleAborted = false;
+		const disarmIdleWatchdog = (): void => {
+			if (idleTimer != null) {
+				window.clearTimeout(idleTimer);
+				idleTimer = null;
+			}
+		};
+		const armIdleWatchdog = (ms: number): void => {
+			disarmIdleWatchdog();
+			idleTimer = window.setTimeout(() => {
+				idleAborted = true;
+				this.setStatus(`服务无响应：${String(Math.round(ms / 1000))} 秒没收到任何内容，已自动停止——请检查模型服务后重发`, true);
+				this.ctrl?.abort();
+			}, ms);
 		};
 		try {
 			for (;;) {
 				let toolCalls: ChatToolCall[] = [];
 				full = "";
 				finishReason = null;
+				armIdleWatchdog(STREAM_FIRST_CHUNK_GRACE_MS); // v0.4.37+ 每轮请求重新计首 chunk 宽限（重试/续写/修正轮都是新请求）
 				try {
 					full = await chatStream(cfg, messages, (d) => {
 						full += d;
 						renderBubble();
+						armIdleWatchdog(STREAM_IDLE_MS); // 收到 chunk＝服务活着，重置为 chunk 间间隔
 					}, toolsDropped ? undefined : { tools: CHAT_TOOLS_PAYLOAD }, this.ctrl.signal, undefined, (r) => {
 						finishReason = r; // v0.4.7+ 记录 finish_reason：length＝输出被 max_tokens 截断
 					}, undefined, (cs) => {
@@ -636,6 +681,7 @@ export class LlmChatView extends ItemView {
 					}
 					throw e;
 				}
+				disarmIdleWatchdog(); // 流轮结束（工具轮或最终回答）＝解除看门狗：后续工具执行/本地计算不流式，不该误杀
 				if (!toolCalls.length) {
 					// v0.4.7+ 小模型输出崩溃＝回复只剩极短碎片（非 max_tokens 截断）：①带 tools 先去 tools 重发；②已不带 tools 则裁掉最旧历史（仅本轮请求、history 不动）重发；③仍碎则保留输出并给出诊断
 					const frag = full.trim() && full.trim().length < 120 && finishReason !== "length" && finishReason !== "max_tokens" && !toolCalls.length;
@@ -681,6 +727,26 @@ export class LlmChatView extends ItemView {
 						this.setStatus("模型宣告了操作但未发起工具调用，已催办续轮…", true);
 						continue;
 					}
+					// v0.4.30+ 规划模式张力结构闸门：定稿全文（保存模式＝full）→ 确定性扫描（plan_tension.scanPlanTension：
+					// 张力曲线峰数/高潮位置、升级三层级＋重大反转、事件代价/阻力非空、暗线揭示节点、交汇线双向对称）。
+					// 命中 → 发修正注记自动修正一轮（同截断续写轮的请求结构：原稿进 messages 作 assistant 轮；
+					// 气泡与会话历史只留修正后定稿——不把原稿并进 answerAll，防「保存方案」把两版定稿叠存）；
+					// 一轮后仍不达标 → 软处理（状态行警告、不阻断；剩余未达标项在「保存方案」时程序追加进「待确认清单」，见 onSavePlan）。
+					const planDraft = combinedText();
+					if (this.planMode && planDraft.trim() && detectStoryFlowSaveMode(splitPlanOutput(planDraft)) === "full") {
+						const issues = scanPlanTension(planDraft);
+						if (issues.length && !planTensionRetried) {
+							planTensionRetried = true;
+							messages.push({ role: "assistant", content: planDraft });
+							messages.push({ role: "user", content: ptT("故事流程规划/张力修正注记", { issues: formatPlanTensionIssues(issues) }) });
+							this.setStatus(`张力结构检查发现 ${String(issues.length)} 项未达标，已发修正注记、自动修正一轮…`);
+							continue;
+						}
+						if (issues.length && planTensionRetried && !planWarn) {
+							planWarn = `张力结构检查仍有 ${String(issues.length)} 项未达标（已自动修正一轮、不阻断保存）：「保存方案」时会把它们追加进文档「待确认清单」，请人工确认或让 AI 重新规划`;
+							new Notice(planWarn, 12000);
+						}
+					}
 					break;
 				}
 				toolRounds++;
@@ -717,7 +783,11 @@ export class LlmChatView extends ItemView {
 			const msg = describeLlmError(e); // 带底层 cause/code/HTTP 状态，便于区分连接被拒、超时与 4xx
 			const soFar = combinedText();
 			if (aborted) {
-				if (!soFar.trim()) el.parentElement?.remove(); // 空的中断轮次不留痕
+				if (idleAborted) {
+					// v0.4.37+ 看门狗中止：状态行已由看门狗设好（服务无响应提示），不覆盖；空轮次不留痕
+					if (!soFar.trim()) el.parentElement?.remove();
+					else failed = true;
+				} else if (!soFar.trim()) el.parentElement?.remove(); // 空的中断轮次不留痕
 				else { failed = true; this.setStatus("已停止生成"); }
 			} else if (msg.includes("输出为空") || msg.includes("未返回内容")) {
 				if (!soFar.trim()) {
@@ -732,7 +802,9 @@ export class LlmChatView extends ItemView {
 				{ failed = true; this.setStatus(`请求失败：${msg}`, true); }
 			}
 		} finally {
-			if (!failed) this.setStatus(truncWarn, !!truncWarn); // 正常完成回空闲态；截断续写达上限则保留警告
+			disarmIdleWatchdog(); // v0.4.37+ 兜底：异常路径绕过循环内 disarm 时这里清掉，防残留定时器在轮次结束后误 abort
+			streamDone = true; // v0.4.41+ 先作废到期的节流刷新，再切 Markdown 格式化（顺序要紧：否则末尾一次刷新会把格式化覆盖回纯文本）
+			if (!failed) this.setStatus(planWarn || truncWarn, !!(planWarn || truncWarn)); // 正常完成回空闲态；截断续写达上限/张力结构修正后仍不达标则保留警告
 			const finalText = combinedText();
 			if (finalText.trim() && el.parentElement !== null) {
 				this.history.push({ role: "assistant", content: finalText });
@@ -744,7 +816,22 @@ export class LlmChatView extends ItemView {
 			void this.updateCtxLine(); // 每轮后同步小说/章节行与提示词来源（期间可能执行过写作命令）
 			void this.updateSpLabel();
 			this.updateSessionLine();
+			// v0.4.34+ 本轮用户消息含「保存/写入到文件/落盘」等意图＝**不自动落盘**，改在该条回复气泡下挂「保存本条回复」按钮
+			// （story_flow.wantsPlanAutoSave 判定；点击＝经 savePlanText 走与「保存方案」同款流程：张力检查兜底＋ConfirmModal 列文件确认＋写入）。
+			// 按钮是瞬态 UI（不进 history/会话文件）：重开面板后消失，仍可点底部「保存方案」
+			if (this.planMode && !failed && finalText.trim() && wantsPlanAutoSave(text) && el.parentElement) {
+				this.addInlineSaveButton(el.parentElement, finalText);
+			}
 		}
+	}
+
+	/** v0.4.34+ 气泡内「保存」按钮：挂在助手气泡 wrap（.aw-chat-msg）尾部、正文下方；幂等（已有按钮不重复挂）。
+	 *  点击＝把**这条回复**（非「最新回复」——按钮绑定生成时的 finalText）经 savePlanText 保存：确认弹窗列全部将写文件、取消＝一字不动 */
+	private addInlineSaveButton(wrap: HTMLElement, replyText: string): void {
+		if (wrap.querySelector(".aw-chat-saveinline")) return;
+		const btn = wrap.createEl("button", { cls: "aw-chat-saveinline", text: "保存本条回复" });
+		btn.title = "把这条回复按「保存方案」流程写入书级《案头资料/故事流程.md》：含人物章/定稿标记时按人拆分《事件线/<人名>.md》＋主文档；\n写盘前确认弹窗列出全部将写文件（取消＝一字不动）；《时间线.md》不自动更新";
+		btn.addEventListener("click", () => void this.savePlanText(replyText));
 	}
 
 	// ---------- v0.4.6+ 会话持久化（案头资料/AI会话/）· 上下文压缩 · 重新加载 ----------
@@ -1231,7 +1318,8 @@ export class LlmChatView extends ItemView {
 		void this.updateSpLabel();
 	}
 
-	/** 「保存方案」：取最新一条非空助手回复经 savePlanDoc（main.ts saveStoryFlowDoc：补 H1＋覆盖确认＋落盘＋打开文档）写入书级《案头资料/故事流程.md》；时间线不自动更新 */
+	/** 「保存方案」：取最新一条非空助手回复经 savePlanText 写入书级文档；时间线不自动更新。
+	 *  v0.4.34+ 保存执行体提取为 savePlanText（与气泡内「保存本条回复」按钮共用——代码重用收口） */
 	private async onSavePlan(): Promise<void> {
 		if (this.busy) return;
 		const text = latestAssistantText(this.history);
@@ -1239,12 +1327,28 @@ export class LlmChatView extends ItemView {
 			this.setStatus("还没有可保存的方案：请先让 AI 输出完整的《故事流程》定稿，再点「保存方案」", true);
 			return;
 		}
+		await this.savePlanText(text);
+	}
+
+	/** v0.4.34+ 保存执行体（「保存方案」按钮与气泡内「保存本条回复」按钮共用）：v0.4.30+ 张力结构检查（plan_tension.scanPlanTension，
+	 *  定稿全文仍有未达标项时程序追加进「待确认清单」再落盘、不阻断）→ savePlanDoc（main.ts saveStoryFlowDoc：补 H1＋按人拆分《事件线/<人名>.md》
+	 *  ＋覆盖确认＋落盘＋打开文档）→ 状态行。返回＝落盘路径摘要（v0.4.29+ 可能多文件），取消＝null */
+	private async savePlanText(text: string): Promise<void> {
+		if (this.busy) return;
 		if (!this.savePlanDoc) {
 			this.setStatus("保存功能不可用（未注入保存执行器）", true);
 			return;
 		}
+		let saveText = text;
+		if (detectStoryFlowSaveMode(splitPlanOutput(text)) === "full") {
+			const issues = scanPlanTension(text);
+			if (issues.length) {
+				saveText = appendPendingTensionIssues(text, issues);
+				this.setStatus(`张力结构检查有 ${String(issues.length)} 项未达标，已追加进「待确认清单」后保存…`);
+			}
+		}
 		try {
-			const path = await this.savePlanDoc(text);
+			const path = await this.savePlanDoc(saveText);
 			if (path) this.setStatus(`方案已保存到 ${path}（《时间线.md》未自动更新——需要时显式跑「生成时间线」，它会强制注入本故事流程作原料；大纲生成需在阶段 2 引用文档配置框添加「故事流程」）`);
 		} catch (e) {
 			this.setStatus(`保存方案失败：${errMsg(e)}`, true);

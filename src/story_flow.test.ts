@@ -6,6 +6,7 @@ import {
 	latestAssistantText,
 	PLAN_HISTORY_TURN_CAP,
 	storyFlowArchiveName,
+	wantsPlanAutoSave,
 	windowHistory,
 	STORY_FLOW_DOC_NAME,
 	STORY_FLOW_SESSION_NAME,
@@ -66,4 +67,35 @@ void test("ensurePlanDocHeading：无 H1 前置「# 书名 · 故事流程」，
 	assert.equal(ensurePlanDocHeading(noH1, "仙一"), `# 仙一 · 故事流程\n\n${noH1}`);
 	assert.equal(ensurePlanDocHeading("  \n  ", "仙一"), ""); // 空文本原样（空串）
 	assert.equal(ensurePlanDocHeading(noH1, "  "), "# 未命名小说 · 故事流程\n\n" + noH1); // 书名空白回落
+});
+
+void test("wantsPlanAutoSave：保存/写入/落盘等要求＝真（含实测原句）", () => {
+	// 用户实测原句（《系统售后服务的苦恼》规划会话）
+	assert.equal(wantsPlanAutoSave("先按管理员人物分解事件并保存到文件，阻断项保留"), true);
+	assert.equal(wantsPlanAutoSave("写入文件"), true);
+	assert.equal(wantsPlanAutoSave("这版落盘吧"), true);
+	assert.equal(wantsPlanAutoSave("把结果存到文件"), true);
+	assert.equal(wantsPlanAutoSave("写进《故事流程.md》"), true);
+	assert.equal(wantsPlanAutoSave("分析完存档"), true);
+});
+
+void test("wantsPlanAutoSave：无意图词/空文本＝假", () => {
+	assert.equal(wantsPlanAutoSave("继续"), false);
+	assert.equal(wantsPlanAutoSave(""), false);
+	assert.equal(wantsPlanAutoSave("怎么规划事件线？"), false);
+});
+
+void test("wantsPlanAutoSave：否定式子句不算要求", () => {
+	assert.equal(wantsPlanAutoSave("不用保存，先给我看草案"), false);
+	assert.equal(wantsPlanAutoSave("先不要写入文件"), false);
+	assert.equal(wantsPlanAutoSave("无需落盘，再改一轮"), false);
+});
+
+void test("wantsPlanAutoSave：按子句评估——否定子句不掩盖后面的肯定要求", () => {
+	assert.equal(wantsPlanAutoSave("不用点保存按钮，直接写入文件"), true);
+	assert.equal(wantsPlanAutoSave("不要保存；把定稿写入文件"), true);
+});
+
+void test("wantsPlanAutoSave：「另外保存」不被裸「别」误杀", () => {
+	assert.equal(wantsPlanAutoSave("另外保存一版对照稿"), true);
 });

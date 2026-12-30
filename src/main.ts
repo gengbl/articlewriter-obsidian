@@ -5,7 +5,9 @@ import { errMsg } from "./err"; // v0.4.13+ 命令行执行异常转文本共用
 import type { AddCharacterResult, RelationshipFormResult, CharacterEditResult, CharacterScopeOption, MergeCharacterResult, MergeCharacterTargetOption, MultiSelGroup, SaveReplyResult, SkillEditResult, SkillLevel } from "./modals";
 import { parseBookSkill, type BookSkillSpec } from "./book_skill"; // v0.4.1+ 旧「案头资料/」建书技能文件解析（仅供一次性迁移；建书配置已并入《故事状态.md》auto_book 块）
 import { LlmChatView } from "./llm_chat_view";
-import { ensurePlanDocHeading, STORY_FLOW_DOC_NAME } from "./story_flow"; // v0.4.27+ AI 故事流程规划（规划模式做进 LLM 对话面板，见 llm_chat_view.ts setPlanMode）
+import { ensurePlanDocHeading, STORY_FLOW_DOC_NAME, STORY_FLOW_SESSION_NAME } from "./story_flow"; // v0.4.27+ AI 故事流程规划（规划模式做进 LLM 对话面板，见 llm_chat_view.ts setPlanMode）；v0.4.38+ 保存兜底读规划会话文件
+import { parseSession } from "./chat_session"; // v0.4.38+ 保存兜底：会话历史取最近含人物章回复
+import { buildMergedPersonBlock, detectStoryFlowSaveMode, pickPersonRoutingFallback, planStoryFlowSave, splitPlanOutput, STORYLINE_FOLDER_NAME, type ExistingPersonFile } from "./storyline_docs"; // v0.4.29+ 事件线按人拆分（《案头资料/事件线/<人名>.md》＋主文档总览引用表）；v0.4.38+ 保存兜底 pickPersonRoutingFallback
 import { GenProgressView, formatElapsedMs, type WritingStreamSink } from "./gen_progress_view";
 import { StatusView, type StatusAction, type StatusChapterEntry, type StatusDetail, type StatusFileEntry, type StatusFolderEntry, type StatusSkillsGroup, type StatusSnapshot, type StatusStoryEntry, type StatusTyping } from "./status_view";
 import { DEFAULT_DAILY_WORDS } from "./dashboard"; // v0.4.21+ 取消日更额度时的兜底口径（柱图及格线默认值，跟仪表盘同一常量）
@@ -37,7 +39,7 @@ import { applySensitiveMarks, findSensitiveHits, groupSensitiveHits, renderSensi
 import { DEAI_LEDGER_DOC_NAME, ledgerCounts, parseDeaiLedgerDoc, renderDeaiLedger, type DeaiLedger, type DeaiLedgerEntry } from "./deai_ledger"; // v0.4.3+ 连续编写的 AI 味登记表（写章后只登记、整轮写完后统一清洗；未洗完的章由「补做去AI味」按清单续做）
 import { LEGACY_SKILL_BANNED_AVOID, LEGACY_SKILL_BANNED_LIST } from "./banned_words_legacy";
 import { BANNED_LIST_SKILL_HEAD, DEFAULT_SKILLS, GENRE_FLAT_SKILL_SOURCES, GENRE_SKILL_FOLDER, LEGACY_SKILL_AUTHOR_IDENTITY, SKILL_BAK_FOLDER, SKILL_CONTENT_TEMPLATE, SKILL_IDENTITY_FOLDER, SYSTEM_PROMPT_SKILL_FOLDER, TENSION_TOOLBOX_TAIL, PLOT_TIMELINE_RULE_LINES_V1, PLOT_TIMELINE_RULE_LINES_V2, TIMELINE_EXAMPLE_HEADING, TIMELINE_EXAMPLE_BLOCK_V1, TIMELINE_EXAMPLE_BLOCK_V2, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2, TIMELINE_SKELETON_BLOCK_V1, TIMELINE_SKELETON_BLOCK_V2, TIMELINE_TEMPLATE_CONTENT_BULLETS, TIMELINE_TEMPLATE_CONTENT_SECTION, WRITING_STYLE_SKILL_FOLDER, WRITING_TASK_FIXED_COMMENT } from "./skills_default";
-import { appendOutlineInstruction, applyTypoMarks, applyWordRangeVars, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, BOOK_OUTLINE_GEN_SYSTEM_PROMPT, bookInfoText, BookOutlineGenInput, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildChapterRefFixPrompt, buildChapterSummaryPrompt, buildContinuePrompt, buildDeaiPrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildPolishPrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildTypoScanPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildVolRebuildPrompt, buildWorldviewGenPrompt, buildWritingContext, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_SUMMARY_SYSTEM_PROMPT, ChapterRefFixReport, checkOutlineCoverage, cleanAiText, cleanRelationshipsDoc, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, formatRetryNote, parseChapterWithSummary, parseTypoScan, PLANNING_GUIDE_SECTIONS, PlanningGuideInput, planningGuideMissingSections, pt, ptT, setTaskPromptOverrides, STORY_FLOW_PLAN_EVENT_GROUNDING, STORY_FLOW_PLAN_EXTEND_ANCHOR, STORY_FLOW_PLAN_EXTEND_CLAUSE, STORY_FLOW_PLAN_STAGE2_OPEN_V1, stripHeading, timelineHierarchyRuleSignal, TASK_PROMPTS, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2, TIMELINE_GEN_SYSTEM_PROMPT, hardTimelineHierarchyText, TimelineGenInput, type StableSink, TYPO_SCAN_SYSTEM_PROMPT, validateStoryTypeFormat, VOL_OUTLINE_GEN_SYSTEM_PROMPT, VOL_SUMMARY_SYSTEM_PROMPT, VolOutlineGenInput, volumeListText, withSharedContextPrefix, wordTargetHint, WorldviewGenInput } from "./prompts";
+import { appendOutlineInstruction, applyTypoMarks, applyWordRangeVars, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, BOOK_OUTLINE_GEN_SYSTEM_PROMPT, bookInfoText, BookOutlineGenInput, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildChapterRefFixPrompt, buildChapterSummaryPrompt, buildContinuePrompt, buildDeaiPrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildPolishPrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildTypoScanPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildVolRebuildPrompt, buildWorldviewGenPrompt, buildWritingContext, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_SUMMARY_SYSTEM_PROMPT, ChapterRefFixReport, checkOutlineCoverage, cleanAiText, cleanRelationshipsDoc, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, formatRetryNote, parseChapterWithSummary, parseTypoScan, PLANNING_GUIDE_SECTIONS, PlanningGuideInput, planningGuideMissingSections, pt, ptT, setTaskPromptOverrides, STORY_FLOW_PLAN_EVENT_GROUNDING, STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE, STORY_FLOW_PLAN_EXTEND_ANCHOR, STORY_FLOW_PLAN_EXTEND_CLAUSE, STORY_FLOW_PLAN_EXTEND_CLAUSE_V1, STORY_FLOW_PLAN_NO_FLOW_CLAUSE, STORY_FLOW_PLAN_OUTPUT_DOC_V2, STORY_FLOW_PLAN_OUTPUT_DOC_V3, STORY_FLOW_PLAN_OUTPUT_DOC_V4, STORY_FLOW_PLAN_OUTPUT_PENDING_V2, STORY_FLOW_PLAN_OUTPUT_PERSON_V3, STORY_FLOW_PLAN_STAGE2_OPEN_V1, STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE, stripHeading, TENSION_FIX_NOTE_EVENT_FIELD_V1, TENSION_FIX_NOTE_EVENT_FIELD_V2, timelineHierarchyRuleSignal, TASK_PROMPTS, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2, TIMELINE_GEN_SYSTEM_PROMPT, hardTimelineHierarchyText, TimelineGenInput, type StableSink, TYPO_SCAN_SYSTEM_PROMPT, validateStoryTypeFormat, VOL_OUTLINE_GEN_SYSTEM_PROMPT, VOL_SUMMARY_SYSTEM_PROMPT, VolOutlineGenInput, volumeListText, withSharedContextPrefix, wordTargetHint, WorldviewGenInput } from "./prompts";
 
 /** v0.4.18+ 时间线生成闸门：失败原因 → 纠错注记（TASK_PROMPTS 条目，盘上 `SKILLS/系统提示词/<名>.md` 可编辑）与人话标签（Notice 文案） */
 const TIMELINE_GEN_NOTE_KEYS: Record<TimelineGenIssue, string> = {
@@ -3416,14 +3418,38 @@ async cmdRenameChapterFile(): Promise<void> {
 		await this.applySkillTextUpgrades(this.skillPath("情节推进"), [[PLOT_TIMELINE_RULE_LINES_V1, PLOT_TIMELINE_RULE_LINES_V2]]);
 	}
 
-	/** v0.4.27+ 故事流程规划「事件策划以书级资料为基础」＋「故事线扩展」：存量 `SKILLS/系统提示词/故事流程规划/系统提示词.md` 换代——
-	 *  ①阶段二补「【世界观设定】硬边界＋【时间线】有有效条目时以其为基础扩充、不从头另编」条款；②阶段二收尾后补「故事线扩展」四步协议
-	 *  （选线→收要素〔事件名/目标/对人或事的影响/因果上游〕→融合→增量定稿）。都只在锚点逐字未改（＝用户没定制过）时插入，改写过的一律不动；已含条款则跳过（幂等）。写盘失败下次启动再试。 */
+	/** v0.4.27+ 故事流程规划「事件策划以书级资料为基础」＋「故事线扩展」＋v0.4.29+ 事件线按人拆分＋v0.4.31+ 事件提问引导＋v0.4.33+ 彻底分工：
+	 *  存量 `SKILLS/系统提示词/故事流程规划/系统提示词.md` 换代——
+	 *  ①阶段二补「【世界观设定】硬边界＋【时间线】有有效条目时以其为基础扩充、不从头另编」条款；
+	 *  ②阶段二收尾锚点后插「事件提问引导」条款（v0.4.31+）；③扩展条款 V1→新版（v0.4.33+，④强制携带受影响人物完整章、禁止纯增量——
+	 *  **必须排在④之前**，否则旧扩展条款残留重复）；④锚点+引导后补「故事线扩展」四步协议（选线→收要素〔事件名/目标/对人或事的影响/因果上游〕→融合→定稿）；
+	 *  ⑤输出纪律 #2 定稿格式 V2→V3（事件线按人分章「## 事件线 · <人名>」）；⑥V3→V4（v0.4.33+ 彻底分工：事件详表/按人的人物弧移入人物章、
+	 *  主文档只存事件引用与关系章节，**V2→V3 在前才能接力两跳**）；⑦#5 后补 #6 按人修订条款（只出某人章＝只写该人档）。
+	 *  都只在锚点逐字未改（＝用户没定制过）时插入，改写过的一律不动；已含条款则跳过（幂等）。写盘失败下次启动再试。 */
 	private async upgradeStoryFlowPlanSkill(): Promise<void> {
 		await this.applySkillTextUpgrades(this.sysPromptSkillPath("故事流程规划/系统提示词"), [
 			[STORY_FLOW_PLAN_STAGE2_OPEN_V1, `${STORY_FLOW_PLAN_STAGE2_OPEN_V1}${STORY_FLOW_PLAN_EVENT_GROUNDING}`],
-			// 锚点含收尾换行：换代结果＝种子模板逐字一致（幂等判定 includes(to) 对新装文件也成立）
-			[`${STORY_FLOW_PLAN_EXTEND_ANCHOR}\n`, `${STORY_FLOW_PLAN_EXTEND_ANCHOR}\n${STORY_FLOW_PLAN_EXTEND_CLAUSE}`],
+			// v0.4.31+ 锚点换代两连对（锚点含收尾换行；换代结果＝种子模板逐字一致，幂等判定 includes(to) 对新装文件也成立）：
+			// ①锚点后插「事件提问引导」条款——已含扩展条款的旧文件（v0.4.27+）替换后＝锚点+引导+扩展，与新版全文同序；
+			// ②引导条款后补「故事线扩展」条款——无扩展条款的更老文件由①②接力补齐；新装文件两对均 includes(to) 跳过。
+			[`${STORY_FLOW_PLAN_EXTEND_ANCHOR}\n`, `${STORY_FLOW_PLAN_EXTEND_ANCHOR}\n${STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE}`],
+			// v0.4.33+ 扩展条款 V1→新版（④强制带人物章）必须排在锚点②对**之前**：否则存量「锚点+引导+旧扩展」文件被②对
+			// 先插一份新扩展、旧扩展又留在尾部（重复）；先换 V1→新版，②对随后 includes(to) 跳过。新装文件本对 includes(to) 跳过。
+			[STORY_FLOW_PLAN_EXTEND_CLAUSE_V1, STORY_FLOW_PLAN_EXTEND_CLAUSE],
+			[`${STORY_FLOW_PLAN_EXTEND_ANCHOR}\n${STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE}`, `${STORY_FLOW_PLAN_EXTEND_ANCHOR}\n${STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE}${STORY_FLOW_PLAN_EXTEND_CLAUSE}`],
+			// v0.4.29+ 事件线按人拆分：#2 定稿格式 V2→V3（按人分章＋程序切分落盘《事件线/<人名>.md》）；#5 后补 #6 按人修订条款
+			[STORY_FLOW_PLAN_OUTPUT_DOC_V2, STORY_FLOW_PLAN_OUTPUT_DOC_V3],
+			// v0.4.33+ 彻底分工：#2 定稿格式 V3→V4（事件详表/人物弧移入人物章、主文档只存事件引用与关系章节）；
+			// 顺序要紧：V2→V3 在前，存量 V2 文件接力两跳到 V4（与种子逐字一致＝幂等）。
+			[STORY_FLOW_PLAN_OUTPUT_DOC_V3, STORY_FLOW_PLAN_OUTPUT_DOC_V4],
+			[STORY_FLOW_PLAN_OUTPUT_PENDING_V2, `${STORY_FLOW_PLAN_OUTPUT_PENDING_V2}\n${STORY_FLOW_PLAN_OUTPUT_PERSON_V3}`],
+			// v0.4.36+ 故事设计硬条款（人物驱动/对立面行动线/命题递进/规则冲突源/反套路自查五条）：
+			// 锚点＝阶段三收尾句＋【交互协议】标题（存量文件逐字在位、全文唯一）；插入位置＝阶段三之后、交互协议之前（与种子逐字一致＝幂等）。
+			["逐项落到具体事件 ID）。\n\n【交互协议", `逐项落到具体事件 ID）。\n\n${STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE}【交互协议`],
+		]);
+		// v0.4.33+ 张力修正注记措辞换代（事件详表已移入人物章——代价/阻力检查两处都扫）；存量文件旧句逐字命中才换，改写过不动
+		await this.applySkillTextUpgrades(this.sysPromptSkillPath("故事流程规划/张力修正注记"), [
+			[TENSION_FIX_NOTE_EVENT_FIELD_V1, TENSION_FIX_NOTE_EVENT_FIELD_V2],
 		]);
 	}
 
@@ -4540,6 +4566,8 @@ async cmdRenameChapterFile(): Promise<void> {
 			{ file: await this.manager.bookRelationshipsDocPath(story), header: HDR_BOOK_REL, stripComments: false, transform: cleanRelationshipsDoc },
 			{ file: `${desk}/大纲.md`, header: "【全书大纲】", stripHeading: true },
 			{ file: `${desk}/${STORY_FLOW_DOC_NAME}`, header: "【故事流程 · 已保存方案（修订时以此为基础增量改、ID 保持连续）】", stripHeading: true },
+			// v0.4.29+ 《案头资料/事件线/》按人故事线全文（每人＝一个 H2 节，相关性筛选按人聚焦）；目录不存在/无档＝空串＝装配器自动跳过
+			{ text: await this.storylineMergedBlock(), header: `【事件线 · 按人（书级《案头资料/${STORYLINE_FOLDER_NAME}/》：每人一节存其名下故事线全文；改某人的线以其章节为准，需要其他人的线在消息中指明人名）】` },
 			{ text: await this.manager.mergedTimelineText(story), header: "【时间线】" },
 			{ file: `${desk}/伏笔.md`, header: "【伏笔】", stripHeading: true },
 		];
@@ -4555,10 +4583,13 @@ async cmdRenameChapterFile(): Promise<void> {
 		return { text: joinBlocks(filtered.blocks), changed: filtered.changed };
 	}
 
-	/** 「保存方案」落盘：最新一版规划文本（无 H1 时补「# <书名> · 故事流程」）写入书级《案头资料/故事流程.md》；
-	 *  已存在＝ConfirmModal 覆盖确认（取消＝一字不动）；保存后打开文档。
+	/** v0.4.29+ 「保存方案」落盘：最新一版规划文本按输出纪律程序化切分（storyline_docs.planStoryFlowSave 纯编排、这里只做读盘/确认/写盘）——
+	 *  plain（回复无人物章）＝旧行为整份覆盖《案头资料/故事流程.md》；
+	 *  full（含完整定稿标记）＝人物章拆写《案头资料/事件线/<人名>.md》＋主文档（前言＋程序生成「事件线总览」引用表＋其余章节）；
+	 *  person（只含人物章）＝按人修订轮：只写回复里的人物档（其余档仅引用节变化时同步）＋主文档原位换总览节（无变化/无主文档按规则处理）。
+	 *  写盘前列全部将写文件做覆盖确认（取消＝一字不动）；保存后打开主文档。
 	 *  《时间线.md》不自动更新——时间线由用户显式跑「生成时间线」命令重建（该命令强制注入刚保存的故事流程作原料）。
-	 *  返回落盘路径，取消＝null */
+	 *  返回落盘路径摘要（≤3 个逐一列出、更多取前 3＋计数），取消＝null */
 	private async saveStoryFlowDoc(rawText: string): Promise<string | null> {
 		const info = await this.getActiveStoryInfo();
 		if (!info) {
@@ -4568,40 +4599,159 @@ async cmdRenameChapterFile(): Promise<void> {
 		const story = info.story;
 		const state = await this.manager.loadState(story);
 		const text = ensurePlanDocHeading(rawText, state?.title || story);
-		const path = `${this.manager.deskDocsPath(story)}/${STORY_FLOW_DOC_NAME}`;
-		const existing = this.app.vault.getAbstractFileByPath(path);
-		const write = async (): Promise<void> => {
-			if (existing instanceof TFile) await this.app.vault.modify(existing, text);
-			else {
-				await ensureParentFolders(this.app, path);
-				await this.app.vault.create(path, text);
-			}
-		};
-		if (existing instanceof TFile) {
-			const oldText = await this.app.vault.read(existing);
-			if (oldText.trim()) {
-				const ok = await new Promise<boolean>((resolve) => {
-					new ConfirmModal(
-						this.app,
-						"覆盖《故事流程.md》",
-						`书级《案头资料/${STORY_FLOW_DOC_NAME}》已有内容（约 ${String(Math.round(oldText.length / 100) / 10)}k 字）。\n本次保存将以面板里的最新规划方案（约 ${String(Math.round(text.length / 100) / 10)}k 字）整体覆盖它。\n确认＝覆盖保存；取消＝一字不动。`,
-						"覆盖保存",
-						() => { resolve(true); },
-						() => { resolve(false); },
-					).open();
-				});
-				if (!ok) return null;
+		const desk = this.manager.deskDocsPath(story);
+		const mainPath = `${desk}/${STORY_FLOW_DOC_NAME}`;
+		const dirPath = `${desk}/${STORYLINE_FOLDER_NAME}`;
+		const split = splitPlanOutput(text);
+		const mode = detectStoryFlowSaveMode(split);
+
+		// v0.4.38+ 保存时按人路由兜底：当前回复不含人物章（模型出摘要/定稿忘带人物章——实测 12-30 14:12 人物档被静默跳过路由、
+		// 用户点「保存」却见人物档一字未动）＝从规划会话文件里新→旧找最近一条含人物章的回复补路由；主文档节仍用当前回复
+		// （滤掉「事件线总览」节防与程序生成总览双份）、模式按 full（整份重建主文档＝总览与人物档一致）。会话读失败＝不兜底、按原逻辑。
+		let effectiveSplit = split;
+		let effectiveMode = mode;
+		let fallbackNames: string[] = [];
+		if (mode !== "person" && !split.persons.length) {
+			const sDir = await this.chatSessionDir();
+			const sessionFile = sDir ? this.app.vault.getAbstractFileByPath(`${sDir}/${STORY_FLOW_SESSION_NAME}.md`) : null;
+			if (sessionFile instanceof TFile) {
+				try {
+					const historyTexts = parseSession(await this.app.vault.read(sessionFile)).turns.filter((t) => t.role === "assistant").map((t) => t.content);
+					const fb = pickPersonRoutingFallback(split, historyTexts);
+					if (fb) {
+						fallbackNames = fb.persons.map((p) => p.name);
+						effectiveSplit = { preamble: split.preamble, main: split.main.filter((s) => !s.heading.includes("事件线总览")), persons: fb.persons };
+						effectiveMode = "full";
+					}
+				} catch {
+					// 会话读取/解析失败＝不兜底，按原逻辑保存
+				}
 			}
 		}
+
+		// 写入一个文件（存在＝覆盖、不存在＝逐级建目录新建）
+		const writeOne = async (path: string, content: string): Promise<void> => {
+			const f = this.app.vault.getAbstractFileByPath(path);
+			if (f instanceof TFile) await this.app.vault.modify(f, content);
+			else {
+				await ensureParentFolders(this.app, path);
+				await this.app.vault.create(path, content);
+			}
+		};
+
+		if (effectiveMode === "plain") {
+			// 无人物章＝旧格式整份覆盖（确认口径与 v0.4.27 一致）；v0.4.38+ 会话兜底也救不了（全历史无含人物章回复）时，
+			// 若《事件线/》已有角色档＝确认弹窗明说「本次不会按人路由」，不再静默
+			const existing = this.app.vault.getAbstractFileByPath(mainPath);
+			const personFileCount = (await this.listStorylineFiles(dirPath)).length;
+			const routingWarn = personFileCount ? `\n注意：《案头资料/${STORYLINE_FOLDER_NAME}/》已有 ${String(personFileCount)} 个人物档；本回复不含人物章，本次保存**不会按人路由**（人物档保持不动）。如需按人路由，请让 AI 重新输出含「## 事件线 · <人名>」章的回复再保存。` : "";
+			if (existing instanceof TFile) {
+				const oldText = await this.app.vault.read(existing);
+				if (oldText.trim()) {
+					const ok = await new Promise<boolean>((resolve) => {
+						new ConfirmModal(
+							this.app,
+							"覆盖《故事流程.md》",
+							`书级《案头资料/${STORY_FLOW_DOC_NAME}》已有内容（约 ${String(Math.round(oldText.length / 100) / 10)}k 字）。\n本次保存将以面板里的最新规划方案（约 ${String(Math.round(text.length / 100) / 10)}k 字）整体覆盖它。${routingWarn}\n确认＝覆盖保存；取消＝一字不动。`,
+							"覆盖保存",
+							() => { resolve(true); },
+							() => { resolve(false); },
+						).open();
+					});
+					if (!ok) return null;
+				}
+			}
+			try {
+				await writeOne(mainPath, text);
+			} catch (e) {
+				this.notifyError("保存故事流程失败", e);
+				return null;
+			}
+			new Notice(`已保存故事流程：${mainPath}`, 6000);
+			await this.manager.openMarkdown(mainPath);
+			return mainPath;
+		}
+
+		// full / person：读现有人物档与主文档 → 纯函数编排保存计划（v0.4.38+ 用兜底后的 effectiveSplit/effectiveMode）
+		const existingFiles = await this.listStorylineFiles(dirPath);
+		const mainFile = this.app.vault.getAbstractFileByPath(mainPath);
+		const existingMainText = mainFile instanceof TFile ? await this.app.vault.read(mainFile) : null;
+		const plan = planStoryFlowSave(effectiveMode, effectiveSplit, existingFiles, existingMainText);
+		const personPaths = plan.personWrites.map((w) => `${dirPath}/${w.name}.md`);
+		const paths: string[] = [];
+		if (plan.mainText != null) paths.push(mainPath);
+		paths.push(...personPaths);
+		if (!paths.length) {
+			new Notice("没有需要写入的内容：回复里既无人物章、主文档也无需更新", 5000);
+			return null;
+		}
+
+		// 覆盖确认：列全部将写文件
+		const confirmLines: string[] = [];
+		if (fallbackNames.length) confirmLines.push(`· 说明：本次回复不含人物章，人物档内容取自规划会话中最近一次含人物章的回复（${fallbackNames.join("、")}）；主文档仍用本次回复`);
+		if (plan.mainText != null) {
+			confirmLines.push(`· 《案头资料/${STORY_FLOW_DOC_NAME}》（${effectiveMode === "full" ? "主文档整份重写：含程序生成的「事件线总览」引用表" : "原位更新「事件线总览」节＋回复携带的事件引用/关系章节"}）`);
+		}
+		for (let i = 0; i < plan.personWrites.length; i++) {
+			const w = plan.personWrites[i];
+			const isNew = !existingFiles.some((e) => e.name === w.name);
+			confirmLines.push(`· 《案头资料/${STORYLINE_FOLDER_NAME}/${w.name}.md》（${isNew ? "新建" : "覆盖"}，约 ${String(Math.round(w.text.length / 100) / 10)}k 字）`);
+		}
+		if (effectiveMode === "person" && plan.ignoredMainHeadings.length) {
+			confirmLines.push(`（回复里的 ${plan.ignoredMainHeadings.join("、")} 等章节属会话性内容，不写入主文档）`);
+		}
+		const ok = await new Promise<boolean>((resolve) => {
+			new ConfirmModal(
+				this.app,
+				effectiveMode === "full" ? "保存故事流程（按人拆分）" : "保存事件线修订",
+				`本次「保存方案」将写入 ${String(paths.length)} 个文件：\n${confirmLines.join("\n")}\n\n确认＝覆盖保存；取消＝一字不动。`,
+				"覆盖保存",
+				() => { resolve(true); },
+				() => { resolve(false); },
+			).open();
+		});
+		if (!ok) return null;
+
 		try {
-			await write();
+			for (let i = 0; i < plan.personWrites.length; i++) await writeOne(personPaths[i], plan.personWrites[i].text);
+			if (plan.mainText != null) await writeOne(mainPath, plan.mainText);
 		} catch (e) {
 			this.notifyError("保存故事流程失败", e);
 			return null;
 		}
-		new Notice(`已保存故事流程：${path}`, 6000);
-		await this.manager.openMarkdown(path);
-		return path;
+		const summary = paths.length <= 3 ? paths.join("、") : `${paths.slice(0, 3).join("、")} 等 ${String(paths.length)} 个文件`;
+		new Notice(`已保存故事流程：${summary}`, 6000);
+		await this.manager.openMarkdown(plan.mainText != null ? mainPath : (personPaths[0] ?? mainPath));
+		return summary;
+	}
+
+	/** v0.4.29+ 列《案头资料/事件线/》下现有人物档（文件名不含扩展＝人名、按名排序；目录不存在/读失败＝空数组＝视为尚无档） */
+	private async listStorylineFiles(dirPath: string): Promise<ExistingPersonFile[]> {
+		try {
+			const listing = await this.app.vault.adapter.list(dirPath);
+			const files = listing.files.filter((f) => f.endsWith(".md")).sort();
+			const out: ExistingPersonFile[] = [];
+			for (const f of files) {
+				const name = f.slice(f.lastIndexOf("/") + 1, -3);
+				if (!name.trim()) continue;
+				out.push({ name, text: await this.app.vault.adapter.read(f) });
+			}
+			return out;
+		} catch {
+			return [];
+		}
+	}
+
+	/** v0.4.29+ 合成【事件线 · 按人】注入块：《案头资料/事件线/》全部人物档拼接（每人＝一个 H2 节，直接复用 plan_relevance
+	 *  的相关性筛选——消息点名某人时其节命中标题保留、其余折叠进【条目目录】）；目录不存在/无档＝""（调用方不注入该块） */
+	private async storylineMergedBlock(story?: string): Promise<string> {
+		const target = story ?? (await this.getActiveStoryInfo())?.story;
+		if (!target) return "";
+		const files = await this.listStorylineFiles(`${this.manager.deskDocsPath(target)}/${STORYLINE_FOLDER_NAME}`);
+		if (!files.length) return "";
+		const persons = new Map<string, string>();
+		for (const f of files) persons.set(f.name, f.text);
+		return buildMergedPersonBlock(persons);
 	}
 
 	/** 命令入口：书级功能——无小说先引导建书（requireStory），再打开 LLM 对话面板并切入规划模式（v0.4.27+ 不另设面板） */
@@ -8266,16 +8416,43 @@ async cmdRenameChapterFile(): Promise<void> {
 	 *  播种 SKILLS/系统提示词/故事流程规划/系统提示词.md 盘上可编辑）＋书级资料既定事实（storyFlowContextBlocks 实时装配、缺失板块跳过）。
 	 *  无当前小说＝只带方法论（会话也不落盘，与对话面板纯问答同口径）。
 	 *  v0.4.28+ query＝本轮用户消息原文（缺省＝书级资料全量注入，updateSpLabel 用）；budgetTokens＝资料段 token 预算（面板按窗口/历史算出）；
-	 *  filtered＝书级资料确有筛选（导语说明＋面板状态行「资料已筛选」用） */
+	 *  filtered＝书级资料确有筛选（导语说明＋面板状态行「资料已筛选」用）。
+	 *  v0.4.32+ 盘上《案头资料/故事流程.md》缺失/为空时追加 STORY_FLOW_PLAN_NO_FLOW_CLAUSE（事件挖掘指引：从【时间线】【世界观设定】挖候选事件） */
 	private async getStoryFlowPlanSystemPrompt(query?: string, budgetTokens?: number): Promise<{ text: string; hasStory: boolean; filtered?: boolean }> {
 		const info = await this.getActiveStoryInfo();
 		let text = pt("故事流程规划/系统提示词");
+		// v0.4.30+ 张力工具箱固定注入（方法论一部分、不走书级资料的相关性筛选/预算）：张力结构闸门（plan_tension.scanPlanTension）
+		// 按工具箱与阶段二/三的要求扫定稿，方法论必须在场模型才改得对；盘上 SKILLS/张力工具箱.md 用户可编辑
+		const toolbox = await this.tensionToolboxTemplate();
+		if (toolbox.trim()) text += `\n\n${toolbox}\n\n以上是张力结构方法论（定稿自查标准）：升级层级/反转/代价阻力/暗线揭示/交汇双向/张力曲线峰谷都按它落实。`;
 		const { text: blocks, changed } = await this.storyFlowContextBlocks(query, budgetTokens);
 		if (blocks.trim()) {
 			const note = changed ? "。本轮资料已按你的消息相关性筛选：未展示的条目以目录列在所属板块末尾，需要哪条的完整内容就在后续消息里指明条目名" : "";
 			text += `\n\n以下是当前小说的书级资料，作为既定事实（规划不得违背它们；只补缺口、不覆盖已有设定）${note}：\n\n${blocks}`;
 		}
+		// v0.4.32+ 无《故事流程.md》时注入事件挖掘指引（运行时条件注入、不进种子/换代）：盘上无已保存方案＝阶段二不得凭空编事件，
+		// 先从【时间线】【世界观设定】板块挖候选事件、标来源＋【草案】再走确认流程；与书级资料同一 reader 口径（缺失/空＝缺失）
+		if (info) {
+			const flowRaw = await this.manager.readDoc(`${this.manager.deskDocsPath(info.story)}/${STORY_FLOW_DOC_NAME}`).catch(() => "");
+			if (!flowRaw.trim()) text += `\n${STORY_FLOW_PLAN_NO_FLOW_CLAUSE}`;
+		}
 		return { text, hasStory: !!info, filtered: changed };
+	}
+
+	/** v0.4.30+ 张力工具箱正文（规划模式固定注入）：盘上 SKILLS/张力工具箱.md（用户可编辑）→ 缺失重播种一次再读 → 仍缺回落内置 DEFAULT_SKILLS；
+	 *  清洗与块头拼接走 loadSkillsBlockFrom 同口径（剥注释/起始标题行、【技能 · 基名】块头） */
+	private async tensionToolboxTemplate(): Promise<string> {
+		const p = this.skillPath(TENSION_TOOLBOX_SKILL_NAME);
+		let block = await this.loadSkillsBlockFrom([{ name: TENSION_TOOLBOX_SKILL_NAME, file: p }]);
+		if (!block.trim()) {
+			await this.ensureSkillsFiles(); // 误删可回（只补缺失、不覆盖用户改过的）
+			block = await this.loadSkillsBlockFrom([{ name: TENSION_TOOLBOX_SKILL_NAME, file: p }]);
+		}
+		if (!block.trim()) {
+			const fallback = (DEFAULT_SKILLS[TENSION_TOOLBOX_SKILL_NAME] ?? "").trim();
+			if (fallback) block = `【技能 · ${TENSION_TOOLBOX_SKILL_NAME}】\n${stripHeading(stripComments(fallback)).trim()}`;
+		}
+		return block;
 	}
 
 	/**
@@ -9384,7 +9561,7 @@ async cmdRenameChapterFile(): Promise<void> {
 					}
 				}
 			}
-			let created = 0, setCount = 0, renamed = 0, expanded = 0, expandFailed = 0, skippedResumed = 0;
+			let created = 0, setCount = 0, renamed = 0, expanded = 0, expandFailed = 0, skippedResumed = 0, compressed = 0;
 			const badNums: number[] = [];
 			// v0.4.6+ 中断续跑：doneSet＝本轮结束时应生效的进度集（继续模式带上次 done 起步）；aliveBefore＝清理后仍存活的章键，
 			// 跳过条件＝done 且存活（done 里被用户删掉的章照常重新生成）。每成功写成一章《章节大纲》即把 marker 落盘（saveSplitMarker），
@@ -9392,7 +9569,8 @@ async cmdRenameChapterFile(): Promise<void> {
 			const doneSet = new Set(resumeDone);
 			const aliveBefore = new Set((await this.manager.listChapters(story)).map((c) => c.key));
 			// v0.4.3+ 章大纲扩展：书级开关《故事状态.md》ai_expand_chapter_outline（缺省＝开）——把卷大纲拆出的各章段落交给阶段 3 模型，
-			// 按专属技能「章大纲编写」扩写成完整章大纲（长度≈该章正文目标字数 1/4）后落盘；AI 拆分兜底路径（aiSplit）已逐章生成完整大纲、不再二次扩写。
+			// 按专属技能「章大纲编写」扩写成完整章大纲（长度＝该章正文目标字数 1/4，由 word_range 推导）后落盘；
+			// v0.4.39+ 篇幅改硬约束：上限＝目标×1.3，扩写结果超出即自动压缩一次（压缩失败保留原扩写）；AI 拆分兜底路径（aiSplit）已逐章生成完整大纲、不再二次扩写。
 			const expandOn = this.isAiEnabled() && state.ai_expand_chapter_outline !== false && !aiSplit; // v0.4.20+：「启用AI」关闭＝零 LLM，扩展与人物抽取整条链路关掉（结构拆出的段落原文直接落盘）
 			const expandSetup = expandOn && segments.some((s) => s.num >= 1 && s.content.trim()) ? this.getPhaseLlmSetup(PHASE_CHAPTER_OUTLINE) : null;
 			if (expandOn && !expandSetup && segments.some((s) => s.num >= 1 && s.content.trim())) new Notice("未找到可用的 LLM 模型配置，无法 AI 扩展章大纲——已直接写入拆分原文（可在设置页「写作阶段模型配置」配置阶段 3 模型）", 10000);
@@ -9401,6 +9579,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			const castRun = expandSetup ? await this.outlineCastRun(story, state) : null;
 			const chapterWords = wordTargetHint(this.wordRangeOf(state)).mid; // 本章正文宜写字数（区间中值）
 			const targetOutline = Math.max(200, Math.round(chapterWords / 4)); // 章大纲目标长度＝每章长度的 1/4
+			const capOutline = Math.max(300, Math.round(targetOutline * 1.3)); // v0.4.39+ 篇幅硬上限（按 word_range 推导）：扩写结果超出即自动压缩一次
 			const finalized: string[] = []; // 已落盘的各章大纲（最多取最近 2 章作衔接参考）
 			for (const seg of segments) {
 				if (seg.num < 1) { badNums.push(seg.num); continue; }
@@ -9433,6 +9612,7 @@ async cmdRenameChapterFile(): Promise<void> {
 						outlineText: segText,
 						chapterWords,
 						targetWords: targetOutline,
+						capWords: capOutline,
 						contextDocs,
 						prevOutlines: finalized.slice(-2).join("\n\n"),
 						castAppendix: !!castRun,
@@ -9446,7 +9626,20 @@ async cmdRenameChapterFile(): Promise<void> {
 					], view, `扩写${sourceLabel}第${seg.num}章大纲`, { max_tokens: Math.max(expandSetup.cfg.max_tokens ?? 4096, 8192), ...(pin ?? {}) });
 					if (view.signal.aborted) return;
 					const parsed = castRun ? splitOutlineCastAppendix(chunk) : { body: chunk, cast: null };
-					const body = parsed.body.trim();
+					let body = parsed.body.trim();
+					// v0.4.39+ 篇幅硬约束（按 word_range 推导）：扩写结果超出上限＝自动压缩一次；压缩为空/失败保留原扩写、不阻断
+					if (body && countPureWords(body) > capOutline && !view.signal.aborted) {
+						const rawWords = countPureWords(body);
+						view.setStatus(`第${seg.num}章大纲 ${rawWords} 字，超出上限 ${capOutline} 字，正在压缩…`);
+						const compactPrompt = `下面这份《章节大纲》草稿共 ${rawWords} 字，超出书级 word_range 推导的篇幅硬上限 ${capOutline} 字（本章正文目标约 ${chapterWords} 字，章大纲＝其 1/4≈${targetOutline} 字）。请把它压缩到 ${capOutline} 字以内：保留全部情节要点与「因此/但是」因果链、保留本章目标与结尾画面，只精简每条要点的描写细节；不得丢失任何要点、不得改变事件走向。只输出压缩后的大纲正文，不要解释。`;
+						const chunk2 = await this.streamWithEmptyRetry(expandSetup.cfg, () => [
+							{ role: "system", content: expandSystem },
+							{ role: "user", content: `【待压缩的章大纲草稿】\n${body}\n\n${compactPrompt}` },
+						], view, `压缩第${seg.num}章章大纲`, { max_tokens: Math.max(expandSetup.cfg.max_tokens ?? 4096, 8192) });
+						if (view.signal.aborted) return;
+						const body2 = castRun ? splitOutlineCastAppendix(chunk2).body.trim() : chunk2.trim();
+						if (body2) { body = body2; compressed++; }
+					}
 					if (body) { outlineText = body; chapterCast = parsed.cast; expanded++; }
 					else expandFailed++; // 扩展为空（或只有附录）：保留拆分原文
 					view.finishAuto(body ? `✓ 第${seg.num}章大纲已扩展` : `⚠ 第${seg.num}章扩展为空，已保留拆分原文`, "本章用时");
@@ -9473,7 +9666,8 @@ async cmdRenameChapterFile(): Promise<void> {
 			if (clearedBodies) lines.push(`已清除旧正文：${String(clearedBodies)} 章`);
 			if (setCount) lines.push(`写入大纲（覆盖旧内容）：${String(setCount)}`);
 			if (skippedResumed) lines.push(`跳过（上次中断前已生成）：${String(skippedResumed)} 章`);
-			if (expanded) lines.push(`AI 扩展章大纲（约 ${String(targetOutline)} 字/章，软技能《章大纲编写》）：${String(expanded)} 章`);
+			if (expanded) lines.push(`AI 扩展章大纲（目标约 ${String(targetOutline)} 字/章、硬上限 ${String(capOutline)} 字，按 word_range 推导）：${String(expanded)} 章`);
+			if (compressed) lines.push(`其中超出篇幅上限、已自动压缩：${String(compressed)} 章`);
 			if (expandFailed) lines.push(`扩展为空已保留拆分原文：${String(expandFailed)} 章`);
 			if (castRun && castRun.stats.characters + castRun.stats.relationships + castRun.stats.skipped > 0) lines.push(this.outlineCastSummaryLine(castRun.stats));
 			if (badNums.length) lines.push(`忽略无效章号：${badNums.join("、")}`);
@@ -9885,7 +10079,7 @@ async cmdRenameChapterFile(): Promise<void> {
 
 	/** v0.3.3+ 时间线生成输入组装（替代旧大事件列表生成输入）。v0.4.13+ 改按**阶段 0「世界观生成」引用文档清单**装配（用户要求：时间线生成归属世界观生成组，模型与技能都取自该阶段）：
 	 *  用户在阶段 0 清单配置的技能此前不生效（旧固定上下文孤例），现统一按清单顺序注入。
-	 *  内置 pairs＝book_info/worldview/story_flow——**worldview 与 story_flow 不在清单也强制注入**（时间线必须兼容世界观＝硬依赖；v0.4.27+ 应要求「生成时间线使用故事流程」＝《故事流程.md》存在即作事件依据、缺文件装配器跳过）；
+	 *  内置 pairs＝book_info/worldview/story_flow/storyline——**worldview/story_flow/storyline 不在清单也强制注入**（时间线必须兼容世界观＝硬依赖；v0.4.27+ 应要求「生成时间线使用故事流程」＝《故事流程.md》存在即作事件依据、缺文件装配器跳过；v0.4.40+ 《事件线/》人物档合并块〔storylineMergedBlock(story)、事件详表/人物弧在人物档〕＝事件级事实来源、无档空串装配器跳过）；
 	 *  **《时间线.md》一律不进生成上下文**（v0.4.13+ 用户要求＝不能加时间线文档；旧「现有条目作上下文」已移除，阶段 0 清单里配了「时间线」条目也在装配前过滤掉）；
 	 *  skill: 条目由 orderer 读 SKILLS/、file: 条目【引用文档 · 路径】块；【技能 · 时间线模板】＝格式细则唯一载体：清单没有时在末尾兜底追加（清单已含＝按用户位置注入）；本书书籍技能恒追加在末尾（v0.3.4+ 同形态） */
 	private async buildTimelineInput(story: string, state: StoryState): Promise<TimelineGenInput> {
@@ -9894,11 +10088,12 @@ async cmdRenameChapterFile(): Promise<void> {
 			{ key: "book_info", spec: { text: bookInfoText(state.title, state.genre, state.writing_style), header: HDR_BOOK_INFO } },
 			{ key: "worldview", spec: { file: `${desk}/世界观.md`, header: HDR_WORLD, stripHeading: false } },
 			{ key: "story_flow", spec: { file: `${desk}/故事流程.md`, header: "【故事流程 · 全书脉络（事件线/事件链/人物弧/张力曲线/结局；时间线事件须以该脉络的事件线/事件链为依据展开、与之衔接，大事件顺序不得违背其因果与收口；脉络未覆盖的世界观内重大事件可补入）】", stripHeading: true } }, // v0.4.27+ 「生成时间线使用故事流程」：强制注入（同世界观口径）、缺文件＝装配器自动跳过
+			{ key: "storyline", spec: { text: await this.storylineMergedBlock(story), header: "【事件线 · 按人（《案头资料/事件线/》全部人物档合并：每人一节、其名下各线的逐事件详表〔级别/阻力/代价〕与人物弧——v0.4.33+ 事件详表在人物档、主文档总览只到线级；时间线的事件条目须与这些已定稿的事件细节对齐、不得矛盾或遗漏，事件级事实以本块为准）】" } }, // v0.4.40+ 事件线人物档合并块（规划模式同款 storylineMergedBlock〔传本书 story、不取活动书〕、强制注入）；目录不存在/无档＝空串＝装配器自动跳过
 		];
 		const ref = this.phaseRefDocKeys(PHASE_WORLDVIEW).filter((k) => k !== "timeline"); // 时间线文档绝不回灌生成上下文
 		// 模板＝格式保底：清单里已有（旧平铺 key `skill:时间线模板` 或新正位 key `skill:系统提示词/时间线模板`）就不追加，防「未跑整理命令」时同一模板注入两遍
 		const hasTplKey = ref.includes(`skill:${TIMELINE_TEMPLATE_SKILL_NAME}`) || ref.includes(`skill:${TIMELINE_TEMPLATE_SKILL_LABEL}`);
-		const forced = ["worldview", "story_flow", ...(hasTplKey ? [] : [`skill:${TIMELINE_TEMPLATE_SKILL_NAME}`])];
+		const forced = ["worldview", "story_flow", "storyline", ...(hasTplKey ? [] : [`skill:${TIMELINE_TEMPLATE_SKILL_NAME}`])];
 		const specs = this.orderRefDocSpecs(pairs, [...ref, ...forced.filter((k) => !ref.includes(k))], { bookSkillDir: this.bookSkillsDir(story), bookSkillNames: await this.phaseBookSkillNames(story, PHASE_WORLDVIEW) }); // 模板/世界观文件缺失＝播种兜底，再缺＝buildTimelineGenPrompt 内联简版口径兜住格式
 		const assembled = (await assemblePromptFiles(this.promptReader(), specs)).text;
 		const requireHierarchy = timelineHierarchyRuleSignal(assembled); // 信号口径＝prompts.ts 共用件（判定内部已剥掉模板块＝模板自身不会触发强制分级）
@@ -9921,7 +10116,7 @@ async cmdRenameChapterFile(): Promise<void> {
 
 	
 /** v0.4.3+ 时间线生成核心（ensureTimeline 策划指南前置自动路径与 /timeline-generate 单独命令共用）：
-	 *  生成上下文＝按阶段 0「世界观生成」引用清单装配（buildTimelineInput：book_info/世界观内置＋清单 skill:/file: 条目＋时间线模板/世界观缺省兜底＋书籍技能末尾；《时间线.md》绝不进上下文）
+	 *  生成上下文＝按阶段 0「世界观生成」引用清单装配（buildTimelineInput：book_info/世界观/故事流程/事件线人物档合并块内置＋清单 skill:/file: 条目＋时间线模板/世界观缺省兜底＋书籍技能末尾；《时间线.md》绝不进上下文）
 	 *  → 阶段 0 LLM 配置流式生成
 	 *  → timelineGenIssues 一次判齐格式／层级／围栏三类问题，有不合规则清预览带对应纠错注记（拼一条）重生成一次（v0.4.3+：重试走 retryTurnMessages 会话续轮）、仍不合规则按原样落盘软处理
 	 *  → setBookTimeline 原样保存到书级《案头资料/时间线.md》。title＝生成面板标题；返回 true＝已落盘（失败/中止已 Notice，调用方勿重复弹） */
@@ -12064,7 +12259,7 @@ async cmdRenameChapterFile(): Promise<void> {
 			const input = await this.buildTimelineInput(story, state);
 			const prompt = buildTimelineGenPrompt(input);
 			return this.exportSection(title, setup.cfg, phaseName(PHASE_WORLDVIEW), [
-				"独立命令 /timeline-generate：按阶段 0「世界观生成」引用文档清单装配上下文（书籍信息＋清单技能/引用文档＋世界观；「技能 · 时间线模板」不在清单也会兜底垫末；《时间线.md》一律不进生成上下文＝旧「现有条目作参考」已按要求移除，清单里配了「时间线」也会被过滤）单独流式生成书级《案头资料/时间线.md》；已有有效时间点条目时先弹「重新生成覆盖/取消」确认。同一提示词也用于策划指南前置自动生成（自动路径或 /planning-guide-worldview 时若书级《时间线.md》无有效时间点条目，先用本提示词流式生成并落盘再继续生成策划指南；已有有效条目则跳过生成，该自动路径仅当阶段 1 引用文档清单含「时间线」时生效，模型同样取阶段 0 映射）。",
+				"独立命令 /timeline-generate：按阶段 0「世界观生成」引用文档清单装配上下文（书籍信息＋清单技能/引用文档＋世界观＋故事流程＋事件线人物档合并块〔v0.4.40+：《案头资料/事件线/》全部人物档注入，时间线事件须与其中已定稿的事件细节对齐；无档自动跳过〕；「技能 · 时间线模板」不在清单也会兜底垫末；《时间线.md》一律不进生成上下文＝旧「现有条目作参考」已按要求移除，清单里配了「时间线」也会被过滤）单独流式生成书级《案头资料/时间线.md》；已有有效时间点条目时先弹「重新生成覆盖/取消」确认。同一提示词也用于策划指南前置自动生成（自动路径或 /planning-guide-worldview 时若书级《时间线.md》无有效时间点条目，先用本提示词流式生成并落盘再继续生成策划指南；已有有效条目则跳过生成，该自动路径仅当阶段 1 引用文档清单含「时间线」时生效，模型同样取阶段 0 映射）。",
 				"输出＝时间线面板的事件格式：标题块「时间点 事件名」＋「- 人物：」「- 详情：」「- 影响：」「- 关联：」字段行（人物/详情/影响 必备、无「- 完成：」行），经 timelineGenFormatOk 校验后由 setBookTimeline 原样保存到书级《案头资料/时间线.md》；不合规带纠错注记重生成一次。",
 				"策划指南提示词的【时间线】块按三层《时间线.md》合并时间轴装配（书级→未归卷章节→各卷及其章节，保留各文档层级与先后次序），按清单位置注入（默认排世界观之后），并驱动其「二、大事件序列」以时间线的时间点与事件为基础展开。",
 			], [

@@ -210,6 +210,20 @@
 	height: 100%;
 	box-sizing: border-box;
 	gap: 6px;
+	/* v0.4.34+ 兜底：面板被压得极矮（底部区自然高＋消息区 min-height 仍放不下）＝整体滚动，任何控件不被裁死 */
+	overflow-y: auto;
+}
+
+/* v0.4.34+ 底部区不参与 flex 压缩：面板矮时只压消息区（body 已 flex:1 1 auto）。
+   此前状态行显式 min-height:1.2em 覆盖 flex 项 min-content 保护、被压到只剩一两行高，
+   溢出文字被后续 textarea 背景盖住＝长状态文案（如切换规划模式提示）显示不全；
+   按钮同理被压、中文 min-content≈单字宽＝「故事流程规划」截成「故事流程规…」。
+   按钮行自身 flex-wrap:wrap＝窄时换行而非截断。 */
+.aw-chat-view .aw-chat-status,
+.aw-chat-view .aw-chat-input,
+.aw-chat-view .aw-chat-btns,
+.aw-chat-view .aw-chat-btns button {
+	flex-shrink: 0;
 }
 
 .view-content .aw-chat-view .aw-chat-body {
@@ -249,6 +263,15 @@
 .aw-chat-view .aw-chat-btns .is-active {
 	background: var(--interactive-accent);
 	color: var(--text-on-accent);
+}
+
+/* v0.4.34+ 气泡内「保存本条回复」按钮（对话含保存/写入意图时挂在该条助手回复正文下方）：
+   小一号、右对齐，与底部按钮行视觉区分；点击走与「保存方案」同款保存流程 */
+.aw-chat-view .aw-chat-msg .aw-chat-saveinline {
+	display: block;
+	margin: 6px 0 0 auto;
+	padding: 2px 10px;
+	font-size: 0.85em;
 }
 
 /* @ 引用候选弹窗：锚定在输入框上方，↑↓/Enter/Esc 或点击选择 */

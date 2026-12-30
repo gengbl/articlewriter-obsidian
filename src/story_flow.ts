@@ -48,3 +48,17 @@ export function ensurePlanDocHeading(text: string, storyTitle: string): string {
 	if (!body) return body;
 	return /^#\s/.test(body) ? body : `# ${storyTitle.trim() || "未命名小说"} · 故事流程\n\n${body}`;
 }
+
+/** v0.4.34+ 保存意图词：保存/写入/落盘/存到/写进/写到/存档 */
+const PLAN_SAVE_INTENT_RE = /保存|写入|落盘|存到|写进|写到|存档/;
+/** v0.4.34+ 否定式（子句内「不要/不用/无需…」＋至多 8 字＋保存动词＝该子句不算要求；「别」单字不收＝防「另外保存」误杀） */
+const PLAN_SAVE_NEGATE_RE = /(不要|不必|不用|无需|无须|先不|暂不|禁止)[^，。！？!?\n]{0,8}(保存|写入|落盘|存到|写进|写到|存档)/;
+
+/** v0.4.34+ 保存意图判定（规划模式本轮用户消息）：含「保存/写入到文件/落盘」等要求＝**不自动落盘**，改在该条回复气泡下挂
+ *  「保存本条回复」按钮（llm_chat_view.ts addInlineSaveButton），用户点击后经与「保存方案」同款流程保存（ConfirmModal 列文件确认）。
+ *  按子句（，。！？；、换行）评估：任一子句含意图词且非否定式即算（「不用点保存按钮，直接写入文件」＝真）。 */
+export function wantsPlanAutoSave(text: string): boolean {
+	const t = text || "";
+	if (!PLAN_SAVE_INTENT_RE.test(t)) return false;
+	return t.split(/[，。！？!?\n；;、]/).some((clause) => PLAN_SAVE_INTENT_RE.test(clause) && !PLAN_SAVE_NEGATE_RE.test(clause));
+}
