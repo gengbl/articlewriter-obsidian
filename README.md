@@ -2,7 +2,7 @@
 
 <img src="docs/articlewriter-icon.png" alt="ArticleWriter icon" width="88" align="right" hspace="10" />
 
-> 当前版本 / Current release：**0.4.20** —— 在 [GitHub Release](https://github.com/gengbl/articlewriter-obsidian/releases/latest) 下载 `main.js` / `manifest.json` / `styles.css` 三个文件。
+> 当前版本 / Current release：**0.5.0** —— 在 [GitHub Release](https://github.com/gengbl/articlewriter-obsidian/releases/latest) 下载 `main.js` / `manifest.json` / `styles.css` 三个文件。
 > 中文在前、英文在后（English follows in [Part II · English](#part-ii--english)）。插件内另有一份中文手册＝工作目录《使用说明.md》，插件启动时自动写入/升级重建。
 
 ## 第一部分 · 中文

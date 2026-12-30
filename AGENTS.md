@@ -41,7 +41,7 @@
 
 完整脚本在 [RELEASE.md](./RELEASE.md)「发布打包与上线流程」；此处记录顺序、门禁与易错点：
 
-1. **版本号 bump**：`manifest.json` version = 目标版本；提交消息约定 `vX.Y.Z：<中文功能摘要>`。
+1. **版本号 bump**：`manifest.json` version = 目标版本；**`README.md` 顶部「当前版本 / Current release」行同步改为同一版本**（唯一事实源＝README.md，README_ZN.md 只是跳转桩无版本号；两处版本不一致视同漏改）；提交消息约定 `vX.Y.Z：<中文功能摘要>`。
 2. **发布门禁**（全部通过才继续）：`npm run build`（tsc 零错误）→ `node --check release/main.js` → `npm run lint`（四类 no-unsafe-* 零违规）→ **`npm run lint:obsidianmd`（Obsidian 官方规则 `eslint-plugin-obsidianmd` recommended＋`--max-warnings 0`，零 problem＝v0.4.18+ 起同为硬门禁）** → 检查新增/修改行无冗余类型断言。**一把梭＝`npm run gate`**（build→check→lint→lint:obsidianmd→test）。
 3. **打 zip**：`cd release && zip ../articlewriter-v<版本>.zip *`（release/ 恰含 main.js / manifest.json / styles.css 三文件），记下字节数（`stat -c %s`）。
 4. **GitHub 镜像推送 + tag**：commit + `push origin main`；**tag `vX.Y.Z` 打在版本号 bump 那个 commit 上**再推送（不指 HEAD）——CI 自动从源码重建、attestation 签名并创建/更新 GitHub Release（仅三个散文件、不传 zip）；等 workflow completed/success 再继续。
