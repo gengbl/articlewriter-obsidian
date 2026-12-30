@@ -59,8 +59,11 @@ export const MANUSCRIPT_DIR_NAME = "书稿";
 /** 卷文档子目录名（卷目录直属，容纳卷文档六件套 + 用户文件） */
 export const VOLUME_DOCS_DIR_NAME = "文档";
 
+/** 书根备份目录名（对话改稿/对话删除/文件补丁/人物合并/改书名/角色改名等一切 `_backup/<类型>_<时间戳>/` 备份的容器）——系统目录：写字台树、迁移与扫描枚举一律跳过、不展示 */
+export const BACKUP_DIR_NAME = "_backup";
+
 /** 书根系统管理项（迁移不搬动、不计入「案头资料」；隐藏点文件另行按前缀跳过） */
-const ROOT_SYSTEM_NAMES = new Set([STATE_DOC_NAME, LEGACY_STATE_JSON, "AI提示词", "_backup", "卷.md"]);
+const ROOT_SYSTEM_NAMES = new Set([STATE_DOC_NAME, LEGACY_STATE_JSON, "AI提示词", BACKUP_DIR_NAME, "卷.md"]);
 
 /** 人物关系面板数据源（v0.1.9+）：一层《人物关系.md》的归属层级、展示标签、实际路径与原文（文件缺失时 text 为空串） */
 export interface RelationshipDocSource {
@@ -739,7 +742,7 @@ export class StoryManager {
 			const listed = await this.vault.adapter.list(base);
 			for (const p of listed.folders ?? []) {
 				const name = p.split("/").pop() as string;
-				if (!name || name.startsWith(".") || name === "_backup") continue;
+				if (!name || name.startsWith(".") || name === BACKUP_DIR_NAME) continue;
 				let hasChapterChild = false;
 				try {
 					hasChapterChild = ((await this.vault.adapter.list(p)).folders ?? []).some((c) => CHAPTER_DIR_RE.test(c.split("/").pop()!));
@@ -1855,7 +1858,7 @@ private emptyState(storyName: string): StoryState {
 			for (const child of f.children) {
 				if (child.name.startsWith(".")) continue;
 				if (child instanceof TFolder) {
-					if (child.name === "_backup") continue;
+					if (child.name === BACKUP_DIR_NAME) continue;
 					walk(child);
 				} else if (child instanceof TFile && /\.(md|markdown)$/i.test(child.name)) {
 					result.push(child);

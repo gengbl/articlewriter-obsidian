@@ -26,7 +26,7 @@ import { TOUCH_TIP_SKIP_SELECTOR, touchTipOptions, touchTipShouldShow } from "./
 import { MAX_TYPE_DELTA, PAUSE_MS, SEGMENT_MIN_DEFAULT, SEGMENT_MIN_MAX, SEGMENT_MIN_MIN, TYPE_STATS_HEADER, dayKeyOf, diffStats, fmtDate, idleMs, liveSegStats, nextSegmentStart, normalizeSegmentMinutes, renderStatsRow, segActiveMs, segNetChars, segmentMs, segmentStartOf, summarizeStatsByDay, summarizeStatsFile, type TypeSeg } from "./typing_stats"; // v0.4.5+ 打字统计纯计算（段长可配/停顿/表格渲染/文件汇总/窗口活跃时长）；采集与落盘在本文件接线。v0.4.14+ dayKeyOf/fmtDate/summarizeStatsByDay＝码字日历按天聚合，PAUSE_MS＝「此刻在敲字吗」判定阈值
 import { chapterOutlineTemplate, countCharsWithPunct, countPureWords, FORESHADOW_TEMPLATE, formatLocalDateTime, isChapterBodyFileName, NOTES_TEMPLATE, outlineTemplate, stripAiWordMarks, WORLD_TEMPLATE } from "./story_types";
 import { safeFilename } from "./story_types";
-import { StoryManager, NO_VOL_MODE_MSG, CHAPTER_DIR_RE, PROLOGUE_DIR_NAME, DESK_DOCS_DIR_NAME, MANUSCRIPT_DIR_NAME, type TimelineDocSource, type WritingDocPaths } from "./story_manager";
+import { StoryManager, NO_VOL_MODE_MSG, CHAPTER_DIR_RE, PROLOGUE_DIR_NAME, DESK_DOCS_DIR_NAME, MANUSCRIPT_DIR_NAME, BACKUP_DIR_NAME, type TimelineDocSource, type WritingDocPaths } from "./story_manager";
 import { BOOK_SKILL_PHASE_KEYS, bookSkillPhaseKey, WORD_RANGE_DEFAULT, WORDS_VER, autoBookMissing, type AutoBookConfig, type BookSkillPhase, chKey, findChapterByStateKey, normalizePlanDate, parseChKey, type StoryState } from "./state_doc"; // v0.4.9+ findChapterByStateKey＝新建场景「级别」候选里定位当前激活章；v0.4.23+ normalizePlanDate＝设置写作周期终点的日期校验；WORDS_VER＝字数口径版本（漂移自检触发重扫）
 import { BANNED_LIST_SKILL_NAME, buildDefaultLlmConf, CHAT_REF_DOC_CATALOG, CHAT_REF_DOC_DEFAULTS, defaultBaseUrlForProvider, filterEnabledLlmConfigs, getVisibleLlmFields, IDENTITY_BOOST_SKILL_PREFIX, isLlmConfigEnabled, LEGACY_WRITING_TASK_SKILL_NAMES, normalizeLlmProvider, PALETTE_COMMAND_IDS, PLUGIN_LABEL, PLUGIN_NAME_CN, PHASE_CHAPTER_OUTLINE, PHASE_OUTLINE, PHASE_PLANNING, PHASE_REF_DOC_CATALOGS, PHASE_REF_DOC_DEFAULTS, PHASE_WORLDVIEW, PHASE_WRITING, REF_DOC_KEY_RENAMES, REF_DOC_LABELS, renameLlmConfig, resolveChatToolsMode, selectEnabledLlmName, SENSITIVE_LIST_SKILL_NAME, setLlmConfigEnabled, TENSION_TOOLBOX_SKILL_NAME, TIMELINE_TEMPLATE_SKILL_LABEL, TIMELINE_TEMPLATE_SKILL_NAME, toggleLlmConfigEnabled, WRITING_PHASE_LABELS, WRITING_TASK_SKILL_NAME } from "./plugin_config";
 import type { LlmConfigDoc, PluginConfig, WritingPhase } from "./plugin_config";
@@ -421,6 +421,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.awCmd("skill-new", "新建 Skill…（写作技巧技能：名称＋内容预填格式模板，保存位置可选系统级 SKILLS/ 或书籍级 案头资料/Skill/；保存后不进入配置）", () => this.cmdSkillNew());
 		this.awCmd("book-skill-phases", "书籍 Skill 阶段配置…（当前书五阶段各选用一个或多个 Skill，写入 故事状态.md，注入到系统 Skill 之后）", () => this.cmdBookSkillPhases());
 		this.awCmd("skill-cleanup", "整理系统技能文件（去重收口：重复/无效技能移入 SKILLS/_bak/、身份加强归位 身份/、时间线模板归位 系统提示词/，并同步引用清单 key；手动触发、不自动跑）", () => this.cmdSkillCleanup());
+		this.awCmd("clear-backups", "清理备份（清空本书 _backup/ 全部备份目录——对话改稿/对话删除/文件补丁/撤销前/已消耗等，移入回收站可找回；清理后这些笔不能再经对话撤销恢复）", () => void this.cmdClearBackups());
 
 		this.awCmd("chapter-delete", "删除章节（移入回收站并清理元数据）", () => this.cmdChapterDelete());
 		this.awCmd("chapter-rename", "重命名章节标题（同步目录名与文档引用）", () => this.cmdChapterRename());
@@ -2816,6 +2817,48 @@ async cmdRenameChapterFile(): Promise<void> {
         this.notifyError("重命名失败", e);
     }
 }
+
+	/** 清理备份：把本书 `_backup/` 下**全部**备份目录（对话改稿_/对话删除_/文件补丁_/对话撤销_/已撤销_/人物合并_/改书名_/角色改名_ 等所有类型）
+	 *  移入回收站——与删章/删文件夹同口径走 `fileManager.trashFile`（尊重用户删除偏好：系统回收站可找回、或直接删除）。
+	 *  备份＝撤销链数据源（`undo_last_doc_edit`/`restore_backup`），清理＝一次性放弃全部恢复能力，确认框列目录数与文件总数把关。
+	 *  `_backup/` 目录本身保留（空目录不展示[写字台树已隐藏]、下次备份继续复用）。列表复用 `listChatBackupDirs`（与 list_backups/undo 同一事实源）。 */
+	async cmdClearBackups(): Promise<void> {
+		if (!(await this.ensureWorkDir())) return;
+		const story = await this.requireStory();
+		if (!story) return;
+		const listed = await this.listChatBackupDirs(story);
+		if (typeof listed === "string" || !listed.dirs.length) {
+			new Notice("本书 _backup/ 下没有备份可清理。");
+			return;
+		}
+		const backupRoot = `${this.manager.storyPath(story)}/${BACKUP_DIR_NAME}`;
+		let fileCount = 0;
+		for (const name of listed.dirs) fileCount += this.app.vault.getFiles().filter((f) => f.path.startsWith(`${backupRoot}/${name}/`)).length;
+		const ok = await this.confirmBox(
+			"清理本书全部备份？",
+			`将把 ${story}/${BACKUP_DIR_NAME}/ 下 ${String(listed.dirs.length)} 个备份目录（共 ${String(fileCount)} 个文件）移入回收站（按 Obsidian 删除偏好：系统回收站＝可找回、直接删除＝不可找回）。备份是「撤销最近一次改动」与 restore_backup 的数据源——清理后这些改动将无法再经对话撤销恢复。`,
+			"移入回收站"
+		);
+		if (!ok) return;
+		let moved = 0;
+		const failed: string[] = [];
+		for (const name of listed.dirs) {
+			const node = this.app.vault.getAbstractFileByPath(`${backupRoot}/${name}`);
+			if (node instanceof TFolder) {
+				try {
+					await this.app.fileManager.trashFile(node);
+					moved++;
+				} catch {
+					failed.push(name);
+				}
+			} else {
+				failed.push(name);
+			}
+		}
+		this.notifyContextChanged();
+		const msg = `已清理 ${String(moved)} 个备份目录（共 ${String(fileCount)} 个文件），移入回收站`;
+		new Notice(failed.length ? `${msg}；失败：${failed.join("、")}` : msg, 8000);
+	}
 
 	// ---------- 打包合集（/pack）----------
 
@@ -6775,7 +6818,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		});
 		const storyDir = this.app.vault.getAbstractFileByPath(this.manager.storyPath(storyName));
 		const deskDir = this.app.vault.getAbstractFileByPath(this.manager.deskDocsPath(storyName)); // 「案头资料/」（新布局）；旧布局尚未迁移时不存在
-		// 「案头资料」小节展示 = 「案头资料/」内容 ∪ 书根剩余项（故事状态.md/卷.md/AI提示词/ 等系统项留书根一并展示；「案头资料/」「书稿/」两个容器自身不列入）
+		// 「案头资料」小节展示 = 「案头资料/」内容 ∪ 书根剩余项（故事状态.md/卷.md/AI提示词/ 等系统项留书根一并展示；「案头资料/」「书稿/」两个容器自身与 `_backup/` 备份目录不列入）
 		const srcDirs = [deskDir, storyDir].filter((d): d is TFolder => d instanceof TFolder);
 		const knownVolNames = new Set(vols.map((v) => this.manager.volumeFolderName(v))); // 已建卷的实体目录名集合，用于过滤书根文件夹（旧布局未迁移时生效）
 		const globalFiles: StatusFileEntry[] = [];
@@ -6786,6 +6829,7 @@ async cmdRenameChapterFile(): Promise<void> {
 					globalFiles.push({ path: f.path, name: f.name });
 				} else if (f instanceof TFolder && d === storyDir) {
 					if (f.name === DESK_DOCS_DIR_NAME || f.name === MANUSCRIPT_DIR_NAME) continue; // 新布局两容器
+					if (f.name === BACKUP_DIR_NAME) continue; // 备份目录（_backup/对话改稿_…/文件补丁_… 等）不展示
 					if (CHAPTER_DIR_RE.test(f.name) || knownVolNames.has(f.name) || f.name === PROLOGUE_DIR_NAME) continue;
 					globalFolders.push({ path: f.path, name: f.name, files: this.statusFolderFiles(f) });
 				} else if (f instanceof TFolder) {

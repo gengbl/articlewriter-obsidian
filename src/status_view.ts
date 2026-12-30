@@ -92,7 +92,7 @@ export interface StatusDetail {
 	volumes: StatusVolumeEntry[];
 	chapters: StatusChapterEntry[];
 	globalFiles: StatusFileEntry[];
-	globalFolders: StatusFolderEntry[]; // 「案头资料/」内文件夹 ∪ 书根剩余文件夹（排除「案头资料」「书稿」两容器、章节目录、卷实体目录、引言目录）；空数组=尚无
+	globalFolders: StatusFolderEntry[]; // 「案头资料/」内文件夹 ∪ 书根剩余文件夹（排除「案头资料」「书稿」两容器、`_backup` 备份目录、章节目录、卷实体目录、引言目录）；空数组=尚无
 	prologueFiles: StatusFileEntry[]; // 书根「引言」文件夹直属 md（全书唯一）；空数组=尚无引言
 	useVolumes?: boolean; // v0.0.16+：false=无卷模式（纯 书→章），隐藏全部「新建卷」入口；缺省/true=有卷
 }
