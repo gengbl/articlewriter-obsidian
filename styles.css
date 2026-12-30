@@ -248,7 +248,7 @@
 }
 
 /* 对话面板底部按钮行（v0.4.7+，类名避开 v0.4.6 已删除的 `.aw-chat-actions`）：
-   左组＝故事流程规划（模式切换）/ 压缩上下文 / 重新加载对话 / 清空对话，右组＝保存方案（规划模式才显示）/ 发送 / 停止生成（DOM 顺序即此顺序）。
+   左组＝故事流程规划（模式切换）/ 重新加载对话 / 清空对话，右组＝保存方案（规划模式才显示）/ 发送 / 停止生成（DOM 顺序即此顺序；v0.4.44+「压缩上下文」按钮移除＝压缩全自动、发送前按窗口阈值触发）。
    「发送」用 margin-left:auto 把右组整体顶到右缘（右组按钮仍成组挨着），窄屏换行时右组自成一行。 */
 .aw-chat-view .aw-chat-btns {
 	display: flex;
@@ -263,15 +263,6 @@
 .aw-chat-view .aw-chat-btns .is-active {
 	background: var(--interactive-accent);
 	color: var(--text-on-accent);
-}
-
-/* v0.4.34+ 气泡内「保存本条回复」按钮（对话含保存/写入意图时挂在该条助手回复正文下方）：
-   小一号、右对齐，与底部按钮行视觉区分；点击走与「保存方案」同款保存流程 */
-.aw-chat-view .aw-chat-msg .aw-chat-saveinline {
-	display: block;
-	margin: 6px 0 0 auto;
-	padding: 2px 10px;
-	font-size: 0.85em;
 }
 
 /* @ 引用候选弹窗：锚定在输入框上方，↑↓/Enter/Esc 或点击选择 */
@@ -2590,11 +2581,12 @@ body.is-mobile .aw-tl-item > .aw-tl-anchor { /* 触屏没有 hover＝引出点�
 }
 
 /* 弹窗内的**列表/正文容器**用 vh 设上限（`.aw-action-list` 60vh／`.aw-panel-body` 65vh／`.aw-fixrefs-review` 55vh／
-   `.aw-chat-body` 58vh）＝PC 上防止弹窗高过屏幕。手机上弹窗本身已被核心 `--dialog-max-height` 限高＋内容层滚动，
+   `.aw-chat-body` 58vh／`.aw-saveplan-list` 40vh）＝PC 上防止弹窗高过屏幕。手机上弹窗本身已被核心 `--dialog-max-height` 限高＋内容层滚动，
    再叠一层 vh 上限＝双重限高（外层还没满、内层先出滚动条）。手机版把内层上限放开，交给弹窗外层滚动。 */
 .is-phone .aw-modal .aw-action-list,
 .is-phone .aw-modal .aw-panel-body,
-.is-phone .aw-modal .aw-fixrefs-review {
+.is-phone .aw-modal .aw-fixrefs-review,
+.is-phone .aw-modal .aw-saveplan-list {
 	max-height: none;
 }
 
@@ -3778,6 +3770,31 @@ body.is-mobile .aw-tl-item > .aw-tl-anchor { /* 触屏没有 hover＝引出点�
 .aw-fixrefs-pair-new {
 	color: var(--text-normal);
 	margin-bottom: 8px;
+}
+
+/* v0.4.44+ 保存方案确认弹窗（SavePlanConfirmModal）：要保存项按列表显示——用户要求「按列表的方式显示要保存项」。
+   显式 list-style/缩进（Obsidian 弹窗主题可能重置 ul 样式）；列表区 max-height 滚动（.aw-fixrefs-review 同款约定，
+   手机版在上方 .is-phone 清单里解除内层上限、交弹窗外层滚动）；文件路径加粗＋动作说明弱化色（.aw-dim）。 */
+.aw-saveplan-list {
+	max-height: 40vh;
+	overflow-y: auto;
+	margin: 8px 0;
+	padding-left: 1.6em;
+	list-style: disc;
+}
+
+.aw-saveplan-list li {
+	margin: 4px 0;
+	overflow-wrap: anywhere; /* 长文件路径折行不撑破弹窗 */
+}
+
+.aw-saveplan-desc {
+	margin-left: 8px; /* 路径与动作说明的间距（正文不用全角空格＝no-irregular-whitespace 会拦） */
+}
+
+.aw-saveplan-note {
+	margin: 4px 0;
+	font-size: var(--font-ui-smaller);
 }
 
 /* ---------- 场景面板（v0.4.7+）：三层《场景.md》卡片画布（CanvasPanel 三段结构同时间线：body 滚动/sizer 撑范围/zoom 绝对定位内容） ---------- */

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SKILLS } from "./skills_default";
 import { TIMELINE_HIERARCHY_BULLET_HARD, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2 } from "./skills_default";
 import { hardTimelineHierarchyText, stripPromptBlock, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2 } from "./prompts";
-import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, STORY_FLOW_PLAN_EVENT_GROUNDING, STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE, STORY_FLOW_PLAN_EXTEND_ANCHOR, STORY_FLOW_PLAN_EXTEND_CLAUSE, STORY_FLOW_PLAN_EXTEND_CLAUSE_V1, STORY_FLOW_PLAN_NO_FLOW_CLAUSE, STORY_FLOW_PLAN_OUTPUT_DOC_V2, STORY_FLOW_PLAN_OUTPUT_DOC_V3, STORY_FLOW_PLAN_OUTPUT_DOC_V4, STORY_FLOW_PLAN_STAGE2_OPEN_V1, STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE, TENSION_FIX_NOTE_EVENT_FIELD_V1, TENSION_FIX_NOTE_EVENT_FIELD_V2, TASK_PROMPTS } from "./prompts";
+import { applyWordRangeVars, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildContinuePrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildWorldviewGenPrompt, buildChapterRefFixPrompt, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_REF_BAN, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, parseChapterWithSummary, wordTargetHint, withSharedContextPrefix, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, STORY_FLOW_PLAN_EVENT_GROUNDING, STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE, STORY_FLOW_PLAN_EXTEND_ANCHOR, STORY_FLOW_PLAN_EXTEND_CLAUSE, STORY_FLOW_PLAN_EXTEND_CLAUSE_V1, STORY_FLOW_PLAN_NO_FLOW_CLAUSE, STORY_FLOW_PLAN_OUTPUT_DOC_V2, STORY_FLOW_PLAN_OUTPUT_DOC_V3, STORY_FLOW_PLAN_OUTPUT_DOC_V4, STORY_FLOW_PLAN_PATCH_ANCHOR, STORY_FLOW_PLAN_PATCH_CLAUSE, STORY_FLOW_PLAN_STAGE2_OPEN_V1, STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE, TENSION_FIX_NOTE_EVENT_FIELD_V1, TENSION_FIX_NOTE_EVENT_FIELD_V2, TASK_PROMPTS, CHAT_PATCH_CLAUSE, STORY_FLOW_PLAN_PATCH_CLAUSE_V1, STORY_FLOW_PLAN_PATCH_CLAUSE_V2 } from "./prompts";
 
 void test("default seeded skills preserve every opt-in skill extracted from hardcoded prompts", () => {
 	assert.ok(DEFAULT_SKILLS["编写类型与格式规则"], "story type skill must be seeded by default");
@@ -599,7 +599,7 @@ void test("v0.4.31+ 「事件提问引导」条款：阶段二提问先行（大
 	assert.ok(!STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE.includes(STORY_FLOW_PLAN_EXTEND_CLAUSE), "引导条款与故事线扩展条款不得互为子串");
 });
 
-void test("v0.4.32+ 「无故事流程文档」事件挖掘指引：运行时条件注入（不进种子）；从【时间线】【世界观设定】挖候选事件、标来源＋【草案】；挖出的事件按人归线、草案按人分章（保存才能拆成《事件线/<人名>.md》）", () => {
+void test("v0.4.32+ 「无故事流程文档」事件挖掘指引：运行时条件注入（不进种子）；从【时间线】【世界观设定】挖候选事件、标来源＋【草案】；挖出的事件按人归线、草案按人分章（v0.4.45+ 经 aw-patch 补丁块落盘）", () => {
 	const cur = TASK_PROMPTS["故事流程规划/系统提示词"] ?? "";
 	assert.ok(!cur.includes(STORY_FLOW_PLAN_NO_FLOW_CLAUSE), "挖掘指引是运行时条件注入、不进种子模板（种子无条件含它会对已有方案的书误触发）");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("不得凭空编造事件"), "无已保存方案时禁止凭空编造");
@@ -608,12 +608,12 @@ void test("v0.4.32+ 「无故事流程文档」事件挖掘指引：运行时条
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("逐条标注来源板块并标【草案】"), "候选事件标来源＋【草案】");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("必须按人归入事件线组织"), "挖出的事件按人归线");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("每条线指定唯一主角") && STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("主线/支线/暗线一律按人归属"), "每线唯一主角、主线/支线/暗线都按人归属");
-	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("草案按人分章「## 事件线 · <人名>」") && STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("与定稿同构"), "草案按人分章（与定稿同构）——回复含人物章是 detectStoryFlowSaveMode 拆分保存的触发条件");
+	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("草案按人分章「## 事件线 · <人名>」") && STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("与定稿同构"), "草案按人分章（与定稿同构）——补丁块按人档落盘的内容基础");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("类型/主次/关联人物/目标/线级里程碑/交汇线/揭示节点/确认状态字段行"), "线字段行齐全（parseLineBlocks 按这些字段解析）");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("字段行必须写成「- 类型：主线」这样的列表行") && STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("禁止用表格写字段"), "字段行＝列表行格式（禁止表格——实测本地模型用表格写字段、fieldOf 解析为空）");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("章题人名写裸名、不带「（主角）」等任何后缀"), "章题人名＝裸名（后缀会进人物档文件名/H1/wikilink）");
-	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("《案头资料/事件线/<人名>.md》（一人一档、文件夹自动创建）") && STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("「事件线总览」表引用"), "保存形态＝按人档＋主文档总览引用");
-	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("定稿必须按【输出纪律】第 2 条整份输出") && STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("再让用户点「保存方案」做正式拆分保存"), "定稿整份输出后才走保存拆分");
+	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("按【文件写入协议（aw-patch）】落盘：每个一人档输出一个补丁块（文件：案头资料/事件线/<人名>.md、方式：覆盖") && STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("并同步用补丁更新主文档「事件线总览」表（程序不再生成总览与引用）"), "落盘形态＝aw-patch 补丁块（按人档覆盖＋总览表同步维护）");
+	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("定稿内容仍按【输出纪律】第 2 条") && !STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("保存方案"), "定稿格式仍按输出纪律第 2 条；旧「保存方案」表述已随 v0.4.45+ 协议移除");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("事件提问引导条款时，先向用户提问收集关键决策"), "与事件提问引导条款协作（挖出候选后提问收决策）");
 	assert.ok(STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes("某类资料缺失就跳过该来源、不硬凑"), "资料缺失容错");
 	assert.ok(!STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes(STORY_FLOW_PLAN_EXTEND_ANCHOR) && !STORY_FLOW_PLAN_NO_FLOW_CLAUSE.includes(STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE), "与锚点/引导条款不互为子串");
@@ -705,4 +705,65 @@ void test("v0.4.36+ 「故事设计硬条款」：种子含五条质量闸且落
 	assert.equal(upgraded, cur, "单对换代结果＝种子逐字一致（新装文件 includes(to) 跳过、存量文件换代后幂等）");
 	assert.ok(!STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE.includes(anchor), "锚点与条款不互为子串（replace 不错配）");
 	assert.equal(cur.split(STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE).length - 1, 1, "条款在种子中只出现一次");
+});
+
+void test("v0.4.45+ 「文件写入协议（aw-patch）」条款：唯一落盘路径＝补丁块＋面板确认；种子含条款且落位最末；换代对锚点唯一、换代结果与种子逐字一致（幂等）", () => {
+	const cur = TASK_PROMPTS["故事流程规划/系统提示词"] ?? "";
+	assert.ok(cur.includes(STORY_FLOW_PLAN_PATCH_CLAUSE), "种子含文件写入协议条款");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("aw-patch"), "条款指明围栏 info 串 aw-patch");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("覆盖（整份文件换成内容") && STORY_FLOW_PLAN_PATCH_CLAUSE.includes("替换节") && STORY_FLOW_PLAN_PATCH_CLAUSE.includes("追加"), "三种写入方式齐备（覆盖/替换节/追加）");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("唯一的文件写入路径") && STORY_FLOW_PLAN_PATCH_CLAUSE.includes("面板没有「保存方案」按钮") && STORY_FLOW_PLAN_PATCH_CLAUSE.includes("一律作废"), "唯一路径声明＋旧「保存方案」表述作废");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("案头资料/事件线/<人名>.md") && STORY_FLOW_PLAN_PATCH_CLAUSE.includes("目录会自动创建"), "按人档路径＋新文件目录自动创建");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("不再由程序生成") && STORY_FLOW_PLAN_PATCH_CLAUSE.includes("由你用补丁维护"), "总览表/相关故事线引用改由模型补丁维护");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("不给《时间线.md》写补丁"), "时间线不做补丁写入（唯一路径＝生成时间线命令）");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("纯讨论、提问、草案头脑风暴轮次不附补丁块"), "草案轮次不附补丁块");
+	// 落位＝种子最末（输出纪律 #6 之后、最高近因性）；换代模拟＝对旧文本（种子去掉尾部「\n＋条款」）单对替换
+	const suffix = `\n${STORY_FLOW_PLAN_PATCH_CLAUSE}`;
+	assert.ok(cur.endsWith(suffix), "条款落位＝种子最末");
+	const oldText = cur.slice(0, cur.length - suffix.length);
+	assert.equal(oldText.split(STORY_FLOW_PLAN_PATCH_ANCHOR).length - 1, 1, "换代锚点在旧文本中全文唯一");
+	const upgraded = oldText.replace(STORY_FLOW_PLAN_PATCH_ANCHOR, `${STORY_FLOW_PLAN_PATCH_ANCHOR}${suffix}`);
+	assert.equal(upgraded, cur, "单对换代结果＝种子逐字一致（新装文件 includes(to) 跳过、存量文件换代后幂等）");
+	assert.equal(cur.split(STORY_FLOW_PLAN_PATCH_CLAUSE).length - 1, 1, "条款在种子中只出现一次");
+});
+
+void test("v0.4.45+ 普通对话版 aw-patch 条款（CHAT_PATCH_CLAUSE）：三方式齐备＋确认备份口径＋与规划版差异（不提保存方案作废/总览表/时间线）", () => {
+	assert.ok(CHAT_PATCH_CLAUSE.includes("aw-patch"), "条款指明围栏 info 串 aw-patch");
+	assert.ok(CHAT_PATCH_CLAUSE.includes("覆盖（整份文件换成内容") && CHAT_PATCH_CLAUSE.includes("替换节") && CHAT_PATCH_CLAUSE.includes("追加"), "三种写入方式齐备（覆盖/替换节/追加）");
+	assert.ok(CHAT_PATCH_CLAUSE.includes("只能写当前小说目录内的文件") && CHAT_PATCH_CLAUSE.includes("目录会自动创建"), "书内限界＋新文件目录自动创建");
+	assert.ok(CHAT_PATCH_CLAUSE.includes("纯讨论、提问、问答、头脑风暴轮次不附补丁块"), "问答/讨论轮次不附补丁块");
+	assert.ok(CHAT_PATCH_CLAUSE.includes("不得在用户确认前宣称「已保存/已写入」"), "确认前不得宣称已写入（确认+备份口径与规划版一致）");
+	assert.ok(!CHAT_PATCH_CLAUSE.includes("保存方案") && !CHAT_PATCH_CLAUSE.includes("事件线总览") && !CHAT_PATCH_CLAUSE.includes("时间线"), "规划专属内容不进普通对话版（无按钮可作废、无总览表/时间线特则）");
+	assert.ok(!STORY_FLOW_PLAN_PATCH_CLAUSE.includes("案头资料/人物档案/<人名>.md"), "规划版与对话版示例路径不同（各自贴用）");
+	assert.ok(CHAT_PATCH_CLAUSE.includes("内容必须写在围栏之内、闭合围栏之前"), "普通对话版含规则「内容必须在围栏内」（v0.4.45+ 过早闭合跑偏）");
+});
+
+void test("v0.4.45+ 条款换代链 V1→V3／V2→V3（规则 7 围栏内＋微调方式）：新版前缀链成立；两种存量形态按对序（V2 对在前）换代＝种子逐字一致（幂等、不双份）", () => {
+	const cur = TASK_PROMPTS["故事流程规划/系统提示词"] ?? "";
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes(STORY_FLOW_PLAN_PATCH_CLAUSE_V2.split("\n").pop() ?? "§"), "V3 保留 V2 的尾行（规则 7 原文在位）");
+	assert.ok(!STORY_FLOW_PLAN_PATCH_CLAUSE_V1.includes("内容必须写在围栏之内"), "V1 无规则 7");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE_V2.includes("内容必须写在围栏之内"), "V2 含规则 7");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("内容必须写在围栏之内、闭合围栏之前"), "规则 7 在位");
+	assert.ok(STORY_FLOW_PLAN_PATCH_CLAUSE.includes("微调（局部替换") && STORY_FLOW_PLAN_PATCH_CLAUSE.includes("找到＝原文逐字片段"), "V3 含微调方式＋找到/替换为字段");
+	assert.ok(CHAT_PATCH_CLAUSE.includes("内容必须写在围栏之内、闭合围栏之前"), "普通对话版含规则「内容必须在围栏内」");
+	assert.ok(CHAT_PATCH_CLAUSE.includes("微调（局部替换") && CHAT_PATCH_CLAUSE.includes("同一件事二选一"), "普通对话版含微调方式＋工具分工条款");
+	assert.ok(!CHAT_PATCH_CLAUSE.includes("保存方案") && !CHAT_PATCH_CLAUSE.includes("事件线总览") && !CHAT_PATCH_CLAUSE.includes("时间线"), "规划专属内容不进普通对话版");
+	// 模拟 applySkillTextUpgrades 对序（includes(to) 先跳过）：V1 形态与 V2 形态两种存量文件都换代＝种子逐字一致
+	const applyPairs = (text: string): string => {
+		let next = text;
+		const pairs: Array<[string, string]> = [
+			[STORY_FLOW_PLAN_PATCH_CLAUSE_V2, STORY_FLOW_PLAN_PATCH_CLAUSE],
+			[STORY_FLOW_PLAN_PATCH_CLAUSE_V1, STORY_FLOW_PLAN_PATCH_CLAUSE],
+		];
+		for (const [from, to] of pairs) {
+			if (next.includes(to) || !next.includes(from)) continue;
+			next = next.replace(from, to);
+		}
+		return next;
+	};
+	const v1File = cur.replace(STORY_FLOW_PLAN_PATCH_CLAUSE, STORY_FLOW_PLAN_PATCH_CLAUSE_V1);
+	const v2File = cur.replace(STORY_FLOW_PLAN_PATCH_CLAUSE, STORY_FLOW_PLAN_PATCH_CLAUSE_V2);
+	assert.equal(applyPairs(v1File), cur, "V1 存量（锚点+V1）换代＝种子逐字一致");
+	assert.equal(applyPairs(v2File), cur, "V2 存量（锚点+V2）换代＝种子逐字一致（V2 对先跑、V1 对 includes(to) 跳过、规则 7 不双份）");
+	assert.equal(applyPairs(cur), cur, "新装文件两对均跳过（幂等）");
 });

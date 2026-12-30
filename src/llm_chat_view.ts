@@ -4,7 +4,7 @@ import { chatStream, describeLlmError, normalizeBaseURL } from "./llm_client";
 import type { ChatToolCall, Message } from "./llm_client";
 import { CHAT_DOC_EDIT_TOOLS, CHAT_GENERATION_TOOLS, CHAT_TOOLS_PAYLOAD, CHAT_WRITING_TOOLS, MAX_TOOL_ROUNDS, MAX_TRUNCATION_CONTINUES, TOOL_RESULT_MAX_CHARS } from "./chat_tools";
 import { isPureChatter } from "./chat_intent";
-import { pt, ptT } from "./prompts"; // v0.4.14+ 对话面板固定消息文案走 TASK_PROMPTS（SKILLS/系统提示词/对话面板/ 盘上可编辑）
+import { pt, ptT, CHAT_PATCH_CLAUSE } from "./prompts"; // v0.4.14+ 对话面板固定消息文案走 TASK_PROMPTS（SKILLS/系统提示词/对话面板/ 盘上可编辑）；v0.4.45+ CHAT_PATCH_CLAUSE＝普通对话 aw-patch 条款（运行时注入、见 composeSystemPrompt）
 import { errMsg } from "./err";
 import { ensureParentFolders, SessionPickerModal, type SessionPickerItem } from "./modals";
 import {
@@ -33,10 +33,10 @@ import {
 	shouldAutoCompress,
 	splitCompressWindow,
 } from "./chat_session";
-// v0.4.27+ 故事流程规划模式（面板内切换、不另设面板）：独立会话文件名/归档前缀/历史窗口化/最新助手回复提取（纯模块 src/story_flow.ts）
-import { latestAssistantText, STORY_FLOW_ARCHIVE_PREFIX, STORY_FLOW_SESSION_NAME, storyFlowArchiveName, wantsPlanAutoSave, windowHistory } from "./story_flow";
+// v0.4.27+ 故事流程规划模式（面板内切换、不另设面板）：独立会话文件名/归档前缀/历史窗口化（纯模块 src/story_flow.ts）
+import { STORY_FLOW_ARCHIVE_PREFIX, STORY_FLOW_SESSION_NAME, storyFlowArchiveName, windowHistory } from "./story_flow";
 import { detectStoryFlowSaveMode, splitPlanOutput } from "./storyline_docs";
-import { appendPendingTensionIssues, formatPlanTensionIssues, scanPlanTension } from "./plan_tension";
+import { formatPlanTensionIssues, scanPlanTension } from "./plan_tension";
 
 // v0.4.37+ 流式稳健性两常量组（实测 12-30 卡死事故：本地模型 305 tok/s 高速流＋请求排队 11 分钟无响应，
 // 渲染进程主线程被逐 chunk 的 DOM 写＋强制同步布局打满 26 分钟、流事件饿死、回复没接完）：
@@ -62,13 +62,14 @@ type AutoCompressOutcome = { send: boolean; warning?: string };
  * 每轮请求前置对话专用系统提示词（对齐 CLI chat.py _chat_reply：友好助手身份+当前小说上下文快照），多轮历史用原生 messages 传递。
  * v0.4.6+ 会话持久化：每轮（含中断留存的半截回复）自动保存到当前书《案头资料/AI会话/对话 YYYY-MM-DD HHMM.md》
  * （格式见 src/chat_session.ts）；面板重开自动加载该目录最近会话；「重新加载」从磁盘读回（支持人工编辑后的文件）；
- * 「压缩上下文」把保留窗之外的早期轮次经 LLM 合并成摘要轮（注入系统提示词、不再逐轮重发）；「清空对话」解除会话绑定、下一轮另起新文件。
+ * 上下文压缩全自动（v0.4.44+ 移除手动按钮）：发送前按模型窗口估算预算、超阈值就把早期轮次经 LLM 合并成摘要轮（注入系统提示词、不再逐轮重发）；「清空对话」解除会话绑定、下一轮另起新文件。
  * 无当前小说（纯问答模式）时不落盘、仅内存。关闭面板时中断进行中的请求。
  * v0.4.27+ **规划模式**（按钮行「故事流程规划」切换，不另设面板）：切到书级故事流程规划——系统提示词换方法论
  * （main.ts getStoryFlowPlanSystemPrompt＝TASK_PROMPTS「故事流程规划/系统提示词」＋书级资料既定事实）、会话换独立文件
- * 《案头资料/AI会话/故事流程规划.md》（归档前缀同「故事流程规划 」）、工具调用强制关、不做自动压缩（历史只发最近
- * PLAN_HISTORY_TURN_CAP 条）、按钮行多出「保存方案」＝最新一版规划经确认写入书级《案头资料/故事流程.md》
- * （只落盘故事流程、不自动改《时间线.md》；时间线由用户显式跑「生成时间线」重建——该命令强制注入故事流程作原料）。
+ * 《案头资料/AI会话/故事流程规划.md》（归档前缀同「故事流程规划 」）、工具调用强制关、历史与普通对话同款自动压缩（v0.4.44+；
+ * 另保留最近 PLAN_HISTORY_TURN_CAP 条固定窗口兜底）、v0.4.45+ 文件写入改走「aw-patch 补丁协议」＝模型在回复里输出
+ * ```aw-patch 补丁块自行决定哪些内容写进哪个文件，插件解析后经列表确认、备份原文件再写盘（无保存按钮；不自动改《时间线.md》——
+ * 时间线由用户显式跑「生成时间线」重建，该命令强制注入故事流程作原料）。
  */
 export class LlmChatView extends ItemView {
 	static readonly VIEW_TYPE = "articlewriter-llm-chat";
@@ -88,7 +89,6 @@ export class LlmChatView extends ItemView {
 	private sendBtn!: HTMLButtonElement;
 	private stopBtn!: HTMLButtonElement;
 	private clearBtn!: HTMLButtonElement;
-	private compressBtn!: HTMLButtonElement;
 	private reloadBtn!: HTMLButtonElement;
 	private sessionLineEl!: HTMLElement;
 	private history: SessionTurn[] = [];
@@ -121,12 +121,13 @@ export class LlmChatView extends ItemView {
 	 *  v0.4.28+ query＝本轮用户消息原文（书级资料按它做相关性筛选）、budgetTokens＝资料段 token 预算（planPromptBudget 算出；窗口未知＝undefined 不兜底）；
 	 *  返回 filtered＝资料确有筛选（状态行提示用） */
 	private getPlanSystemPrompt?: (query?: string, budgetTokens?: number) => Promise<{ text: string; hasStory: boolean; filtered?: boolean }>;
-	/** v0.4.27+ 「保存方案」执行器（由 main.ts 注入 saveStoryFlowDoc）：最新一版规划文本落盘书级《案头资料/故事流程.md》；返回落盘路径、取消＝null */
-	private savePlanDoc?: (text: string) => Promise<string | null>;
+	/** v0.4.45+ 「文件写入协议（aw-patch）」执行器（由 main.ts 注入 applyPlanPatches；普通对话＋规划模式同款）：解析回复里的 ```aw-patch 补丁块
+	 *  （模型决定哪些内容写哪个文件）→ 书内定位 → 列表确认 → 备份 → 写盘；返回落盘路径摘要、无补丁/取消＝null。
+	 *  第 2 参 truncatedNote＝本轮截断说明（max_tokens 续写达上限/输出崩溃）——非空时执行器跳过应用（内容可能不完整） */
+	private applyPlanPatches?: (text: string, truncatedNote?: string) => Promise<string | null>;
 	/** v0.4.27+ 规划模式开关（按钮行「故事流程规划」/命令 story-flow-plan 触发）：开＝会话文件/系统提示词/工具与压缩策略全切换到规划口径 */
 	private planMode = false;
 	private planBtn!: HTMLButtonElement;
-	private savePlanBtn!: HTMLButtonElement;
 	/** 普通模式的输入框悬停说明原文（buildUI 赋值时记录；规划模式切回时恢复用，见 applyPlanModeUI） */
 	private chatInputTitle = "";
 
@@ -140,7 +141,7 @@ export class LlmChatView extends ItemView {
 		getAutoRefBlocks?: (raw: string, planMode?: boolean) => Promise<{ text: string; labels: string[] }>,
 		execTool?: (name: string, argsJson: string) => Promise<string>,
 		getPlanSystemPrompt?: (query?: string, budgetTokens?: number) => Promise<{ text: string; hasStory: boolean; filtered?: boolean }>,
-		savePlanDoc?: (text: string) => Promise<string | null>
+		applyPlanPatches?: (text: string, truncatedNote?: string) => Promise<string | null>
 	) {
 		super(leaf);
 		this.getConf = getConf;
@@ -151,7 +152,7 @@ export class LlmChatView extends ItemView {
 		this.getAutoRefBlocks = getAutoRefBlocks;
 		this.execTool = execTool;
 		this.getPlanSystemPrompt = getPlanSystemPrompt;
-		this.savePlanDoc = savePlanDoc;
+		this.applyPlanPatches = applyPlanPatches;
 	}
 
 	getViewType(): string {
@@ -216,7 +217,7 @@ export class LlmChatView extends ItemView {
 		this.chatInputTitle = this.inputEl.title; // v0.4.27+ 记录普通模式原文（规划模式切换 UI 时恢复用）
 		// @ 引用候选弹窗：锚定在输入框上方，键入 @ 触发、随后续字符过滤
 		this.refPopupEl = inputBox.createDiv({ cls: "aw-ref-popup" });
-		this.inputEl.addEventListener("input", () => this.updateRefPopup());
+		this.inputEl.addEventListener("input", () => { this.updateRefPopup(); this.autoGrowInput(); });
 		this.inputEl.addEventListener("blur", () => window.setTimeout(() => this.hideRefPopup(), 150)); // 延迟收起让点击候选项先落地
 		this.inputEl.addEventListener("keydown", (e: KeyboardEvent) => {
 			if (this.refOpen) {
@@ -244,22 +245,16 @@ export class LlmChatView extends ItemView {
 			}
 		});
 
-		const btns = root.createDiv({ cls: "aw-chat-btns" }); // v0.4.7+ 按钮行：左组＝规划模式/压缩上下文/重新加载/清空，右组＝保存方案（规划模式才显示）/发送/停止生成（`aw-chat-send` 的 margin-left:auto 顶右，见 styles.css）
+		const btns = root.createDiv({ cls: "aw-chat-btns" }); // v0.4.7+ 按钮行：左组＝规划模式/重新加载/清空（v0.4.44+「压缩上下文」按钮移除＝压缩全自动、发送前按窗口阈值触发），右组＝发送/停止生成（`aw-chat-send` 的 margin-left:auto 顶右，见 styles.css；v0.4.45+「保存方案」按钮移除＝规划模式改走 aw-patch 文件写入协议、回复后自动弹确认）
 		this.planBtn = btns.createEl("button", { text: "故事流程规划" });
-		this.planBtn.title = "切换到书级故事流程规划：与 AI 多轮协作规划事件线/事件链/全书脉络（不写正文、不落具体章）。\n会话换独立文件《案头资料/AI会话/故事流程规划.md》、提示词换规划方法论＋书级资料、工具调用关、历史只带最近 20 条。\n再点一次切回普通对话（各自会话互不干扰）";
+		this.planBtn.title = "切换到书级故事流程规划：与 AI 多轮协作规划事件线/事件链/全书脉络（不写正文、不落具体章）。\n会话换独立文件《案头资料/AI会话/故事流程规划.md》、提示词换规划方法论＋书级资料、工具调用关；\n历史过长自动压缩成摘要（与普通对话同款，v0.4.44+）、另保留最近 20 条窗口兜底。\nv0.4.45+ 落盘走「文件写入协议」：AI 在回复里用 aw-patch 补丁块决定哪些内容写入哪个文件，面板自动解析并弹确认，确认后备份原文件再写入（不再有显式保存按钮）。\n再点一次切回普通对话（各自会话互不干扰）";
 		this.planBtn.addEventListener("click", () => void this.setPlanMode(!this.planMode));
 		if (!this.getPlanSystemPrompt) this.planBtn.detach(); // 未注入规划能力（理论上不会发生）＝不显示切换按钮
-		this.compressBtn = btns.createEl("button", { text: "压缩上下文" });
-		this.compressBtn.addEventListener("click", () => void this.compressContext());
 		this.reloadBtn = btns.createEl("button", { text: "重新加载对话" });
 		this.reloadBtn.title = this.sessionPickerTitle();
 		this.reloadBtn.addEventListener("click", () => void this.reloadSession());
 		this.clearBtn = btns.createEl("button", { text: "清空对话" });
 		this.clearBtn.addEventListener("click", () => void this.clearChat()); // v0.4.7+ 清空＝异步换文件（归档旧会话＋新建空《当前对话.md》）
-		this.savePlanBtn = btns.createEl("button", { cls: "aw-chat-saveplan", text: "保存方案" });
-		this.savePlanBtn.title = "把面板里最新一版规划（最后一条助手回复）写入书级《案头资料/故事流程.md》；已存在会弹覆盖确认。\nv0.4.34+ 对话里提出「保存/写入到文件/落盘」等要求时，该条回复下方会出现「保存本条回复」按钮，点它即按本流程保存这条回复。\n保存后不自动更新《时间线.md》——时间线由用户显式跑「生成时间线」重建（该命令强制注入本文档作事件依据，文件存在即生效，v0.4.27+）；策划指南经时间线间接参与；大纲生成仍需在阶段 2「书籍大纲和卷级大纲生成」的引用文档配置框添加「故事流程」";
-		this.savePlanBtn.addEventListener("click", () => void this.onSavePlan());
-		this.savePlanBtn.classList.add("is-hidden"); // 仅规划模式显示（applyPlanModeUI 切换）
 		this.sendBtn = btns.createEl("button", { cls: "aw-chat-send", text: "发送" });
 		this.sendBtn.classList.add("mod-cta");
 		this.sendBtn.addEventListener("click", () => void this.send());
@@ -344,7 +339,6 @@ export class LlmChatView extends ItemView {
 		this.stopBtn.disabled = !b;
 		this.sendBtn.disabled = b;
 		this.clearBtn.disabled = b;
-		this.compressBtn.disabled = b;
 		this.reloadBtn.disabled = b;
 		if (!b) this.focusInputIfVisible();
 	}
@@ -379,7 +373,7 @@ export class LlmChatView extends ItemView {
 	}
 
 	/** v0.4.27+ 助手气泡 Markdown 渲染：Obsidian 官方 MarkdownRenderer.render（不执行原始 HTML、安全；wikilink 按绑定会话文件解析、可点击跳转）。
-	 *  **仅显示层**——history/会话文件始终存原始 Markdown 源（可人工编辑、「保存方案」与「重新加载」不受影响）；
+	 *  **仅显示层**——history/会话文件始终存原始 Markdown 源（可人工编辑、aw-patch 补丁解析与「重新加载」不受影响）；
 	 *  流式期间保持纯文本（避免每个 chunk 重排闪烁），回复完成/加载历史时切格式化；渲染失败回落纯文本 */
 	private renderAssistantMarkdown(body: HTMLElement, text: string): void {
 		if (!text.trim()) return;
@@ -511,6 +505,7 @@ export class LlmChatView extends ItemView {
 		}
 		this.hideRefPopup();
 		this.inputEl.focus();
+		this.autoGrowInput(); // 程序赋值不触发 input 事件——手动同步高度
 	}
 
 	private hideRefPopup(): void {
@@ -520,16 +515,43 @@ export class LlmChatView extends ItemView {
 		this.refPopupEl.classList.remove("is-open");
 	}
 
+	/** v0.4.45+ 输入框自动高度：随内容增高、上限＝面板容器（containerEl）总高的 1/3——到达上限后框内滚动不再撑高
+	 *  （消息区 flex:1 1 auto 让位、按钮行 flex-shrink:0 不被挤出）；输入为空（含纯空白）清除内联高度＝恢复 rows=3 原始大小。
+	 *  调用点＝input 事件／@ 引用 token 插入／发送后清空三处（程序赋值不触发 input 事件、须手动调）。
+	 *  样式写法＝obsidianmd lint no-static-styles-assignment 认可的两类：清空（height:""＝移除属性）与带表达式的计算值
+	 *  （`${n}px`）；「先清空收拢再量 scrollHeight」＝元素回到 rows/min-height 基线后量出的就是内容自然高（等价 height:auto、且避开固定值）。 */
+	private autoGrowInput(): void {
+		const ta = this.inputEl;
+		if (!ta.value.trim()) {
+			ta.setCssProps({ height: "" }); // 空输入→清内联高度，回 rows=3／CSS min-height 初始大小
+			return;
+		}
+		const panelH = this.containerEl.clientHeight;
+		const maxH = panelH > 0 ? Math.floor(panelH / 3) : 0; // 上限＝面板总高 1/3；容器不可测（0）时不设限
+		ta.setCssProps({ height: "" }); // 先收拢再量：清内联高度→元素回 rows/min-height 基线，scrollHeight＝内容自然高
+		const contentH = ta.scrollHeight;
+		if (maxH > 0 && contentH > maxH) {
+			ta.setCssProps({ height: `${maxH}px` }); // 到上限＝停长、内容多出的部分框内滚动（textarea 默认 overflow:auto）
+			return;
+		}
+		ta.setCssProps({ height: `${contentH}px` });
+		// box-sizing 口径校准：border-box 下内容区＝设定高−padding−border，差几像素会提前出滚动条——按仍溢出量补足
+		if (ta.scrollHeight > ta.clientHeight) ta.setCssProps({ height: `${contentH + (ta.scrollHeight - ta.clientHeight)}px` });
+	}
+
+	/** v0.4.44+「本轮实际参与请求的轮次」唯一出口＝buildMessages/预算估算/会话行估算共用（代码重用收口）：
+	 *  普通模式＝提示词轨全量；规划模式＝摘要轮（若有）恒保留＋最近 PLAN_HISTORY_TURN_CAP 条（windowHistory 固定窗口兜底；会话文件仍存完整对话）。
+	 *  预算/压缩判定按它估算＝与实际发送量一致（规划模式不再因全量估算误压、也不被窗口隐藏可发送的轮次）。 */
+	private effectivePromptTurns(): SessionTurn[] {
+		if (!this.planMode) return this.promptTurns;
+		const head = this.promptTurns[0]?.role === "summary" ? [this.promptTurns[0]] : [];
+		return [...head, ...windowHistory(head.length ? this.promptTurns.slice(1) : this.promptTurns).turns];
+	}
+
 	private buildMessages(): Message[] {
 		const msgs: Message[] = [];
-		// v0.4.27+ 规划模式不做压缩（send 跳过 autoCompress），改用固定窗口：只发最近 PLAN_HISTORY_TURN_CAP 条（会话文件仍存完整对话）；
-		// 若提示词轨头部带摘要轮（从普通模式压缩后切过来）＝摘要恒保留、只窗口化其后的轮次
-		let turns = this.promptTurns; // v0.4.7+ 提示词轨（显示轨不进请求）；摘要轮不折入 messages（已折入系统提示词，见 send）
-		if (this.planMode) {
-			const head = turns[0]?.role === "summary" ? [turns[0]] : [];
-			turns = [...head, ...windowHistory(head.length ? turns.slice(1) : turns).turns];
-		}
-		for (const t of turns) {
+		// v0.4.7+ 提示词轨（显示轨不进请求）；摘要轮不折入 messages（已折入系统提示词，见 send）；规划模式窗口兜底统一走 effectivePromptTurns
+		for (const t of this.effectivePromptTurns()) {
 			if (t.role === "user") msgs.push({ role: "user", content: t.content });
 			else if (t.role === "assistant") msgs.push({ role: "assistant", content: t.content });
 		}
@@ -584,8 +606,8 @@ export class LlmChatView extends ItemView {
 		}
 		// v0.4.6+ 发送前自动压缩：完整预算＝系统提示词（含摘要块/工具规则）＋历史 user/assistant 轮＋本轮展开文本＋工具定义＋单轮工具结果预留＋回复预留；
 		// 超过窗口阈值先压一轮，压缩后仍超限则自适应保留窗继续压（最多 AUTO_COMPRESS_MAX_PASSES 次）；窗口未知/关闭自动/历史太短则不触发。
-		// v0.4.27+ 规划模式跳过压缩：历史由 buildMessages 固定窗口（最近 20 条）兜底，会话文件保持完整可读
-		const autoResult: AutoCompressOutcome = this.planMode ? { send: true } : await this.autoCompressIfNeeded(cfg, sysBase, pending);
+		// v0.4.44+ 规划模式也参与（原 v0.4.27+ 跳过压缩只用固定窗口）：同一套 autoCompressIfNeeded，预算按 effectivePromptTurns（实际发送口径）估算
+		const autoResult: AutoCompressOutcome = await this.autoCompressIfNeeded(cfg, sysBase, pending);
 		if (!autoResult.send) { // 压缩被「停止生成」中止：本轮不发送，避免用户停止后仍继续请求
 			this.setStatus("自动压缩已停止，本轮未发送", true);
 			return;
@@ -597,6 +619,7 @@ export class LlmChatView extends ItemView {
 		this.promptTurns.push({ role: "user", content: pending }); // v0.4.7+ 新轮同时进提示词轨
 		this.addMessage("user", autoLabels.length ? `${text}\n〔自动加载：${autoLabels.join("、")}〕` : text); // 气泡回显原始输入（保留 @ 引用标记不显示替换结果；自动加载只列清单）
 		this.inputEl.value = "";
+		this.autoGrowInput(); // v0.4.45+ 发送后清空＝输入框恢复初始高度
 		this.hideRefPopup();
 		const filterNote = planFiltered ? " · 书级资料已按消息筛选" : ""; // v0.4.28+ 规划模式资料相关性筛选生效时提示
 		this.setStatus(`${autoWarn}${sysContent ? `正在回复（${cfg.name || "?"}）· 已注入助手提示词${autoLabels.length ? ` · 自动加载 ${String(autoLabels.length)} 项` : ""}${filterNote} …` : `正在回复（${cfg.name || "?"}）· 未携带提示词${autoLabels.length ? ` · 自动加载 ${String(autoLabels.length)} 项` : ""}${filterNote} …`}`);
@@ -730,8 +753,8 @@ export class LlmChatView extends ItemView {
 					// v0.4.30+ 规划模式张力结构闸门：定稿全文（保存模式＝full）→ 确定性扫描（plan_tension.scanPlanTension：
 					// 张力曲线峰数/高潮位置、升级三层级＋重大反转、事件代价/阻力非空、暗线揭示节点、交汇线双向对称）。
 					// 命中 → 发修正注记自动修正一轮（同截断续写轮的请求结构：原稿进 messages 作 assistant 轮；
-					// 气泡与会话历史只留修正后定稿——不把原稿并进 answerAll，防「保存方案」把两版定稿叠存）；
-					// 一轮后仍不达标 → 软处理（状态行警告、不阻断；剩余未达标项在「保存方案」时程序追加进「待确认清单」，见 onSavePlan）。
+					// 气泡与会话历史只留修正后定稿——不把原稿并进 answerAll，防落盘把两版定稿叠存）；
+					// 一轮后仍不达标 → 软处理（状态行警告、不阻断；v0.4.45+ 保存管线拆除后不再程序追加「待确认清单」，由用户人工复核或让 AI 重新规划）。
 					const planDraft = combinedText();
 					if (this.planMode && planDraft.trim() && detectStoryFlowSaveMode(splitPlanOutput(planDraft)) === "full") {
 						const issues = scanPlanTension(planDraft);
@@ -743,7 +766,7 @@ export class LlmChatView extends ItemView {
 							continue;
 						}
 						if (issues.length && planTensionRetried && !planWarn) {
-							planWarn = `张力结构检查仍有 ${String(issues.length)} 项未达标（已自动修正一轮、不阻断保存）：「保存方案」时会把它们追加进文档「待确认清单」，请人工确认或让 AI 重新规划`;
+							planWarn = `张力结构检查仍有 ${String(issues.length)} 项未达标（已自动修正一轮、不阻断落盘）：请人工复核相关事件或让 AI 重新规划`;
 							new Notice(planWarn, 12000);
 						}
 					}
@@ -816,22 +839,27 @@ export class LlmChatView extends ItemView {
 			void this.updateCtxLine(); // 每轮后同步小说/章节行与提示词来源（期间可能执行过写作命令）
 			void this.updateSpLabel();
 			this.updateSessionLine();
-			// v0.4.34+ 本轮用户消息含「保存/写入到文件/落盘」等意图＝**不自动落盘**，改在该条回复气泡下挂「保存本条回复」按钮
-			// （story_flow.wantsPlanAutoSave 判定；点击＝经 savePlanText 走与「保存方案」同款流程：张力检查兜底＋ConfirmModal 列文件确认＋写入）。
-			// 按钮是瞬态 UI（不进 history/会话文件）：重开面板后消失，仍可点底部「保存方案」
-			if (this.planMode && !failed && finalText.trim() && wantsPlanAutoSave(text) && el.parentElement) {
-				this.addInlineSaveButton(el.parentElement, finalText);
+			// v0.4.45+ 「文件写入协议（aw-patch）」：每轮回复结束自动解析其中的 ```aw-patch 补丁块（普通对话＋规划模式同款，
+			// 应要求「正常对话时也用上打补丁这套功能」——普通模式条款由 composeSystemPrompt 运行时注入）——
+			// 有补丁交 main.ts applyPlanPatches（书内定位→列表确认→备份→写盘）；无补丁块静默（问答/讨论不打扰）。
+			// **截断保护**：本轮被 max_tokens 截断续写达上限/输出崩溃（truncWarn）＝补丁内容可能不完整，truncatedNote 交执行器跳过应用。
+			// 旧「保存方案/保存本条回复」按钮与 wantsPlanAutoSave 意图判定已随协议移除；fire-and-forget 不阻塞下一轮发送的 busy 态
+			if (!failed && finalText.trim()) {
+				void this.runPlanPatches(finalText, truncWarn);
 			}
 		}
 	}
 
-	/** v0.4.34+ 气泡内「保存」按钮：挂在助手气泡 wrap（.aw-chat-msg）尾部、正文下方；幂等（已有按钮不重复挂）。
-	 *  点击＝把**这条回复**（非「最新回复」——按钮绑定生成时的 finalText）经 savePlanText 保存：确认弹窗列全部将写文件、取消＝一字不动 */
-	private addInlineSaveButton(wrap: HTMLElement, replyText: string): void {
-		if (wrap.querySelector(".aw-chat-saveinline")) return;
-		const btn = wrap.createEl("button", { cls: "aw-chat-saveinline", text: "保存本条回复" });
-		btn.title = "把这条回复按「保存方案」流程写入书级《案头资料/故事流程.md》：含人物章/定稿标记时按人拆分《事件线/<人名>.md》＋主文档；\n写盘前确认弹窗列出全部将写文件（取消＝一字不动）；《时间线.md》不自动更新";
-		btn.addEventListener("click", () => void this.savePlanText(replyText));
+	/** v0.4.45+ 补丁执行入口（send finally 挂钩调用；普通对话＋规划模式同款）：把本轮回复交 main.ts applyPlanPatches 解析落盘；
+	 *  truncatedNote 非空（本轮截断）＝执行器跳过应用并报告；无补丁块/取消＝静默或状态行简报；异常只进状态行（不能让补丁流程炸掉对话主流程） */
+	private async runPlanPatches(replyText: string, truncatedNote?: string): Promise<void> {
+		if (!this.applyPlanPatches) return;
+		try {
+			const summary = await this.applyPlanPatches(replyText, truncatedNote);
+			if (summary) this.setStatus(`文件补丁已写入：${summary}`);
+		} catch (e) {
+			this.setStatus(`应用文件补丁失败：${errMsg(e)}`, true);
+		}
 	}
 
 	// ---------- v0.4.6+ 会话持久化（案头资料/AI会话/）· 上下文压缩 · 重新加载 ----------
@@ -853,7 +881,7 @@ export class LlmChatView extends ItemView {
 		const explicitWin = chatContextWindow(cfg);
 		const win = explicitWin ?? DEFAULT_CHAT_WINDOW;
 		let tok = 0;
-		for (const t of this.promptTurns) tok += estimateTokens(t.content); // v0.4.7+ 按提示词轨估算（压缩后即时反映真实发送量）
+		for (const t of this.effectivePromptTurns()) tok += estimateTokens(t.content); // v0.4.7+ 按提示词轨估算（压缩后即时反映真实发送量）；v0.4.44+ 规划模式含固定窗口兜底＝与压缩判定同口径
 		tok += this.toolOverheadTokens(win); // 工具定义＋结果预留（v0.4.7+ 窗口 1/6 封顶，与压缩判定同一套共用件）
 		const reserve = this.replyReserveTokens(cfg.max_tokens, win);
 		tok += reserve;
@@ -1133,12 +1161,15 @@ export class LlmChatView extends ItemView {
 		return "工具：开";
 	}
 
-	/** 最终系统提示词：base 提示词 + 摘要块 + 工具调用规则；预算与请求使用同一组装结果 */
+	/** 最终系统提示词：base 提示词 + 摘要块 + 工具调用规则 + v0.4.45+ 普通对话 aw-patch 条款；预算与请求使用同一组装结果 */
 	private composeSystemPrompt(base: string): string {
 		let sys = base;
 		const block = this.summaryBlock();
 		if (block) sys = `${sys}\n\n【此前对话摘要（更早轮次已压缩，不再逐轮发送）】\n${block}`;
 		if (this.chatToolsEnabled()) sys = `${sys}\n\n${pt("对话面板/工具调用规则")}`; // v0.4.14+ 规则文案入 TASK_PROMPTS「对话面板/工具调用规则」（SKILLS/系统提示词/对话面板/ 盘上可编辑；条目文本自带【工具调用规则】头）
+		// v0.4.45+ 普通对话也启用文件写入协议（应要求「正常对话时也用上打补丁这套功能」）：条款运行时注入（普通对话无技能种子可写）；
+		// 规划模式不注入——规划技能种子/启动迁移已含规划版条款（STORY_FLOW_PLAN_PATCH_CLAUSE），避免双份
+		if (!this.planMode) sys = `${sys}\n\n${CHAT_PATCH_CLAUSE}`;
 		return sys.trim();
 	}
 
@@ -1156,23 +1187,26 @@ export class LlmChatView extends ItemView {
 	}
 
 	/** 发送前完整 prompt 预算（不含回复预留）：系统提示词含摘要/工具规则，历史只算 user/assistant 轮；
-	 *  工具定义与单轮工具结果上限作为额外开销计入，避免工具轮把请求顶出窗口；开销按窗口 1/6 封顶。 */
+	 *  工具定义与单轮工具结果上限作为额外开销计入，避免工具轮把请求顶出窗口；开销按窗口 1/6 封顶。
+	 *  v0.4.44+ 历史按 effectivePromptTurns 估算（＝实际发送的轮次：规划模式含固定窗口兜底）＝与压缩判定、真实请求一致 */
 	private promptBudgetTokens(base: string, pendingUser: string, win?: number): number {
-		return estimatePromptTokens(this.composeSystemPrompt(base), this.promptTurns, pendingUser, this.toolOverheadTokens(win)); // v0.4.7+ 预算按提示词轨估算（显示轨不占模型预算）
+		return estimatePromptTokens(this.composeSystemPrompt(base), this.effectivePromptTurns(), pendingUser, this.toolOverheadTokens(win)); // v0.4.7+ 预算按提示词轨估算（显示轨不占模型预算）
 	}
 
 	/** v0.4.28+ 规划模式书级资料段的 token 预算（getPlanSystemPrompt 第 2 参）：窗口 − 回复预留 − 历史＋本轮消息估算 − 5% 安全边际；
-	 *  规划模式工具恒关（toolOverheadTokens＝0）、也不走自动压缩，预算就是资料筛选/丢弃的唯一闸门。
+	 *  规划模式工具恒关（toolOverheadTokens＝0）；v0.4.44+ 历史按 effectivePromptTurns 估算（含固定窗口兜底）＝与实际发送量一致；
+	 *  本预算是资料筛选/丢弃的闸门（历史过长另与普通对话同款自动压缩兜底，不再只靠丢资料）。
 	 *  窗口未知（context_window 未填且模型名无 NNK 后缀）＝返回 undefined 不做预算兜底（只做相关性筛选；建议设置页给该模型填 context_window）。 */
 	private planPromptBudget(cfg: LlmConfigDoc, pendingUser: string): number | undefined {
 		const win = chatContextWindow(cfg);
 		if (win == null) return undefined;
 		const reserve = this.replyReserveTokens(cfg.max_tokens, win);
-		const used = estimatePromptTokens("", this.promptTurns, pendingUser, this.toolOverheadTokens(win));
+		const used = estimatePromptTokens("", this.effectivePromptTurns(), pendingUser, this.toolOverheadTokens(win));
 		return Math.floor(win * 0.95) - reserve - used; // 可为负＝资料全丢也装不下（筛选模块尽力而为，前言/小块不丢）
 	}
 
 	/** v0.4.6+ 发送前自动压缩：完整预算 ≥ 窗口 × chat_compress_ratio%（缺省 75，0＝关闭）时压一轮；
+	 *  v0.4.44+ 规划模式也参与（原跳过压缩只用固定窗口）：预算按 effectivePromptTurns（实际发送口径）估算，压缩对象仍是完整提示词轨（窗外旧轮连同旧摘要一并并入新摘要）；
 	 *  v0.4.7+ 两处防抖：①**压到阈值下 10 个点**（AUTO_COMPRESS_HYSTERESIS_PCT）为止、不是刚好压线；
 	 *  ②待压内容估算 < autoCompressMinGain(窗口) ＝**跳过不压**（省一次 LLM 调用，压了也降不下来）。
 	 *  先按保留 2 轮压缩；仍超限则自适应降到保留 1 轮再压，最多 AUTO_COMPRESS_MAX_PASSES 次。
@@ -1215,7 +1249,7 @@ export class LlmChatView extends ItemView {
 		return { send: true };
 	}
 
-	/** 「压缩上下文」：默认保留最近 2 轮；自动压缩会传入自适应 keepRounds/minTurns。
+	/** 压缩执行体（v0.4.44+ 唯一调用方＝autoCompressIfNeeded；手动「压缩上下文」按钮已移除）：默认保留最近 2 轮；自动压缩会传入自适应 keepRounds/minTurns。
 	 *  更早轮次连同旧摘要交当前模型合并成新摘要轮（置于会话最前，只折入系统提示词）。
 	 *  返回 {ok, aborted, message}；压缩中断/失败/为空＝历史原样不动，调用方决定失败时照发还是中止。 */
 	private async compressContext(keepRounds = COMPRESS_KEEP_ROUNDS, minTurns = COMPRESS_MIN_TURNS): Promise<CompressOutcome> {
@@ -1296,63 +1330,25 @@ export class LlmChatView extends ItemView {
 		this.updateSessionLine();
 		this.setStatus(
 			on
-				? "已切换到故事流程规划模式：先给 AI 一次创作意图简报（题材/篇幅/一句话故事核心/可选自有设定），它按三阶段推进（事件线→事件链→全书脉络）；定稿后点「保存方案」写入《案头资料/故事流程.md》"
+				? "已切换到故事流程规划模式：先给 AI 一次创作意图简报（题材/篇幅/一句话故事核心/可选自有设定），它按三阶段推进（事件线→事件链→全书脉络）；落盘走「文件写入协议」——AI 在回复里用 aw-patch 补丁块决定写入哪个文件，面板自动弹确认，确认后备份原文件再写入"
 				: "已切换回普通对话模式",
 		);
 		this.focusInputIfVisible();
 	}
 
-	/** 规划模式的 UI 切换（按钮文案/高亮、保存方案显隐、输入框占位与悬停说明、重新加载说明、提示词标签） */
+	/** 规划模式的 UI 切换（按钮文案/高亮、输入框占位与悬停说明、重新加载说明、提示词标签） */
 	private applyPlanModeUI(): void {
 		if (!this.built) return;
 		this.planBtn.setText(this.planMode ? "退出规划" : "故事流程规划");
 		this.planBtn.classList.toggle("is-active", this.planMode);
-		this.savePlanBtn.classList.toggle("is-hidden", !this.planMode);
 		this.inputEl.placeholder = this.planMode
 			? "规划模式 · 描述你的故事构想 · Enter 发送 · Shift+Enter 换行"
 			: "输入消息 · Enter 发送 · Shift+Enter 换行 · @ 引用文件";
 		this.inputEl.title = this.planMode
-			? "故事流程规划模式：与 AI 多轮协作规划全书故事流程（事件线/事件链/全书脉络），不写正文、不落具体章\n每轮自动注入书级资料（书籍信息/世界观/策划指南/人物关系/全书大纲/已存《故事流程.md》/时间线/伏笔）作既定事实\n你的自有设定是既定事实、AI 只补缺口不覆盖；不满意可说「换一批方向」\n会话固定写入《案头资料/AI会话/故事流程规划.md》（与普通对话的《当前对话.md》互不干扰）；「清空对话」归档旧规划从零开始\n定稿后点「保存方案」＝最新一版规划写入书级《案头资料/故事流程.md》（已存在弹覆盖确认）；《时间线.md》不自动更新——时间线由显式跑「生成时间线」重建\n想给某条故事线增加事件，直接说「扩展故事线 L-00X」：按 选线→收要素（事件名/目标/对人或事的影响/因果上游）→融合→增量定稿 四步协议对话完成\n方法论提示词可编辑＝SKILLS/系统提示词/故事流程规划/系统提示词.md"
+			? "故事流程规划模式：与 AI 多轮协作规划全书故事流程（事件线/事件链/全书脉络），不写正文、不落具体章\n每轮自动注入书级资料（书籍信息/世界观/策划指南/人物关系/全书大纲/已存《故事流程.md》/时间线/伏笔）作既定事实\n你的自有设定是既定事实、AI 只补缺口不覆盖；不满意可说「换一批方向」\n会话固定写入《案头资料/AI会话/故事流程规划.md》（与普通对话的《当前对话.md》互不干扰）；「清空对话」归档旧规划从零开始\nv0.4.45+ 落盘走「文件写入协议（aw-patch）」：AI 在回复里用 aw-patch 补丁块决定哪些内容写入哪个文件（书内路径＋覆盖/替换节/追加），面板自动解析并弹列表确认——确认＝备份原文件后写入、取消＝一字不动；没有显式保存按钮\n《时间线.md》不自动更新——时间线由显式跑「生成时间线」重建\n想给某条故事线增加事件，直接说「扩展故事线 L-00X」：按 选线→收要素（事件名/目标/对人或事的影响/因果上游）→融合→增量定稿 四步协议对话完成\n方法论提示词可编辑＝SKILLS/系统提示词/故事流程规划/系统提示词.md"
 			: this.chatInputTitle;
 		this.reloadBtn.title = this.sessionPickerTitle();
 		void this.updateSpLabel();
-	}
-
-	/** 「保存方案」：取最新一条非空助手回复经 savePlanText 写入书级文档；时间线不自动更新。
-	 *  v0.4.34+ 保存执行体提取为 savePlanText（与气泡内「保存本条回复」按钮共用——代码重用收口） */
-	private async onSavePlan(): Promise<void> {
-		if (this.busy) return;
-		const text = latestAssistantText(this.history);
-		if (!text) {
-			this.setStatus("还没有可保存的方案：请先让 AI 输出完整的《故事流程》定稿，再点「保存方案」", true);
-			return;
-		}
-		await this.savePlanText(text);
-	}
-
-	/** v0.4.34+ 保存执行体（「保存方案」按钮与气泡内「保存本条回复」按钮共用）：v0.4.30+ 张力结构检查（plan_tension.scanPlanTension，
-	 *  定稿全文仍有未达标项时程序追加进「待确认清单」再落盘、不阻断）→ savePlanDoc（main.ts saveStoryFlowDoc：补 H1＋按人拆分《事件线/<人名>.md》
-	 *  ＋覆盖确认＋落盘＋打开文档）→ 状态行。返回＝落盘路径摘要（v0.4.29+ 可能多文件），取消＝null */
-	private async savePlanText(text: string): Promise<void> {
-		if (this.busy) return;
-		if (!this.savePlanDoc) {
-			this.setStatus("保存功能不可用（未注入保存执行器）", true);
-			return;
-		}
-		let saveText = text;
-		if (detectStoryFlowSaveMode(splitPlanOutput(text)) === "full") {
-			const issues = scanPlanTension(text);
-			if (issues.length) {
-				saveText = appendPendingTensionIssues(text, issues);
-				this.setStatus(`张力结构检查有 ${String(issues.length)} 项未达标，已追加进「待确认清单」后保存…`);
-			}
-		}
-		try {
-			const path = await this.savePlanDoc(saveText);
-			if (path) this.setStatus(`方案已保存到 ${path}（《时间线.md》未自动更新——需要时显式跑「生成时间线」，它会强制注入本故事流程作原料；大纲生成需在阶段 2 引用文档配置框添加「故事流程」）`);
-		} catch (e) {
-			this.setStatus(`保存方案失败：${errMsg(e)}`, true);
-		}
 	}
 
 	/** v0.4.7+ 「清空对话」＝换会话文件：先把当前会话文件改名归档（`对话 YYYY-MM-DD HHMM.md`，时间取 frontmatter `created_at`，撞名加 `-2`），

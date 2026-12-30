@@ -1897,6 +1897,54 @@ export class ConfirmModal extends AwModal {
 	}
 }
 
+/** v0.4.44+ 保存方案确认弹窗：要保存项按**真列表**显示（用户要求「保存方案时，按列表的方式显示要保存项」）。
+ *  ConfirmModal 的纯文本 `p.setText` 在 HTML 渲染下 `\n` 被折叠＝多项清单糊成一段；本弹窗 items 渲染 `<ul><li>`
+ *  （文件路径加粗＋动作说明弱化色）、notes 补充说明弱化段落、列表区 max-height 滚动（styles.css `.aw-saveplan-list`，
+ *  手机解除内层上限交弹窗外层滚动＝`.aw-fixrefs-review` 同款约定）。取消/Esc＝一字不动（调用方经回调得知）。 */
+export class SavePlanConfirmModal extends AwModal {
+	private resolved = false;
+
+	constructor(
+		app: App,
+		private title: string,
+		private summary: string,
+		private items: Array<{ path: string; desc?: string }>,
+		private notes?: string[],
+		private confirmLabel?: string,
+		private onConfirm?: () => void | Promise<void>,
+		private onCancel?: () => void
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.contentEl.createEl("h3", { text: this.title });
+		this.contentEl.createEl("p", { text: this.summary, cls: "aw-dim" });
+		const ul = this.contentEl.createEl("ul", { cls: "aw-saveplan-list" });
+		for (const it of this.items) {
+			const li = ul.createEl("li");
+			li.createEl("strong", { text: it.path });
+			if (it.desc) li.createSpan({ text: it.desc, cls: "aw-dim aw-saveplan-desc" }); // 间距走 CSS margin（全角空格会被 no-irregular-whitespace 拦）
+		}
+		for (const note of this.notes ?? []) this.contentEl.createEl("p", { text: note, cls: "aw-dim aw-saveplan-note" });
+		this.addButtonsRow()
+			.addButton((btn) => btn.setButtonText(this.confirmLabel || "确认保存").setCta().onClick(() => void this.do(true)))
+			.addButton((btn) => btn.setButtonText("取消").onClick(() => void this.do(false)));
+	}
+
+	private async do(ok: boolean): Promise<void> {
+		this.resolved = true;
+		this.close();
+		if (ok && this.onConfirm) await this.onConfirm();
+		else if (!ok && this.onCancel) this.onCancel();
+	}
+
+	override onClose(): void {
+		this.contentEl.empty();
+		if (!this.resolved && this.onCancel) this.onCancel();
+	}
+}
+
 // ---------- LLM 流式生成预览已并入统一生成过程面板（src/gen_progress_view.ts GenProgressView 的 WritingStreamSink 流式阶段），不再使用独立 Modal。
 
 /** v0.4.6+ 修 C6：「修复章节编号引用」落盘前预览确认弹窗——逐章列出「原句 → 改写句」对照（可滚动、长句截断展示），

@@ -1,13 +1,13 @@
 import { App, displayTooltip, Notice, Platform, Plugin, PluginSettingTab, TAbstractFile, TFile, TFolder, WorkspaceLeaf, type Editor, type Hotkey, type MarkdownFileInfo, type MarkdownView, type SettingDefinitionItem } from "obsidian";
-import { ActionItem, ActionMenuModal, AddCharacterModal, RelationshipModal, AwGuideModal, AwModal, AutoBookConfigInput, AutoBookConfigModal, AutoBookInput, AutoBookModal, BookSkillPhaseModal, ChapterListModal, CharacterEditModal, CliPaletteModal, type CliInvocation, ConfirmModal, DocEditConfirmModal, ExportPromptsSelectModal, FixRefsReviewModal, FolderPickerModal, InspirationKitModal, MergeCharacterModal, MultiFieldModal, NewFilePickerModal, NewStoryInput, NewStoryModal, PanelLine, SaveReplyModal, SceneEditModal, type SceneEditResult, type SceneRelEdit, SkillEditModal, SkillPickerModal, SkillRangeModal, StoryMetaModal, StoryMetaInput, StoryPickerModal, TextAreaPrompt, TextPanelModal, TextInputModal, VaultFilePickerModal, VolumeBatchCreateModal, ensureParentFolders } from "./modals";
+import { ActionItem, ActionMenuModal, AddCharacterModal, RelationshipModal, AwGuideModal, AwModal, AutoBookConfigInput, AutoBookConfigModal, AutoBookInput, AutoBookModal, BookSkillPhaseModal, ChapterListModal, CharacterEditModal, CliPaletteModal, type CliInvocation, ConfirmModal, DocEditConfirmModal, ExportPromptsSelectModal, FixRefsReviewModal, FolderPickerModal, InspirationKitModal, MergeCharacterModal, MultiFieldModal, NewFilePickerModal, NewStoryInput, NewStoryModal, PanelLine, SavePlanConfirmModal, SaveReplyModal, SceneEditModal, type SceneEditResult, type SceneRelEdit, SkillEditModal, SkillPickerModal, SkillRangeModal, StoryMetaModal, StoryMetaInput, StoryPickerModal, TextAreaPrompt, TextPanelModal, TextInputModal, VaultFilePickerModal, VolumeBatchCreateModal, ensureParentFolders } from "./modals";
 import { buildToolArgs, CLI_ACTIONS, cliFilterAiActions, cliShouldShowToolOutput, hotkeyToString, mergedCliActions, parseHotkeyString } from "./cli_palette"; // v0.4.13+（cli-driver）命令行面板＝参数解析＋热键串解析纯口径（动作表＋候选合并由 modals.CliPaletteModal 消费，见该文件头注；v0.4.20+ cliFilterAiActions＝「启用AI」关闭时摘掉 AI 候选）
 import { errMsg } from "./err"; // v0.4.13+ 命令行执行异常转文本共用件
 import type { AddCharacterResult, RelationshipFormResult, CharacterEditResult, CharacterScopeOption, MergeCharacterResult, MergeCharacterTargetOption, MultiSelGroup, SaveReplyResult, SkillEditResult, SkillLevel } from "./modals";
 import { parseBookSkill, type BookSkillSpec } from "./book_skill"; // v0.4.1+ 旧「案头资料/」建书技能文件解析（仅供一次性迁移；建书配置已并入《故事状态.md》auto_book 块）
 import { LlmChatView } from "./llm_chat_view";
-import { ensurePlanDocHeading, STORY_FLOW_DOC_NAME, STORY_FLOW_SESSION_NAME } from "./story_flow"; // v0.4.27+ AI 故事流程规划（规划模式做进 LLM 对话面板，见 llm_chat_view.ts setPlanMode）；v0.4.38+ 保存兜底读规划会话文件
-import { parseSession } from "./chat_session"; // v0.4.38+ 保存兜底：会话历史取最近含人物章回复
-import { buildMergedPersonBlock, detectStoryFlowSaveMode, pickPersonRoutingFallback, planStoryFlowSave, splitPlanOutput, STORYLINE_FOLDER_NAME, type ExistingPersonFile } from "./storyline_docs"; // v0.4.29+ 事件线按人拆分（《案头资料/事件线/<人名>.md》＋主文档总览引用表）；v0.4.38+ 保存兜底 pickPersonRoutingFallback
+import { STORY_FLOW_DOC_NAME } from "./story_flow"; // v0.4.27+ AI 故事流程规划（规划模式做进 LLM 对话面板，见 llm_chat_view.ts setPlanMode）
+import { applyPlanPatchToText, cleanPatchPath, parsePlanPatches, type PlanPatch } from "./plan_patches"; // v0.4.45+ 规划模式「文件写入协议（aw-patch）」：模型决定写哪、程序解析＋纯文本应用（书内定位/确认/备份/写盘在本文件 applyPlanPatches）
+import { buildMergedPersonBlock, STORYLINE_FOLDER_NAME, type ExistingPersonFile } from "./storyline_docs"; // v0.4.29+ 事件线按人拆分（《案头资料/事件线/<人名>.md》＋主文档总览引用表）；v0.4.45+ 保存管线拆除后仅剩注入块合成仍用
 import { GenProgressView, formatElapsedMs, type WritingStreamSink } from "./gen_progress_view";
 import { StatusView, type StatusAction, type StatusChapterEntry, type StatusDetail, type StatusFileEntry, type StatusFolderEntry, type StatusSkillsGroup, type StatusSnapshot, type StatusStoryEntry, type StatusTyping } from "./status_view";
 import { DEFAULT_DAILY_WORDS } from "./dashboard"; // v0.4.21+ 取消日更额度时的兜底口径（柱图及格线默认值，跟仪表盘同一常量）
@@ -39,7 +39,7 @@ import { applySensitiveMarks, findSensitiveHits, groupSensitiveHits, renderSensi
 import { DEAI_LEDGER_DOC_NAME, ledgerCounts, parseDeaiLedgerDoc, renderDeaiLedger, type DeaiLedger, type DeaiLedgerEntry } from "./deai_ledger"; // v0.4.3+ 连续编写的 AI 味登记表（写章后只登记、整轮写完后统一清洗；未洗完的章由「补做去AI味」按清单续做）
 import { LEGACY_SKILL_BANNED_AVOID, LEGACY_SKILL_BANNED_LIST } from "./banned_words_legacy";
 import { BANNED_LIST_SKILL_HEAD, DEFAULT_SKILLS, GENRE_FLAT_SKILL_SOURCES, GENRE_SKILL_FOLDER, LEGACY_SKILL_AUTHOR_IDENTITY, SKILL_BAK_FOLDER, SKILL_CONTENT_TEMPLATE, SKILL_IDENTITY_FOLDER, SYSTEM_PROMPT_SKILL_FOLDER, TENSION_TOOLBOX_TAIL, PLOT_TIMELINE_RULE_LINES_V1, PLOT_TIMELINE_RULE_LINES_V2, TIMELINE_EXAMPLE_HEADING, TIMELINE_EXAMPLE_BLOCK_V1, TIMELINE_EXAMPLE_BLOCK_V2, TIMELINE_HIERARCHY_BULLET_V1, TIMELINE_HIERARCHY_BULLET_V2, TIMELINE_SKELETON_BLOCK_V1, TIMELINE_SKELETON_BLOCK_V2, TIMELINE_TEMPLATE_CONTENT_BULLETS, TIMELINE_TEMPLATE_CONTENT_SECTION, WRITING_STYLE_SKILL_FOLDER, WRITING_TASK_FIXED_COMMENT } from "./skills_default";
-import { appendOutlineInstruction, applyTypoMarks, applyWordRangeVars, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, BOOK_OUTLINE_GEN_SYSTEM_PROMPT, bookInfoText, BookOutlineGenInput, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildChapterRefFixPrompt, buildChapterSummaryPrompt, buildContinuePrompt, buildDeaiPrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildPolishPrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildTypoScanPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildVolRebuildPrompt, buildWorldviewGenPrompt, buildWritingContext, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_SUMMARY_SYSTEM_PROMPT, ChapterRefFixReport, checkOutlineCoverage, cleanAiText, cleanRelationshipsDoc, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, formatRetryNote, parseChapterWithSummary, parseTypoScan, PLANNING_GUIDE_SECTIONS, PlanningGuideInput, planningGuideMissingSections, pt, ptT, setTaskPromptOverrides, STORY_FLOW_PLAN_EVENT_GROUNDING, STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE, STORY_FLOW_PLAN_EXTEND_ANCHOR, STORY_FLOW_PLAN_EXTEND_CLAUSE, STORY_FLOW_PLAN_EXTEND_CLAUSE_V1, STORY_FLOW_PLAN_NO_FLOW_CLAUSE, STORY_FLOW_PLAN_OUTPUT_DOC_V2, STORY_FLOW_PLAN_OUTPUT_DOC_V3, STORY_FLOW_PLAN_OUTPUT_DOC_V4, STORY_FLOW_PLAN_OUTPUT_PENDING_V2, STORY_FLOW_PLAN_OUTPUT_PERSON_V3, STORY_FLOW_PLAN_STAGE2_OPEN_V1, STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE, stripHeading, TENSION_FIX_NOTE_EVENT_FIELD_V1, TENSION_FIX_NOTE_EVENT_FIELD_V2, timelineHierarchyRuleSignal, TASK_PROMPTS, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2, TIMELINE_GEN_SYSTEM_PROMPT, hardTimelineHierarchyText, TimelineGenInput, type StableSink, TYPO_SCAN_SYSTEM_PROMPT, validateStoryTypeFormat, VOL_OUTLINE_GEN_SYSTEM_PROMPT, VOL_SUMMARY_SYSTEM_PROMPT, VolOutlineGenInput, volumeListText, withSharedContextPrefix, wordTargetHint, WorldviewGenInput } from "./prompts";
+import { appendOutlineInstruction, applyTypoMarks, applyWordRangeVars, CHAT_TOOL_RULES_CLAUSE_V1, CHAT_TOOL_RULES_CLAUSE_V2, CHAT_TOOL_RULES_CLAUSE_V3, CHAT_TOOL_RULES_CLAUSE_V4, CHAT_TOOL_RULES_HEAD, CHAT_TOOL_RULES_HEAD_V1, BOOK_OUTLINE_GEN_SYSTEM_PROMPT, bookInfoText, BookOutlineGenInput, buildBookOutlineContinuePrompt, buildBookOutlineExtendPrompt, buildBookOutlineGenPrompt, buildChapterOutlineExpandPrompt, buildChapterPrompt, buildChapterRefFixPrompt, buildChapterSummaryPrompt, buildContinuePrompt, buildDeaiPrompt, buildPlanningGuideContinuePrompt, buildPlanningGuidePrompt, buildPolishPrompt, buildReviewPrompt, buildRewritePrompt, buildStoryTypeSystemPrompt, buildTimelineGenPrompt, buildTypoScanPrompt, buildVolOutlineChapterPrompt, buildVolOutlineDesignPrompt, buildVolRebuildPrompt, buildWorldviewGenPrompt, buildWritingContext, CHAPTER_OUTLINE_EXPAND_SYSTEM_PROMPT, CHAPTER_SUMMARY_SYSTEM_PROMPT, ChapterRefFixReport, checkOutlineCoverage, cleanAiText, cleanRelationshipsDoc, findChapterRefLeaks, findChapterRefSentences, fixChapterRefs, formatRetryNote, parseChapterWithSummary, parseTypoScan, PLANNING_GUIDE_SECTIONS, PlanningGuideInput, planningGuideMissingSections, pt, ptT, setTaskPromptOverrides, STORY_FLOW_PLAN_EVENT_GROUNDING, STORY_FLOW_PLAN_EVENT_GUIDE_CLAUSE, STORY_FLOW_PLAN_EXTEND_ANCHOR, STORY_FLOW_PLAN_EXTEND_CLAUSE, STORY_FLOW_PLAN_EXTEND_CLAUSE_V1, STORY_FLOW_PLAN_NO_FLOW_CLAUSE, STORY_FLOW_PLAN_OUTPUT_DOC_V2, STORY_FLOW_PLAN_OUTPUT_DOC_V3, STORY_FLOW_PLAN_OUTPUT_DOC_V4, STORY_FLOW_PLAN_OUTPUT_PENDING_V2, STORY_FLOW_PLAN_OUTPUT_PERSON_V3, STORY_FLOW_PLAN_PATCH_ANCHOR, STORY_FLOW_PLAN_PATCH_CLAUSE, STORY_FLOW_PLAN_PATCH_CLAUSE_V1, STORY_FLOW_PLAN_PATCH_CLAUSE_V2, STORY_FLOW_PLAN_STAGE2_OPEN_V1, STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE, stripHeading, TENSION_FIX_NOTE_EVENT_FIELD_V1, TENSION_FIX_NOTE_EVENT_FIELD_V2, timelineHierarchyRuleSignal, TASK_PROMPTS, TIMELINE_FIX_NOTE_HIERARCHY_V1, TIMELINE_FIX_NOTE_HIERARCHY_V2, TIMELINE_GEN_SYSTEM_PROMPT, hardTimelineHierarchyText, TimelineGenInput, type StableSink, TYPO_SCAN_SYSTEM_PROMPT, validateStoryTypeFormat, VOL_OUTLINE_GEN_SYSTEM_PROMPT, VOL_SUMMARY_SYSTEM_PROMPT, VolOutlineGenInput, volumeListText, withSharedContextPrefix, wordTargetHint, WorldviewGenInput } from "./prompts";
 
 /** v0.4.18+ 时间线生成闸门：失败原因 → 纠错注记（TASK_PROMPTS 条目，盘上 `SKILLS/系统提示词/<名>.md` 可编辑）与人话标签（Notice 文案） */
 const TIMELINE_GEN_NOTE_KEYS: Record<TimelineGenIssue, string> = {
@@ -468,7 +468,7 @@ export default class ArticleWriterPlugin extends Plugin {
 		this.retirePaletteCommands(); // v0.4.15+ 清掉老版本注册进 Ctrl+P 的其余 ArticleWriter 命令（白名单只剩「命令行」）
 		this.applyCliHotkey(); // v0.4.13+ 默认热键＝设置项 cliHotkey（核心 addDefaultHotkeys 挂载，须在上面 awCmd 注册之后）
 
-		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw, planMode) => this.collectChatAutoRefBlocks(raw, planMode), (name, args) => this.chatExecTool(name, args), (query, budget) => this.getStoryFlowPlanSystemPrompt(query, budget), (text) => this.saveStoryFlowDoc(text))); // 第 9/10 参＝v0.4.27+ 规划模式（方法论提示词＋保存方案）；v0.4.28+ 第 7 参加 planMode（规划模式跳过已被系统提示词覆盖的书级文档自动加载）、第 9 参加 query/budget（书级资料按本轮消息相关性筛选＋token 预算兜底）
+		this.registerView(LlmChatView.VIEW_TYPE, (leaf) => new LlmChatView(leaf, () => this.settings.llm, () => this.getChatSystemPrompt(), () => this.getActiveStoryInfo(), (name) => this.setActiveLlmFromChat(name), () => this.chatSessionDir(), (raw, planMode) => this.collectChatAutoRefBlocks(raw, planMode), (name, args) => this.chatExecTool(name, args), (query, budget) => this.getStoryFlowPlanSystemPrompt(query, budget), (text) => this.applyPlanPatches(text))); // 第 9/10 参＝v0.4.27+ 规划模式（方法论提示词＋v0.4.45+ 文件写入协议执行器）；v0.4.28+ 第 7 参加 planMode（规划模式跳过已被系统提示词覆盖的书级文档自动加载）、第 9 参加 query/budget（书级资料按本轮消息相关性筛选＋token 预算兜底）
 		this.registerView(GenProgressView.VIEW_TYPE, (leaf) => new GenProgressView(leaf)); // v0.1.4+：摘要延迟生成的工作过程面板（notifyGenProgress 驱动）
 		this.registerView(StatusView.VIEW_TYPE, (leaf) => new StatusView(leaf, () => this.getStatusSnapshot(), (name) => this.statusSwitchStory(name), (story, key) => this.statusActivateChapter(story, key), (a) => this.handleStatusAction(a), () => this.getStatusTyping(), () => this.endTypeSession())); // 第 6＝写字台「码字状态」Tab 数据源；第 7＝写字台打开/重开＝结束上次「本次写作」（下次敲字重新锚定）
 		this.registerView(DashboardView.VIEW_TYPE, (leaf) => new DashboardView(leaf, { getSnapshot: () => this.getStatusSnapshot(), getTyping: () => this.getStatusTyping(), getRelationship: () => this.getRelationshipSnapshot(), getScenes: (tl) => this.getSceneSnapshot(tl), getTimeline: (tl) => this.getTimelineSnapshot(tl), getTimelineDocs: (story) => this.manager.readTimelineDocs(story), getAtlasBundle: (story) => this.getAtlasBundle(story), storeAtlasBundle: (story, bundle) => this.storeAtlasBundle(story, bundle), getForeshadows: (story) => this.manager.loadForeshadows(story), setForeshadowDone: (story, chapterKey, index, done) => this.manager.setForeshadowDone(story, chapterKey, index, done), openForeshadow: () => void this.cmdOpenDoc("伏笔.md", FORESHADOW_TEMPLATE), openPanel: (kind) => { if (kind === "relationship") void this.openRelationshipPanel(); else if (kind === "scene") void this.openScenePanel(); else void this.openTimelinePanel(); }, openTimelineEvent: (name) => void this.openTimelineEventFlow(name), openRelationshipChar: (name) => void this.openRelationshipCharFlow(name), openScene: (sceneId, name) => void this.openSceneFlow(sceneId, name), openChapter: (key) => void this.openChapterFromDashboard(key), openCurrentChapter: () => void this.openCurrentChapterForWriting(), setDailyTarget: () => void this.cmdSetDailyWords(), setWritingPlan: () => void this.cmdSetWritingPlan(), setBookWords: () => void this.cmdSetBookWords(), wordsDriftCheck: (story) => void this.wordsDriftCheck(story) })); // v0.4.19+ 仪表盘：文档区自绘视图，数据与写字台同源（只读）；v0.4.23+ getScenes/getTimeline 收预读时间线文档参数＋getTimelineDocs＝一次刷新周期时间线只扫一遍（原两份快照各整读一遍）；getAtlasBundle/storeAtlasBundle＝v0.4.23+ 持久化缓存（首显命中＝四块直接渲染零读盘，未命中重算后回写）；后三项＝底部「事件 · 关系 · 场景」缩略图（与三面板同源快照）；openPanel＝单击缩略图卡片打开对应常驻面板（v0.4.24+ 应要求＝单击，原双击＝与行的单击定位不一致）；openTimelineEvent＝v0.4.21+ 单击事件缩略图里的某一条＝打开时间线面板并定位该条（复用场景面板跳事件的 openTimelineEventFlow）；openChapter＝v0.4.21+ 单击「体检」里点名的章（最短/最长/最薄/缺项）＝按章 key 打开该章正文；openCurrentChapter＝v0.4.21+ 单击「本章进度」横条打开当前章正文准备写作（旧的「写作进度」环块已删）；setDailyTarget＝v0.4.21+ 单击「每日额度」这一行＝弹设置日更额度输入（未设置＝空输入；已设置＝预填当前值，改数字或输 0 取消）；openRelationshipChar＝v0.4.21+ 单击「人物关系」列表里的某个人物＝打开人物关系面板并定位该人物（走 `RelationshipView.revealCharacter`，与事件行跳时间线同一套口径）；openScene＝v0.4.21+ 单击「场景」列表里的某个场景＝打开场景面板并定位那张卡片（走 `SceneView.revealScene`＝把卡片挪到视口中央＋闪烁、倍率不动；身份＝面板快照的 `row.id`＝同名场景跨层不误定位）；wordsDriftCheck＝v0.4.23+ 点「刷新」后台字数漂移自检（零读盘，需要时补扫并局部刷新）；setWritingPlan＝v0.4.23+ 单击「写作周期」长条＝弹设置写作周期输入（与命令 `set-writing-plan` 同一入口）
@@ -3424,7 +3424,8 @@ async cmdRenameChapterFile(): Promise<void> {
 	 *  ②阶段二收尾锚点后插「事件提问引导」条款（v0.4.31+）；③扩展条款 V1→新版（v0.4.33+，④强制携带受影响人物完整章、禁止纯增量——
 	 *  **必须排在④之前**，否则旧扩展条款残留重复）；④锚点+引导后补「故事线扩展」四步协议（选线→收要素〔事件名/目标/对人或事的影响/因果上游〕→融合→定稿）；
 	 *  ⑤输出纪律 #2 定稿格式 V2→V3（事件线按人分章「## 事件线 · <人名>」）；⑥V3→V4（v0.4.33+ 彻底分工：事件详表/按人的人物弧移入人物章、
-	 *  主文档只存事件引用与关系章节，**V2→V3 在前才能接力两跳**）；⑦#5 后补 #6 按人修订条款（只出某人章＝只写该人档）。
+	 *  主文档只存事件引用与关系章节，**V2→V3 在前才能接力两跳**）；⑦#5 后补 #6 按人修订条款（只出某人章＝只写该人档）；
+	 *  ⑧#6 末句后补 v0.4.45+「文件写入协议（aw-patch）」条款（唯一落盘路径＝补丁块＋面板确认，旧「保存方案」表述由条款作废声明覆盖）。
 	 *  都只在锚点逐字未改（＝用户没定制过）时插入，改写过的一律不动；已含条款则跳过（幂等）。写盘失败下次启动再试。 */
 	private async upgradeStoryFlowPlanSkill(): Promise<void> {
 		await this.applySkillTextUpgrades(this.sysPromptSkillPath("故事流程规划/系统提示词"), [
@@ -3446,6 +3447,14 @@ async cmdRenameChapterFile(): Promise<void> {
 			// v0.4.36+ 故事设计硬条款（人物驱动/对立面行动线/命题递进/规则冲突源/反套路自查五条）：
 			// 锚点＝阶段三收尾句＋【交互协议】标题（存量文件逐字在位、全文唯一）；插入位置＝阶段三之后、交互协议之前（与种子逐字一致＝幂等）。
 			["逐项落到具体事件 ID）。\n\n【交互协议", `逐项落到具体事件 ID）。\n\n${STORY_FLOW_PLAN_STORY_DESIGN_CLAUSE}【交互协议`],
+			// v0.4.45+ 文件写入协议（aw-patch）条款：锚点＝输出纪律 #6 末句（存量逐字在位、全文唯一）→ 锚点＋本条款
+			// （插入位置＝种子最末＝输出纪律之后；与种子逐字一致＝幂等。旧「保存方案」表述由条款自身作废声明覆盖，不逐个换代）。
+			// 条款换代链（V1 初版→V2 尾加规则 7「内容必须在围栏内」→V3 加微调方式/空节报错/覆盖警示说明）：
+			// **V2→V3 对必须排在 V1→V3 对之前**——V1 是 V2 的前缀（includes(from) 对已换代文件恒真），已含 V2 的文件若先跑 V1 对
+			// 会把 V1 前缀换成 V3、尾部旧规则 7 残留成双份；先跑 V2 对、V1 对随后 includes(to) 跳过。新装文件两对均跳过。
+			[STORY_FLOW_PLAN_PATCH_CLAUSE_V2, STORY_FLOW_PLAN_PATCH_CLAUSE],
+			[STORY_FLOW_PLAN_PATCH_CLAUSE_V1, STORY_FLOW_PLAN_PATCH_CLAUSE],
+			[STORY_FLOW_PLAN_PATCH_ANCHOR, `${STORY_FLOW_PLAN_PATCH_ANCHOR}\n${STORY_FLOW_PLAN_PATCH_CLAUSE}`],
 		]);
 		// v0.4.33+ 张力修正注记措辞换代（事件详表已移入人物章——代价/阻力检查两处都扫）；存量文件旧句逐字命中才换，改写过不动
 		await this.applySkillTextUpgrades(this.sysPromptSkillPath("故事流程规划/张力修正注记"), [
@@ -4583,146 +4592,178 @@ async cmdRenameChapterFile(): Promise<void> {
 		return { text: joinBlocks(filtered.blocks), changed: filtered.changed };
 	}
 
-	/** v0.4.29+ 「保存方案」落盘：最新一版规划文本按输出纪律程序化切分（storyline_docs.planStoryFlowSave 纯编排、这里只做读盘/确认/写盘）——
-	 *  plain（回复无人物章）＝旧行为整份覆盖《案头资料/故事流程.md》；
-	 *  full（含完整定稿标记）＝人物章拆写《案头资料/事件线/<人名>.md》＋主文档（前言＋程序生成「事件线总览」引用表＋其余章节）；
-	 *  person（只含人物章）＝按人修订轮：只写回复里的人物档（其余档仅引用节变化时同步）＋主文档原位换总览节（无变化/无主文档按规则处理）。
-	 *  写盘前列全部将写文件做覆盖确认（取消＝一字不动）；保存后打开主文档。
-	 *  《时间线.md》不自动更新——时间线由用户显式跑「生成时间线」命令重建（该命令强制注入刚保存的故事流程作原料）。
-	 *  返回落盘路径摘要（≤3 个逐一列出、更多取前 3＋计数），取消＝null */
-	private async saveStoryFlowDoc(rawText: string): Promise<string | null> {
+	/** v0.4.45+ 「文件写入协议（aw-patch）」执行器（普通对话＋规划模式同款；send finally 挂钩统一调用）：模型在回复里自行决定「哪些内容写入哪个文件」
+	 *  （```aw-patch 补丁块；解析/纯文本应用＝src/plan_patches.ts），程序书内定位 → 列表确认 → 备份原文件 → 写盘。
+	 *  取代旧「保存方案」按钮流程（saveStoryFlowDoc 已删）：跨文件检查报告/零散修订也能落地（实测 12-30 会话落不了地的根因）。
+	 *  《时间线.md》不自动更新——时间线由用户显式跑「生成时间线」命令重建（该命令强制注入故事流程作原料）。
+	 *  **截断保护（v0.4.45+）**：`truncatedNote` 非空（本轮 max_tokens 截断续写达上限/输出崩溃）＝补丁块内容可能不完整、
+	 *  覆盖会吃尾巴——有补丁块也不应用，Notice 报告原因（Harness 惯例：输出不完整不 apply）。
+	 *  返回落盘路径摘要（≤3 个逐一列出、更多取前 3＋计数）；回复无补丁块/用户取消/全部失败＝null */
+	private async applyPlanPatches(rawText: string, truncatedNote?: string): Promise<string | null> {
 		const info = await this.getActiveStoryInfo();
 		if (!info) {
-			new Notice("尚未激活小说：无法定位《案头资料/" + STORY_FLOW_DOC_NAME + "》", 5000);
+			new Notice("尚未激活小说：无法定位补丁的写入位置", 5000);
 			return null;
 		}
 		const story = info.story;
-		const state = await this.manager.loadState(story);
-		const text = ensurePlanDocHeading(rawText, state?.title || story);
-		const desk = this.manager.deskDocsPath(story);
-		const mainPath = `${desk}/${STORY_FLOW_DOC_NAME}`;
-		const dirPath = `${desk}/${STORYLINE_FOLDER_NAME}`;
-		const split = splitPlanOutput(text);
-		const mode = detectStoryFlowSaveMode(split);
+		const patches = parsePlanPatches(rawText);
+		if (!patches.length) return null; // 回复里没有补丁块＝普通对话/问答，不打扰用户
+		if (truncatedNote) {
+			// 截断保护：本轮输出不完整，补丁块（尤其覆盖）可能缺尾——不应用，报告原因让用户重发/调大 max_tokens
+			new Notice(`本轮输出被截断，补丁未应用（内容可能不完整）：${truncatedNote}`, 10000);
+			return null;
+		}
+		const storyRoot = this.manager.storyPath(story);
 
-		// v0.4.38+ 保存时按人路由兜底：当前回复不含人物章（模型出摘要/定稿忘带人物章——实测 12-30 14:12 人物档被静默跳过路由、
-		// 用户点「保存」却见人物档一字未动）＝从规划会话文件里新→旧找最近一条含人物章的回复补路由；主文档节仍用当前回复
-		// （滤掉「事件线总览」节防与程序生成总览双份）、模式按 full（整份重建主文档＝总览与人物档一致）。会话读失败＝不兜底、按原逻辑。
-		let effectiveSplit = split;
-		let effectiveMode = mode;
-		let fallbackNames: string[] = [];
-		if (mode !== "person" && !split.persons.length) {
-			const sDir = await this.chatSessionDir();
-			const sessionFile = sDir ? this.app.vault.getAbstractFileByPath(`${sDir}/${STORY_FLOW_SESSION_NAME}.md`) : null;
-			if (sessionFile instanceof TFile) {
-				try {
-					const historyTexts = parseSession(await this.app.vault.read(sessionFile)).turns.filter((t) => t.role === "assistant").map((t) => t.content);
-					const fb = pickPersonRoutingFallback(split, historyTexts);
-					if (fb) {
-						fallbackNames = fb.persons.map((p) => p.name);
-						effectiveSplit = { preamble: split.preamble, main: split.main.filter((s) => !s.heading.includes("事件线总览")), persons: fb.persons };
-						effectiveMode = "full";
-					}
-				} catch {
-					// 会话读取/解析失败＝不兜底，按原逻辑保存
+		// 逐条定位＋应用（同一文件的多条补丁按顺序累积：后一条基于前一条的结果，不各读各的旧文）
+		interface PatchOutcome {
+			patch: PlanPatch;
+			path: string; // 已解析的书内路径（空＝解析/定位失败）
+			original: string; // 文件现文（空＝新建）
+			next: string; // 应用本条后的累积文本（含同文件前序补丁）
+			newFile: boolean;
+			appended?: boolean; // 目标小节原本不存在、按「文末新增该节」落地
+			skipped?: string; // 保护性跳过原因（v0.4.45+ 追加防重复：首行已存在于目标文件）
+			error?: string;
+		}
+		const outcomes: PatchOutcome[] = [];
+		const byPath = new Map<string, { original: string; next: string }>();
+		for (const patch of patches) {
+			if (patch.error) {
+				outcomes.push({ patch, path: "", original: "", next: "", newFile: false, error: patch.error });
+				continue;
+			}
+			// 定位：已有文件走 read_file 同款阶梯（库内全路径/书根相对/work_dir 相对/文件名）；定位不到＝新文件（只落当前书根内）
+			const found = await this.findChatReadableFile(story, patch.path);
+			let path: string;
+			let newFile = false;
+			if (found.file) path = found.file.path;
+			else {
+				path = this.resolveNewPatchPath(story, storyRoot, patch.path);
+				if (!path) {
+					outcomes.push({ patch, path: "", original: "", next: "", newFile: false, error: found.hint || `无法定位书内可写路径：${patch.path}` });
+					continue;
+				}
+				newFile = true;
+			}
+			// 只允许写当前小说目录内（跨书/工作区级文件一律拒绝＝补丁不做库级写入）
+			if (!path.startsWith(`${storyRoot}/`)) {
+				outcomes.push({ patch, path, original: "", next: "", newFile: false, error: `只允许写当前小说目录内的文件（${storyRoot}/）：${path}` });
+				continue;
+			}
+			const blocked = chatEditBlockReason(path);
+			if (blocked) {
+				outcomes.push({ patch, path, original: "", next: "", newFile: false, error: blocked });
+				continue;
+			}
+			const prev = byPath.get(path);
+			const original = prev ? prev.original : newFile ? "" : await this.readDocOrEmpty(path);
+			const current = prev ? prev.next : original;
+			// 追加防重复（v0.4.45+ B5）：无「节」的文末追加、内容首行已逐字存在于目标文件＝疑似重发/模型重复输出——跳过并报告（不静默写双份）
+			if (patch.action === "append" && !patch.heading && !newFile) {
+				const firstLine = patch.content.split("\n").map((l) => l.trim()).find((l) => l);
+				if (firstLine && current.split("\n").some((l) => l.trim() === firstLine)) {
+					outcomes.push({ patch, path, original, next: current, newFile, skipped: `追加内容首行已存在于文件（疑似重复），已跳过：${firstLine.slice(0, 40)}` });
+					continue;
 				}
 			}
+			const res = applyPlanPatchToText(current, patch);
+			if (!res.ok) {
+				outcomes.push({ patch, path, original, next: current, newFile, error: res.error });
+				continue;
+			}
+			byPath.set(path, { original, next: res.next });
+			outcomes.push({ patch, path, original, next: res.next, newFile, appended: res.appended });
 		}
 
-		// 写入一个文件（存在＝覆盖、不存在＝逐级建目录新建）
+		// 确认列表：每条成功补丁一行（文件＋动作）；解析/定位/应用失败与保护性跳过进 notes 报告（不静默丢）
+		const okOutcomes = outcomes.filter((o) => !o.error && !o.skipped && o.path);
+		if (!okOutcomes.length) {
+			new Notice(`补丁未应用：${outcomes.map((o) => o.error ?? o.skipped).filter(Boolean).join("；")}`, 8000);
+			return null;
+		}
+		const items = okOutcomes.map((o) => {
+			const actionLabel = o.patch.action === "replace" ? "整份覆盖" : o.patch.action === "append" ? (o.patch.heading ? `追加到节「${o.patch.heading}」` : "文末追加") : o.patch.action === "edit" ? `微调（局部替换「${(o.patch.find ?? "").slice(0, 20)}」）` : `替换节「${o.patch.heading}」`;
+			return {
+				path: o.path,
+				desc: `${o.newFile ? "新建文件" : actionLabel}${o.appended ? "（目标小节原不存在，按文末新增该节处理）" : ""}${o.patch.action === "edit" ? "" : `，约 ${String(Math.round(o.patch.content.length / 100) / 10)}k 字`}`,
+			};
+		});
+		const notes = outcomes.filter((o) => o.error).map((o) => `未应用：${o.path || o.patch.path || "（缺文件字段）"}——${o.error}`);
+		notes.push(...outcomes.filter((o) => o.skipped).map((o) => `跳过：${o.path}——${o.skipped}`));
+		// 覆盖完整性警示（v0.4.45+ A2，确定性判据、不做 diff UI）：新文不足原文一半／原文有 H1 新文没有／原文二级节更多——任一命中即提示「可能输出不完整」。
+		// 对比基准＝该文件**最终**累积文本（byPath；同文件多补丁时中间态不作数）
+		const warnedPaths = new Set<string>();
+		for (const o of outcomes) {
+			if (o.error || o.skipped || o.patch.action !== "replace" || o.newFile || !o.original.trim() || warnedPaths.has(o.path)) continue;
+			warnedPaths.add(o.path);
+			const finalNext = byPath.get(o.path)?.next ?? o.next;
+			const oldLen = o.original.trim().length;
+			const newLen = finalNext.trim().length;
+			if (oldLen > 200 && newLen < oldLen * 0.5) notes.push(`⚠ 覆盖警示：${o.path} 新文只有原文的 ${String(Math.round((newLen / oldLen) * 100))}%（${String(Math.round(oldLen / 100) / 10)}k 字 → ${String(Math.round(newLen / 100) / 10)}k 字），请核对是否输出不完整`);
+			if (/^# /.test(o.original.replace(/^\s+/, "")) && !/^# /.test(finalNext.replace(/^\s+/, ""))) notes.push(`⚠ 覆盖警示：${o.path} 原文以 H1 标题开头、新文没有——覆盖后文档头会丢失，请核对`);
+			const countH2 = (s: string): number => (s.match(/^## /gm) ?? []).length;
+			if (countH2(o.original) > countH2(finalNext)) notes.push(`⚠ 覆盖警示：${o.path} 原文有 ${String(countH2(o.original))} 个二级节、新文只有 ${String(countH2(finalNext))} 个——请核对是否漏了章节`);
+		}
+		notes.push("确认＝先把原文件备份再写入；取消＝一字不动。");
+		const backupDir = `${storyRoot}/_backup/${chatEditBackupDir("文件补丁")}`;
+		const confirmed = await new Promise<boolean>((resolve) => {
+			new SavePlanConfirmModal(
+				this.app,
+				"应用文件补丁",
+				`AI 在回复里决定了 ${String(okOutcomes.length)} 项文件写入：`,
+				items,
+				notes,
+				"确认写入",
+				() => { resolve(true); },
+				() => { resolve(false); },
+			).open();
+		});
+		if (!confirmed) return null;
+
+		// 写盘（按文件去重＝同文件多条补丁的累积结果一次写入）：原文件非空先备份（备份失败＝该文件不写，与对话改稿同口径）
 		const writeOne = async (path: string, content: string): Promise<void> => {
-			const f = this.app.vault.getAbstractFileByPath(path);
-			if (f instanceof TFile) await this.app.vault.modify(f, content);
+			const existing = this.app.vault.getAbstractFileByPath(path);
+			if (existing instanceof TFile) await this.app.vault.modify(existing, content);
 			else {
 				await ensureParentFolders(this.app, path);
 				await this.app.vault.create(path, content);
 			}
 		};
-
-		if (effectiveMode === "plain") {
-			// 无人物章＝旧格式整份覆盖（确认口径与 v0.4.27 一致）；v0.4.38+ 会话兜底也救不了（全历史无含人物章回复）时，
-			// 若《事件线/》已有角色档＝确认弹窗明说「本次不会按人路由」，不再静默
-			const existing = this.app.vault.getAbstractFileByPath(mainPath);
-			const personFileCount = (await this.listStorylineFiles(dirPath)).length;
-			const routingWarn = personFileCount ? `\n注意：《案头资料/${STORYLINE_FOLDER_NAME}/》已有 ${String(personFileCount)} 个人物档；本回复不含人物章，本次保存**不会按人路由**（人物档保持不动）。如需按人路由，请让 AI 重新输出含「## 事件线 · <人名>」章的回复再保存。` : "";
-			if (existing instanceof TFile) {
-				const oldText = await this.app.vault.read(existing);
-				if (oldText.trim()) {
-					const ok = await new Promise<boolean>((resolve) => {
-						new ConfirmModal(
-							this.app,
-							"覆盖《故事流程.md》",
-							`书级《案头资料/${STORY_FLOW_DOC_NAME}》已有内容（约 ${String(Math.round(oldText.length / 100) / 10)}k 字）。\n本次保存将以面板里的最新规划方案（约 ${String(Math.round(text.length / 100) / 10)}k 字）整体覆盖它。${routingWarn}\n确认＝覆盖保存；取消＝一字不动。`,
-							"覆盖保存",
-							() => { resolve(true); },
-							() => { resolve(false); },
-						).open();
-					});
-					if (!ok) return null;
-				}
-			}
+		const written: string[] = [];
+		for (const [path, st] of byPath) {
 			try {
-				await writeOne(mainPath, text);
+				if (st.original.trim()) {
+					const rel = path.startsWith(`${storyRoot}/`) ? path.slice(storyRoot.length + 1) : path.slice(path.lastIndexOf("/") + 1);
+					await writeOne(`${backupDir}/${rel}`, st.original);
+				}
+				await writeOne(path, st.next);
+				written.push(path);
 			} catch (e) {
-				this.notifyError("保存故事流程失败", e);
-				return null;
+				this.notifyError("文件补丁写入失败", e);
 			}
-			new Notice(`已保存故事流程：${mainPath}`, 6000);
-			await this.manager.openMarkdown(mainPath);
-			return mainPath;
 		}
-
-		// full / person：读现有人物档与主文档 → 纯函数编排保存计划（v0.4.38+ 用兜底后的 effectiveSplit/effectiveMode）
-		const existingFiles = await this.listStorylineFiles(dirPath);
-		const mainFile = this.app.vault.getAbstractFileByPath(mainPath);
-		const existingMainText = mainFile instanceof TFile ? await this.app.vault.read(mainFile) : null;
-		const plan = planStoryFlowSave(effectiveMode, effectiveSplit, existingFiles, existingMainText);
-		const personPaths = plan.personWrites.map((w) => `${dirPath}/${w.name}.md`);
-		const paths: string[] = [];
-		if (plan.mainText != null) paths.push(mainPath);
-		paths.push(...personPaths);
-		if (!paths.length) {
-			new Notice("没有需要写入的内容：回复里既无人物章、主文档也无需更新", 5000);
-			return null;
-		}
-
-		// 覆盖确认：列全部将写文件
-		const confirmLines: string[] = [];
-		if (fallbackNames.length) confirmLines.push(`· 说明：本次回复不含人物章，人物档内容取自规划会话中最近一次含人物章的回复（${fallbackNames.join("、")}）；主文档仍用本次回复`);
-		if (plan.mainText != null) {
-			confirmLines.push(`· 《案头资料/${STORY_FLOW_DOC_NAME}》（${effectiveMode === "full" ? "主文档整份重写：含程序生成的「事件线总览」引用表" : "原位更新「事件线总览」节＋回复携带的事件引用/关系章节"}）`);
-		}
-		for (let i = 0; i < plan.personWrites.length; i++) {
-			const w = plan.personWrites[i];
-			const isNew = !existingFiles.some((e) => e.name === w.name);
-			confirmLines.push(`· 《案头资料/${STORYLINE_FOLDER_NAME}/${w.name}.md》（${isNew ? "新建" : "覆盖"}，约 ${String(Math.round(w.text.length / 100) / 10)}k 字）`);
-		}
-		if (effectiveMode === "person" && plan.ignoredMainHeadings.length) {
-			confirmLines.push(`（回复里的 ${plan.ignoredMainHeadings.join("、")} 等章节属会话性内容，不写入主文档）`);
-		}
-		const ok = await new Promise<boolean>((resolve) => {
-			new ConfirmModal(
-				this.app,
-				effectiveMode === "full" ? "保存故事流程（按人拆分）" : "保存事件线修订",
-				`本次「保存方案」将写入 ${String(paths.length)} 个文件：\n${confirmLines.join("\n")}\n\n确认＝覆盖保存；取消＝一字不动。`,
-				"覆盖保存",
-				() => { resolve(true); },
-				() => { resolve(false); },
-			).open();
-		});
-		if (!ok) return null;
-
-		try {
-			for (let i = 0; i < plan.personWrites.length; i++) await writeOne(personPaths[i], plan.personWrites[i].text);
-			if (plan.mainText != null) await writeOne(mainPath, plan.mainText);
-		} catch (e) {
-			this.notifyError("保存故事流程失败", e);
-			return null;
-		}
-		const summary = paths.length <= 3 ? paths.join("、") : `${paths.slice(0, 3).join("、")} 等 ${String(paths.length)} 个文件`;
-		new Notice(`已保存故事流程：${summary}`, 6000);
-		await this.manager.openMarkdown(plan.mainText != null ? mainPath : (personPaths[0] ?? mainPath));
+		if (!written.length) return null;
+		this.notifyContextChanged(); // 改的可能是《故事流程.md》《事件线/*.md》＝规划注入块/写字台都要刷新（对话改稿同款口径）
+		const summary = written.length <= 3 ? written.join("、") : `${written.slice(0, 3).join("、")} 等 ${String(written.length)} 个文件`;
+		new Notice(`文件补丁已写入：${summary}（改前原文备份在 ${backupDir}/）`, 8000);
 		return summary;
+	}
+
+	/** 新文件路径解析（只落当前书根内）：模型给书根内全路径＝原样；否则按书根相对（缺扩展名补 .md）。
+	 *  父目录不存在时再试「案头资料/」下同名相对路径（模型常漏「案头资料/」前缀——注入块头都是 案头资料/…）；
+	 *  都不存在＝回书根相对（写盘时 ensureParentFolders 逐级建目录；确认弹窗列全路径供用户把关）。路径含 .. ＝拒绝 */
+	private resolveNewPatchPath(story: string, storyRoot: string, raw: string): string {
+		const cleaned = cleanPatchPath(raw);
+		if (!cleaned || cleaned.split("/").includes("..")) return "";
+		const withMd = /\.[A-Za-z0-9]{1,5}$/.test(cleaned) ? cleaned : `${cleaned}.md`;
+		if (cleaned.startsWith(`${storyRoot}/`)) return cleaned; // 书根内全路径
+		const primary = `${storyRoot}/${withMd}`;
+		const parent = primary.slice(0, primary.lastIndexOf("/"));
+		if (this.app.vault.getAbstractFileByPath(parent)) return primary; // 父目录存在＝信模型的路径
+		const alt = `${this.manager.deskDocsPath(story)}/${withMd}`; // 漏「案头资料/」前缀的回落
+		if (alt !== primary && this.app.vault.getAbstractFileByPath(alt.slice(0, alt.lastIndexOf("/")))) return alt;
+		return primary;
 	}
 
 	/** v0.4.29+ 列《案头资料/事件线/》下现有人物档（文件名不含扩展＝人名、按名排序；目录不存在/读失败＝空数组＝视为尚无档） */
@@ -7982,12 +8023,12 @@ async cmdRenameChapterFile(): Promise<void> {
 		return await this.commitChatDocEdit(story, doc.path, original, next, `【1】关系「${a} - ${b}」新增\n+${formatRelationshipBlock(created).replace(/\s+$/, "")}`, 1, `新增关系「${a} - ${b}」`);
 	}
 
-	/** 撤销＝对 `_backup/` 下 **对话改稿_／对话删除_** 两类目录按时间戳取最新一笔，交给共用恢复核心 `restoreChatBackupDir` */
+	/** 撤销＝对 `_backup/` 下 **对话改稿_／对话删除_／文件补丁_** 三类目录按时间戳取最新一笔，交给共用恢复核心 `restoreChatBackupDir` */
 	private async chatToolUndoLastEdit(story: string): Promise<string> {
 		const listed = await this.listChatBackupDirs(story);
 		if (typeof listed === "string") return listed;
-		const dirs = listed.dirs.filter((n) => /^(对话改稿|对话删除)_\d{8}_\d{6}$/.test(n));
-		if (!dirs.length) return "没有可撤销的对话改稿或删除（_backup/ 下没有 对话改稿_<时间戳> / 对话删除_<时间戳> 目录；更早的笔用 list_backups＋restore_backup 恢复）。";
+		const dirs = listed.dirs.filter((n) => /^(对话改稿|对话删除|文件补丁)_\d{8}_\d{6}$/.test(n));
+		if (!dirs.length) return "没有可撤销的改动（_backup/ 下没有 对话改稿_<时间戳> / 对话删除_<时间戳> / 文件补丁_<时间戳> 目录；更早的笔用 list_backups＋restore_backup 恢复）。";
 		return await this.restoreChatBackupDir(story, dirs[dirs.length - 1]);
 	}
 
@@ -8002,15 +8043,16 @@ async cmdRenameChapterFile(): Promise<void> {
 		}
 	}
 
-	/** v0.4.24+ 备份恢复共用核心（undo_last_doc_edit 与 restore_backup 共用）：按目录名前缀分两支——
+	/** v0.4.24+ 备份恢复共用核心（undo_last_doc_edit 与 restore_backup 共用）：按目录名前缀分支——
 	 *  「对话删除_」＝把备份文件写回原位置（原位已有同名文件＝拒绝覆盖并跳过；不另做恢复前备份＝原件就在备份目录里）；
-	 *  「对话改稿_／对话撤销_」＝把备份内容写回现存原文件（对不上现存文件的条目跳过并如实报告，绝不无中生有新建；写回前先把当前版本备份到 `对话撤销_<ts>/`）。
-	 *  两支都经 DocEditConfirmModal 人证、成功后把用过的备份目录改名 `已撤销_…`＝一次性消耗（同一笔不会重复恢复）。 */
+	 *  「对话改稿_／文件补丁_／对话撤销_」＝把备份内容写回现存原文件（对不上现存文件的条目跳过并如实报告，绝不无中生有新建；写回前先把当前版本备份到 `对话撤销_<ts>/`）。
+	 *  三支都经 DocEditConfirmModal 人证、成功后把用过的备份目录改名 `已撤销_…`＝一次性消耗（同一笔不会重复恢复）。
+	 *  v0.4.45+ 「文件补丁_」＝aw-patch 补丁写盘前的原文件备份（书内相对路径结构、与改稿同构）——接入撤销链。 */
 	private async restoreChatBackupDir(story: string, dirName: string): Promise<string> {
 		const storyRoot = this.manager.storyPath(story);
 		const backupRoot = `${storyRoot}/_backup`;
 		const isDelete = dirName.startsWith("对话删除");
-		const kind = isDelete ? "删除" : "改稿";
+		const kind = isDelete ? "删除" : dirName.startsWith("文件补丁") ? "文件补丁" : "改稿";
 		const backupDir = `${backupRoot}/${dirName}`;
 		const prefix = `${backupDir}/`;
 		const backed = this.app.vault.getFiles().filter((f) => f.path.startsWith(prefix)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -8077,6 +8119,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		const typeOf = (n: string): string => {
 			if (/^对话改稿_\d{8}_\d{6}$/.test(n)) return "改稿备份（可恢复改前原文）";
 			if (/^对话删除_\d{8}_\d{6}$/.test(n)) return "删除备份（可移回被删文件）";
+			if (/^文件补丁_\d{8}_\d{6}$/.test(n)) return "文件补丁备份（aw-patch 写盘前原文，可恢复）";
 			if (/^对话撤销_\d{8}_\d{6}$/.test(n)) return "撤销前备份（恢复＝把当时改掉的版本写回）";
 			if (n.startsWith("已撤销_")) return "已消耗（恢复过）";
 			return "其他备份";
@@ -8091,7 +8134,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		return `共 ${String(listed.dirs.length)} 个备份目录（新→旧；用 restore_backup(backup_id=目录名) 恢复指定一笔）：\n${rows.join("\n")}`;
 	}
 
-	/** v0.4.24+ 恢复指定某笔备份：backup_id＝目录名（精确优先、再唯一后缀匹配）；只认 改稿/删除/撤销 三类，已消耗/未知类型拒恢复 */
+	/** v0.4.24+ 恢复指定某笔备份：backup_id＝目录名（精确优先、再唯一后缀匹配）；只认 改稿/删除/撤销/文件补丁 四类（v0.4.45+ 文件补丁入列＝与 undo 链一致），已消耗/未知类型拒恢复 */
 	private async chatToolRestoreBackup(story: string, args: Record<string, unknown>): Promise<string> {
 		const id = (pickStringArg(args, ["backup_id", "backupId", "backup", "id"]) ?? "").trim();
 		if (!id) return "参数 backup_id 无效：给备份目录名（先 list_backups 看有哪些）。";
@@ -8102,7 +8145,7 @@ async cmdRenameChapterFile(): Promise<void> {
 		const dirName = exact ?? (loose.length === 1 ? loose[0] : null);
 		if (!dirName) return loose.length > 1 ? `「${id}」匹配到多个备份目录：${loose.join("、")}——请给完整目录名。` : `没有名为「${id}」（或以其结尾）的备份目录；先 list_backups 看现有备份。`;
 		if (dirName.startsWith("已撤销_")) return `「${dirName}」是已消耗（恢复过）的备份；如需再恢复请从文件系统手动取回。`;
-		if (!/^(对话改稿|对话删除|对话撤销)_\d{8}_\d{6}$/.test(dirName)) return `「${dirName}」不是可恢复的对话备份（对话改稿/对话删除/对话撤销三类之外不代恢复）。`;
+		if (!/^(对话改稿|对话删除|对话撤销|文件补丁)_\d{8}_\d{6}$/.test(dirName)) return `「${dirName}」不是可恢复的对话备份（对话改稿/对话删除/对话撤销/文件补丁四类之外不代恢复）。`;
 		return await this.restoreChatBackupDir(story, dirName);
 	}
 
@@ -13193,7 +13236,7 @@ class ArticleWriterSettingTab extends PluginSettingTab {
 			c.chat_compress_ratio = ratioInput.value.trim() !== "" && Number.isFinite(n) && n >= 0 && n <= 100 ? n : undefined;
 			save();
 		});
-		this.hintSpan(ratioRow, "占模型上下文窗口的比例超过此值就先自动压缩早期轮次；0＝关闭", "发送前估算提示词 token（系统提示词＋历史＋本轮内容＋工具开销＋回复预留），占该模型上下文窗口（模型配置里的「上下文窗口 context_window」，留空按模型名 -128k 类后缀推断，再推不出按缺省 8192）的比例超过此值时，先把早期轮次压成摘要再发送（一次压到阈值下 10 个点，避免每句都压）。\n留空＝默认 75；0＝关闭自动压缩（对话面板里的「压缩上下文」按钮仍可手动压）。\n对话面板底部状态行会常显当前估算与阈值。"); // 改对话框模型 → 已打开的 LLM 对话框下拉同步跟随
+		this.hintSpan(ratioRow, "占模型上下文窗口的比例超过此值就先自动压缩早期轮次；0＝关闭", "发送前估算提示词 token（系统提示词＋历史＋本轮内容＋工具开销＋回复预留），占该模型上下文窗口（模型配置里的「上下文窗口 context_window」，留空按模型名 -128k 类后缀推断，再推不出按缺省 8192）的比例超过此值时，先把早期轮次压成摘要再发送（一次压到阈值下 10 个点，避免每句都压）。\n留空＝默认 75；0＝关闭自动压缩（v0.4.44+ 对话面板的「压缩上下文」手动按钮已移除：压缩只在发送前自动触发，规划模式与普通对话同款机制）。\n对话面板底部状态行会常显当前估算与阈值。"); // 改对话框模型 → 已打开的 LLM 对话框下拉同步跟随
 		// v0.4.18+ 对话工具调用**全局开关**（原只在模型配置详情页有，用户找不到）：留空＝启用（发送带全部工具定义、系统提示词带【工具调用规则】条款）；
 		// off＝一律不带。单模型可在该配置详情页覆盖（off＝该模型不带／on＝该模型始终带）。只影响对话窗口——写作命令／摘要／全自动写书本来就不带工具
 		const toolsRow = container.createDiv({ cls: "aw-llm-row" });

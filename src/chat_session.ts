@@ -99,7 +99,7 @@ export const COMPRESS_KEEP_ROUNDS = 2;
 export const COMPRESS_MIN_TURNS = 4;
 
 /** 自动压缩的自适应下限：预算仍超限时可只保留最近 1 轮（2 条），再把更早的 2 条并入摘要；
- *  手动「压缩上下文」仍走 COMPRESS_MIN_TURNS=4 的保守门槛。 */
+ *  首轮自动压缩仍走 COMPRESS_MIN_TURNS=4 的保守门槛（v0.4.44+ 手动「压缩上下文」按钮已移除，自动压缩是唯一入口）。 */
 export const AUTO_COMPRESS_MIN_TURNS = 2;
 export const AUTO_COMPRESS_MIN_KEEP_ROUNDS = 1;
 export const AUTO_COMPRESS_MAX_PASSES = 3;
